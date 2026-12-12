@@ -228,12 +228,13 @@ float4 Sampled(float2 uv, float q) {
         }
         lo = lo * floor(m6.x) + 0.5, hi = hi * floor(m6.x) - 0.5;
         float4 acc = 0;
+        float3 clear = 0; // (the tyres go into a picture of the game's own first, smoothed on the screen: a clear texel's colour counts)
         for (int ty = 0; ty < n.y; ty++)
             for (int tx = 0; tx < n.x; tx++) {
                 const float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / dim, 0);
-                acc += float4(c.rgb * c.a, c.a);
+                acc += float4(c.rgb * c.a, c.a), clear += c.rgb;
             }
-        return acc.a > 0.0 ? float4(acc.rgb / acc.a, acc.a / float(n.x * n.y)) : 0.0;
+        return acc.a > 0.0 ? float4(acc.rgb / acc.a, acc.a / float(n.x * n.y)) : float4(clear / float(n.x * n.y), 0.0);
     }
     if (m6.x > 1.5 && m0.x < 0.5) { // a UI texture drawn m6.x times larger: the same UVs and filter, its finer texels
         const uint s = uint(m6.x);

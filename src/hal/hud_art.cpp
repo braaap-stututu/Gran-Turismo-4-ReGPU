@@ -956,6 +956,31 @@ void OilLamp(GsTexture& t)
     Lamp(t, lines, [](float x, float y) { return std::fabs(Length(x - 3.35f, y - 10.15f) - 1.01f) - 0.7f; });
 }
 
+// ---- the tyres: the car from above in white lines, its wheels dark. The game draws this into a picture of its own, puts a
+// box of each tyre's colour on the wheels and then draws that on the screen. Its right half is its left one mirrored
+void TyreCar(GsTexture& t)
+{
+    static const std::vector<Stroke> car{
+        { { { 21, 2.95f }, { 14.5f, 2.95f, 60 }, { 7.2f, 3.95f, 5 }, { 5.6f, 5.6f, 2 }, { 5.2f, 8 } }, kAnywhere }, // the nose
+        { { { 21, 65.05f }, { 14.5f, 65.05f, 60 }, { 7.2f, 64.05f, 5 }, { 5.6f, 62.4f, 2 }, { 5.2f, 60 } }, kAnywhere }, // the tail
+        { { { 3.9f, 20 }, { 3.9f, 49 } }, kAnywhere }, // the side
+        { { { 21, 21.88f }, { 14.5f, 21.88f, 60 }, { 7.35f, 23.05f, 0.7f }, { 12, 32.38f }, { 21, 32.38f } }, kAnywhere }, // the windscreen
+        { { { 8.6f, 49 }, { 10.88f, 45, 2 }, { 10.88f, 35, 3 }, { 6.4f, 25.7f, 0.2f }, { 6.4f, 49 } }, kAnywhere }, // the side windows
+        { { { 21, 46.62f }, { 12.62f, 46.62f, 0.7f }, { 12.62f, 49.3f } }, kAnywhere }, // the rear window
+        { { { 21, 55.35f }, { 11, 55.35f } }, kAnywhere }, // the boot
+    };
+    const std::vector<float> lines = Draw(car, 1.25f, 1.25f, 40, 68);
+    Fill(t, 40, 68, [&](float x, float y) {
+        x = std::min(x, 40 - x);
+        const float wx = std::fabs(x - 7.38f) - 2.92f, wy = std::fabs(std::fabs(y - 34.5f) - 21) - 5.8f; // the wheels, their corners a little round
+        const float wheel = Length(std::max(wx, 0.0f), std::max(wy, 0.0f)) + std::min(std::max(wx, wy), 0.0f) - 1.7f;
+        Paint p;
+        p.Over({ 255, 255, 255 }, lines[size_t(y * N) * 40 * N + size_t(x * N)]);
+        p.Over(kBlack, Coverage(wheel));
+        return p.a > 0 ? p.Out() : wheel < 1 ? 0 : 0x00FFFFFFu; // (clear, but in the colour beside it: the game's own picture is smoothed on the screen)
+    });
+}
+
 // ---- the course map. Every course has its own picture of it (4-bit, all greys: a light line with a soft black shadow),
 // so no shape can be listed here: the picture the game draws is traced instead, once, on a thread. Its edges become
 // smooth curves that cover each texel as much as the original's line does, give or take the steps its few shades and
@@ -1383,6 +1408,7 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 32, 32, 24, 24, 0xA8C50E1D16DA173Dull, "driving aids' lamp", AidLamp },
     { 32, 32, 24, 24, 0xFF12172CFAA2D08Dull, "brakes' lamp", BrakeLamp },
     { 32, 32, 24, 24, 0x7214E24FC7BED4E2ull, "oil lamp", OilLamp },
+    { 64, 128, 40, 68, 0x00405CC3B158FCD5ull, "tyres", TyreCar },
 };
 
 GsTexture g_made[std::size(kKnown)];
