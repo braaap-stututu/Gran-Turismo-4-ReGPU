@@ -3,7 +3,8 @@
 // for each small picture and, for one that is known, gets it drawn kScale times larger. A picture is known by a hash
 // of its texels, so any other art (another language's, a modded disc's) is simply drawn as it is.
 // Each element is redrawn by hand: the chase view's digital gauge (numerals, speed panels, gear box, rev bar, shift
-// lamp), and the position and lap (labels, the position's box, the italic numerals other counts use too).
+// lamp), the position and lap (labels, the position's box, the italic numerals other counts use too), and the timer and
+// lap times (stopwatch, labels, and the small lettering's digits and signs).
 #pragma once
 #include <cstdint>
 
@@ -13,6 +14,9 @@ namespace hal
 {
 constexpr uint32_t kHudArtScale = 8;
 // The picture `tx` (drawn with this CLAMP) redrawn, kHudArtScale times its size, or null if it is not one of ours.
-// `room`: how many texels more of it to draw round each sprite. For one thread (the renderer's).
-const GsTexture* HudArt(const GsTexture& tx, uint64_t clamp, float& room);
+// `room`: how many texels more of it to draw round each sprite. `some`: not all of it is redrawn, so use it only for text
+// whose every sprite HudArtHas. For one thread (the renderer's).
+const GsTexture* HudArt(const GsTexture& tx, uint64_t clamp, float& room, bool& some);
+// Whether the part of the small lettering between these corners, in texels, is a character that is redrawn.
+bool HudArtHas(float u0, float v0, float u1, float v1);
 }

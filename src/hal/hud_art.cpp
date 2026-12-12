@@ -168,6 +168,72 @@ const std::vector<Contour> kLap{
     { { 32.84f, 10.13f, true }, { 31.64f, 8.95f, true }, { 30.12f, 8.95f, true }, { 28.93f, 10.13f, true }, { 28.93f, 11.62f, true }, { 30.12f, 12.8f, true }, { 31.64f, 12.8f, true }, { 32.84f, 11.62f, true } },
 };
 
+// Best Lap's two letters that those labels lack, in its picture's texels; its others, and Last Lap's, are theirs moved
+const std::vector<Contour> kBest{
+    // B
+    { { 4.29f, 5.22f }, { 9.77f, 5.22f }, { 12.03f, 5.22f, true }, { 13.81f, 6.24f, true }, { 13.81f, 7.55f }, { 13.81f, 9.18f, true }, { 12.85f, 9.73f }, { 14.09f, 9.67f, true }, { 14.09f, 11.95f }, { 14.09f, 13.66f, true }, { 12.32f, 15, true }, { 10.07f, 15 }, { 4.29f, 15 } },
+    { { 6.83f, 7.27f }, { 6.83f, 8.85f }, { 9.47f, 8.85f }, { 10.48f, 8.85f, true }, { 11.27f, 8.5f, true }, { 11.27f, 8.06f }, { 11.27f, 7.62f, true }, { 10.48f, 7.27f, true }, { 9.47f, 7.27f } },
+    { { 6.83f, 10.9f }, { 6.83f, 12.95f }, { 9.67f, 12.95f }, { 10.72f, 12.95f, true }, { 11.55f, 12.5f, true }, { 11.55f, 11.93f }, { 11.55f, 11.35f, true }, { 10.72f, 10.9f, true }, { 9.67f, 10.9f } },
+    // e
+    { { 18.34f, 11.75f }, { 18.34f, 12.7f, true }, { 19.15f, 13.45f, true }, { 20.18f, 13.45f }, { 20.84f, 13.45f, true }, { 21.36f, 13.17f, true }, { 21.36f, 12.8f }, { 24.21f, 12.8f }, { 24.21f, 14.17f, true }, { 22.39f, 15.25f, true }, { 20.08f, 15.25f }, { 17.68f, 15.25f, true }, { 15.8f, 13.48f, true }, { 15.8f, 11.22f }, { 15.8f, 8.97f, true }, { 17.68f, 7.2f, true }, { 20.08f, 7.2f }, { 22.48f, 7.2f, true }, { 24.36f, 8.97f, true }, { 24.36f, 11.22f }, { 24.36f, 11.75f } },
+    { { 18.34f, 10.33f }, { 21.82f, 10.33f }, { 21.82f, 9.63f, true }, { 21.05f, 9.07f, true }, { 20.08f, 9.07f }, { 19.1f, 9.07f, true }, { 18.34f, 9.63f, true }, { 18.34f, 10.33f } },
+};
+// `count` of a label's contours from `first` on, moved
+struct Moved { const std::vector<Contour>& from; int first, count; float dx, dy; };
+std::vector<Contour> Letters(std::vector<Contour> out, std::initializer_list<Moved> moved)
+{
+    for (const Moved& m : moved)
+        for (int i = 0; i < m.count; i++)
+        {
+            out.push_back(m.from[m.first + i]);
+            for (Node& n : out.back())
+                n.x += m.dx, n.y += m.dy;
+        }
+    return out;
+}
+
+// The small lettering's digits and signs that times use (one tall picture with every letter), in each one's texels.
+struct Sign { int x, y, w, h; std::vector<Contour> shape; }; // the part of the picture the game cuts it from
+const Sign kSigns[] = {
+    // 0
+    { 46, 295, 14, 15, { { { 12.31f, 10.53f, true }, { 9.46f, 13.78f, true }, { 4.41f, 13.78f, true }, { 1.57f, 10.53f, true }, { 1.57f, 4.78f, true }, { 4.41f, 1.53f, true }, { 9.46f, 1.53f, true }, { 12.31f, 4.78f, true } },
+                         { { 9.56f, 5.72f, true }, { 8.22f, 3.7f, true }, { 5.65f, 3.7f, true }, { 4.31f, 5.72f, true }, { 4.31f, 9.59f, true }, { 5.65f, 11.61f, true }, { 8.22f, 11.61f, true }, { 9.56f, 9.59f, true } } } },
+    // 1
+    { 118, 370, 8, 15, { { { 5.07f, 1.6f }, { 6.81f, 1.6f }, { 6.81f, 13.7f }, { 4.17f, 13.7f }, { 4.17f, 5.56f }, { 0.99f, 5.56f }, { 0.99f, 3.39f }, { 4.67f, 3.39f, true } } } },
+    // 2
+    { 60, 343, 13, 15, { { { 1.98f, 5.81f }, { 1.98f, 3.59f, true }, { 4.39f, 1.53f, true }, { 7, 1.53f }, { 9.6f, 1.53f, true }, { 12.01f, 3.29f, true }, { 12.01f, 5.2f }, { 12.01f, 7.4f, true }, { 9.14f, 8.78f, true }, { 6.61f, 10.15f, true }, { 5.51f, 11.53f }, { 12.01f, 11.53f }, { 12.01f, 13.7f }, { 1.52f, 13.7f }, { 1.99f, 10.53f, true }, { 4.85f, 8.1f, true }, { 9.37f, 6.29f, true }, { 9.37f, 5.2f }, { 9.37f, 4.44f, true }, { 8.21f, 3.7f, true }, { 7, 3.7f }, { 5.79f, 3.7f, true }, { 4.63f, 4.73f, true }, { 4.63f, 5.81f } } } },
+    // 3
+    { 31, 293, 14, 15, { { { 1.91f, 5.58f }, { 1.91f, 3.47f, true }, { 4.39f, 1.53f, true }, { 7.09f, 1.53f }, { 9.52f, 1.53f, true }, { 11.76f, 2.88f, true }, { 11.76f, 4.35f }, { 11.76f, 6.31f, true }, { 10.4f, 7.08f }, { 12.09f, 7.76f, true }, { 12.09f, 9.12f }, { 12.09f, 11.54f, true }, { 9.69f, 13.78f, true }, { 7.09f, 13.78f }, { 4.23f, 13.78f, true }, { 1.59f, 11.43f, true }, { 1.59f, 8.89f }, { 4.24f, 8.89f }, { 4.24f, 10.28f, true }, { 5.64f, 11.61f, true }, { 7.09f, 11.61f }, { 8.29f, 11.61f, true }, { 9.44f, 10.39f, true }, { 9.44f, 9.12f }, { 9.44f, 8.68f, true }, { 8.58f, 8.26f, true }, { 7.69f, 8.26f }, { 5.5f, 8.26f }, { 5.5f, 6.09f }, { 7.69f, 6.09f }, { 8.42f, 6.09f, true }, { 9.12f, 5.34f, true }, { 9.12f, 4.55f }, { 9.12f, 4.12f, true }, { 8.12f, 3.7f, true }, { 7.09f, 3.7f }, { 5.79f, 3.7f, true }, { 4.55f, 4.62f, true }, { 4.55f, 5.58f } } } },
+    // 4
+    { 16, 292, 14, 15, { { { 7.51f, 1.49f }, { 10.42f, 1.49f }, { 10.42f, 9.31f }, { 12.17f, 9.31f }, { 12.17f, 11.48f }, { 10.42f, 11.48f }, { 10.42f, 13.7f }, { 7.77f, 13.7f }, { 7.77f, 11.48f }, { 1.43f, 11.48f }, { 1.43f, 9.31f } },
+                         { { 7.77f, 3.96f }, { 4.43f, 9.31f }, { 7.77f, 9.31f } } } },
+    // 5
+    { 1, 288, 14, 15, { { { 3.12f, 1.7f }, { 11.48f, 1.7f }, { 11.48f, 3.87f }, { 4.89f, 3.87f }, { 4.79f, 6.22f }, { 5.83f, 5.27f, true }, { 6.74f, 5.27f }, { 9.5f, 5.27f, true }, { 12.04f, 7.16f, true }, { 12.04f, 9.22f }, { 12.04f, 11.59f, true }, { 9.61f, 13.78f, true }, { 6.98f, 13.78f }, { 4.35f, 13.78f, true }, { 1.91f, 11.87f, true }, { 1.91f, 9.8f }, { 4.56f, 9.8f }, { 4.56f, 10.72f, true }, { 5.75f, 11.61f, true }, { 6.98f, 11.61f }, { 8.21f, 11.61f, true }, { 9.39f, 10.44f, true }, { 9.39f, 9.22f }, { 9.39f, 8.31f, true }, { 8.21f, 7.44f, true }, { 6.98f, 7.44f }, { 5.14f, 7.44f, true }, { 4.26f, 8.2f }, { 1.9f, 8.2f } } } },
+    // 6
+    { 106, 280, 14, 15, { { { 9.2f, 4.95f }, { 9.2f, 4.31f, true }, { 8.14f, 3.7f, true }, { 7.04f, 3.7f }, { 5.66f, 3.7f, true }, { 4.34f, 5.22f, true }, { 4.34f, 6.8f }, { 4.92f, 5.5f, true }, { 7.32f, 5.5f }, { 9.77f, 5.5f, true }, { 12.04f, 7.19f, true }, { 12.04f, 9.02f }, { 12.04f, 11.49f, true }, { 9.58f, 13.78f, true }, { 6.92f, 13.78f }, { 4.25f, 13.78f, true }, { 1.79f, 11.13f, true }, { 1.79f, 7.46f }, { 1.79f, 4.38f, true }, { 4.31f, 1.53f, true }, { 7.04f, 1.53f }, { 9.54f, 1.53f, true }, { 11.85f, 3.17f, true }, { 11.85f, 4.95f } },
+                         { { 9.39f, 8.62f, true }, { 8.13f, 7.57f, true }, { 5.7f, 7.57f, true }, { 4.44f, 8.62f, true }, { 4.44f, 10.65f, true }, { 5.7f, 11.71f, true }, { 8.13f, 11.71f, true }, { 9.39f, 10.65f, true } } } },
+    // 7
+    { 29, 341, 13, 15, { { { 1.72f, 1.7f }, { 12.01f, 1.7f }, { 12.01f, 4.18f }, { 7.55f, 8.52f, true }, { 6.73f, 13.7f }, { 3.46f, 13.7f }, { 4.26f, 8.65f, true }, { 9.3f, 3.92f }, { 1.72f, 3.92f } } } },
+    // 8
+    { 63, 280, 14, 15, { { { 11.8f, 6.16f, true }, { 9.19f, 7.83f, true }, { 4.57f, 7.83f, true }, { 1.97f, 6.16f, true }, { 1.97f, 3.2f, true }, { 4.57f, 1.53f, true }, { 9.19f, 1.53f, true }, { 11.8f, 3.2f, true } },
+                         { { 12.1f, 11.67f, true }, { 9.33f, 13.78f, true }, { 4.43f, 13.78f, true }, { 1.67f, 11.67f, true }, { 1.67f, 7.92f, true }, { 4.43f, 5.81f, true }, { 9.33f, 5.81f, true }, { 12.1f, 7.92f, true } },
+                         { { 9.15f, 4.25f, true }, { 8, 3.7f, true }, { 5.77f, 3.7f, true }, { 4.61f, 4.25f, true }, { 4.61f, 5.3f, true }, { 5.77f, 5.84f, true }, { 8, 5.84f, true }, { 9.15f, 5.3f, true } },
+                         { { 9.45f, 8.93f, true }, { 8.14f, 8.01f, true }, { 5.62f, 8.01f, true }, { 4.31f, 8.93f, true }, { 4.31f, 10.69f, true }, { 5.62f, 11.61f, true }, { 8.14f, 11.61f, true }, { 9.45f, 10.69f, true } } } },
+    // 9
+    { 91, 279, 14, 15, { { { 4.72f, 9.89f }, { 4.72f, 10.77f, true }, { 5.48f, 11.61f, true }, { 6.28f, 11.61f }, { 7.91f, 11.61f, true }, { 9.49f, 9.76f, true }, { 9.49f, 7.82f }, { 9.34f, 9.4f, true }, { 6.45f, 9.4f }, { 3.95f, 9.4f, true }, { 1.65f, 7.58f, true }, { 1.65f, 5.6f }, { 1.65f, 3.49f, true }, { 4.15f, 1.53f, true }, { 6.85f, 1.53f }, { 9.54f, 1.53f, true }, { 12.04f, 4.03f, true }, { 12.04f, 7.49f }, { 12.04f, 10.76f, true }, { 9.27f, 13.78f, true }, { 6.28f, 13.78f }, { 4.09f, 13.78f, true }, { 2.08f, 11.91f, true }, { 2.08f, 9.89f } },
+                         { { 4.3f, 6.38f, true }, { 5.6f, 7.33f, true }, { 8.09f, 7.33f, true }, { 9.39f, 6.38f, true }, { 9.39f, 4.55f, true }, { 8.09f, 3.6f, true }, { 5.6f, 3.6f, true }, { 4.3f, 4.55f, true } } } },
+    // '
+    { 122, 73, 4, 8, { { { 1.05f, 1.37f }, { 2.8f, 1.37f }, { 2.8f, 6.8f }, { 1.05f, 6.8f } } } },
+    // -
+    { 41, 475, 11, 5, { { { 1.55f, 1.37f }, { 10, 1.37f }, { 10, 3.63f }, { 1.55f, 3.63f } } } },
+    // .
+    { 1, 481, 6, 5, { { { 1.37f, 1.37f }, { 4.28f, 1.37f }, { 4.28f, 4 }, { 1.37f, 4 } } } },
+    // +
+    { 47, 438, 12, 11, { { { 4.95f, 1.72f }, { 7.05f, 1.72f }, { 7.05f, 4.85f }, { 10.28f, 4.85f }, { 10.28f, 6.85f }, { 7.05f, 6.85f }, { 7.05f, 10 }, { 4.95f, 10 }, { 4.95f, 6.85f }, { 1.72f, 6.85f }, { 1.72f, 4.85f }, { 4.95f, 4.85f } } } },
+    // T
+    { 90, 312, 14, 14, { { { 1.22f, 1.37f }, { 12.6f, 1.37f }, { 12.6f, 3.63f }, { 8.28f, 3.63f }, { 8.28f, 13 }, { 5.37f, 13 }, { 5.37f, 3.63f }, { 1.22f, 3.63f } } } },
+};
+
 // the strokes' points with the corners' arcs worked out, x scaled
 std::vector<Point> Flatten(const Stroke& s, float sx)
 {
@@ -421,6 +487,49 @@ void Italics(GsTexture& t)
     });
 }
 
+// the times' digits and signs: white, gone round in black, each in its own part of the tall picture
+void SmallLettering(GsTexture& t)
+{
+    const Pen pen = OvalPen(1.4f, 1.4f, 4);
+    for (const Sign& g : kSigns)
+    {
+        std::vector<Contour> shape = g.shape;
+        for (Contour& c : shape)
+            for (Node& n : c)
+                n.x++, n.y++; // (a texel round it for the edge, which reaches a little past its part: Known::room)
+        const int w = g.w + 2, h = g.h + 2;
+        const std::vector<float> ink = Cover(shape, w, h), edge = Widen(ink, w, pen);
+        for (int y = 0; y < h * N; y++)
+            for (int x = 0; x < w * N; x++)
+            {
+                const size_t i = size_t(y) * w * N + x;
+                const int tx = (g.x - 1) * N + x, ty = (g.y - 1) * N + y;
+                if (edge[i] > 0 && tx >= 0 && tx < int(t.w) && ty >= 0)
+                {
+                    const float v = 255 * ink[i];
+                    t.pixels[size_t(ty) * t.w + tx] = Texel(v, v, v, 255 * edge[i]);
+                }
+            }
+    }
+}
+
+// the timer's stopwatch: a ring and its hand on a dark disc, the ring open round the hand's tip
+void Stopwatch(GsTexture& t)
+{
+    Fill(t, 24, 24, [](float x, float y) {
+        constexpr float kTipX = 6.31f, kTipY = -6.25f, kHub = 1.73f, kTip = 0.69f; // the hand, from the middle; half its widths
+        x -= 12, y -= 12;
+        const float l = std::hypot(kTipX, kTipY), u = (x * kTipX + y * kTipY) / l, v = std::fabs(x * kTipY - y * kTipX) / l, d = std::hypot(x, y);
+        const float side = v - (kHub + (kTip - kHub) * std::clamp(u / l, 0.0f, 1.0f));
+        const float hand = std::max(u < 0 ? d - kHub : side, u - l);
+        float ring = std::fabs(d - 8) - 0.8f;
+        if (u > 0)
+            ring = std::max(ring, 1.39f - side);
+        const float ink = std::max(Coverage(hand), Coverage(ring)), a = ink + 0.5f * Coverage(d - 10.55f) * (1 - ink), g = a > 0 ? 180 * ink / a : 0;
+        return Texel(g, g, g, 255 * a);
+    });
+}
+
 // near black lettering on a light, see-through edge: rx, ry texels wide, square at the letters' square corners
 void Label(GsTexture& t, const std::vector<Contour>& letters, int w, int h, float rx, float ry)
 {
@@ -460,9 +569,10 @@ void PositionBox(GsTexture& t)
 }
 
 // the pictures: the texture's size, the part of it the game draws from (CLAMP's region, from 0, 0) and that part's hash;
-// room: how many texels more round each sprite to draw, where the new shape needs it (the originals leave that empty)
+// room: how many texels more round each sprite to draw, where the new shape needs it (the originals leave that empty);
+// some: only kSigns of it are drawn
 const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name; void (*draw)(GsTexture&);
-    float room = 0; } kKnown[] = {
+    float room = 0; bool some = false; } kKnown[] = {
     { 128, 64, 128, 39, 0x823E2C8721357B82ull, "numerals", Numerals },
     { 128, 32, 82, 26, 0xDAEA05C8840D2115ull, "speed panel, mph", [](GsTexture& t) { SpeedPanel(t, kMph, 1.09f); } },
     { 128, 32, 82, 26, 0x94EFDF02245966FDull, "speed panel, km/h", [](GsTexture& t) { SpeedPanel(t, kKmh, 1.05f); } },
@@ -473,6 +583,10 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 128, 32, 74, 20, 0xED38B490F7DE2DFEull, "position label", [](GsTexture& t) { Label(t, kPosition, 74, 20, 2, 1.75f); } },
     { 64, 32, 42, 20, 0x10CA2630ACB972A1ull, "lap label", [](GsTexture& t) { Label(t, kLap, 42, 20, 1.75f, 1.75f); } },
     { 64, 64, 42, 42, 0xCEBA0C49BF589DBFull, "position box", PositionBox },
+    { 32, 32, 24, 24, 0x4D1E0B5D8B58A45Dull, "stopwatch", Stopwatch },
+    { 128, 32, 80, 20, 0xD3E707DDEC2EC143ull, "best lap label", [](GsTexture& t) { Label(t, Letters(kBest, { { kPosition, 6, 1, 0.09f, 0 }, { kPosition, 11, 1, -4.24f, 0 }, { kLap, 0, 1, 40.12f, 0.5f }, { kLap, 1, 2, 40.08f, 0.5f }, { kLap, 3, 2, 40.16f, 0.5f } }), 80, 20, 2, 1.75f); } },
+    { 128, 32, 80, 20, 0xABB83ADF88B5586Aull, "last lap label", [](GsTexture& t) { Label(t, Letters({}, { { kLap, 0, 1, -1.53f, 0.5f }, { kLap, 1, 2, -1.56f, 0.5f }, { kPosition, 6, 1, -1.06f, 0 }, { kPosition, 11, 1, -5.36f, 0 }, { kLap, 0, 1, 39, 0.5f }, { kLap, 1, 2, 38.94f, 0.5f }, { kLap, 3, 2, 38.98f, 0.5f } }), 80, 20, 2, 1.75f); } },
+    { 128, 512, 128, 487, 0x72D0F30CC0A0E710ull, "small lettering", SmallLettering, 0.5f, true },
 };
 
 GsTexture g_made[std::size(kKnown)];
@@ -504,7 +618,7 @@ uint64_t HashPart(const GsTexture& tx, int w, int h)
 }
 }
 
-const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room)
+const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, bool& some)
 {
     static const bool started = [] { std::thread(DrawAll).detach(); return true; }();
     if (!started || !g_ready.load(std::memory_order_acquire))
@@ -534,6 +648,14 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room)
         told[it->second] = true, Log("hud art: %s found", kKnown[it->second].name);
     if (it->second < 0)
         return nullptr;
-    room = kKnown[it->second].room;
+    room = kKnown[it->second].room, some = kKnown[it->second].some;
     return &g_made[it->second];
+}
+
+bool hal::HudArtHas(float u0, float v0, float u1, float v1)
+{
+    for (const Sign& g : kSigns)
+        if (std::min(u0, u1) > float(g.x) - 0.6f && std::min(v0, v1) > float(g.y) - 0.6f && std::max(u0, u1) < float(g.x + g.w) + 0.6f && std::max(v0, v1) < float(g.y + g.h) + 0.6f)
+            return true;
+    return false;
 }
