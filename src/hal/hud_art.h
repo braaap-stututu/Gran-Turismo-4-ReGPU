@@ -13,6 +13,6 @@ namespace hal
 {
 constexpr uint32_t kHudArtScale = 8;
 // The picture `tx` (drawn with this CLAMP) redrawn, kHudArtScale times its size, or null if it is not one of ours.
-// For one thread (the renderer's).
-const GsTexture* HudArt(const GsTexture& tx, uint64_t clamp);
+// `room`: how many texels more of it to draw round each sprite. For one thread (the renderer's).
+const GsTexture* HudArt(const GsTexture& tx, uint64_t clamp, float& room);
 }

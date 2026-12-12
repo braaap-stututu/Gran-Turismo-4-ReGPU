@@ -80,6 +80,7 @@ SamplerState sampL : register(s1); // linear, clamped: targets read at their own
 // whole target pixels (GS pixel i at [i, i+1) * m3.xy: the 8-bit index passes), z FOGCOL (24 bits), w the
 // shader's own blend (BlendFloors): 1 + ALPHA's low byte | PSMCT24 << 8 | FIX << 9, 0 for none
 static int2 g_sub;      // this sample's place inside its GS pixel (clarity: read the same place of a target)
+static float2 g_cut; // a sprite drawn with room round it (VertexRun::room): its first and last U and V, packed
 static float2 g_dx, g_dy; // the UVs' derivatives (clarity: a target read's footprint)
 // GS local memory addressing (src/hal/gs_mem.h): 32-bit blocks and columns, 8-bit columns
 static const uint kB32[32] = { 0, 1, 4, 5, 16, 17, 20, 21, 2, 3, 6, 7, 18, 19, 22, 23, 8, 9, 12, 13, 24, 25, 28, 29, 10, 11, 14, 15, 26, 27, 30, 31 };
@@ -220,7 +221,12 @@ float4 Sampled(float2 uv, float q) {
         const float2 dim = size * floor(m6.x);
         const float2 d = clamp((abs(g_dx) + abs(g_dy)) * dim, 1.0, 12.0);
         const int2 n = int2(ceil(d * 0.5 + 0.5)); // (a bilinear tap takes in two texels)
-        const float2 lo = m4.xz * floor(m6.x) + 0.5, hi = (m4.yw + 1.0) * floor(m6.x) - 0.5; // (always a region clamp)
+        float2 lo = m4.xz, hi = m4.yw + 1.0; // (always a region clamp)
+        if (frac(m6.x) > 0.6) { // never past the sprite's own part: the next numeral begins there
+            const uint2 cut = uint2(g_cut + 0.5);
+            lo = max(lo, float2(cut & 1023) * 0.5 - 1.0), hi = min(hi, float2(cut >> 10) * 0.5 - 1.0);
+        }
+        lo = lo * floor(m6.x) + 0.5, hi = hi * floor(m6.x) - 0.5;
         float4 acc = 0;
         for (int ty = 0; ty < n.y; ty++)
             for (int tx = 0; tx < n.x; tx++) {
@@ -268,7 +274,7 @@ PO ps(P i) {
         // GS line, a target row's centre is a fraction of a line off it, which a minifying
         // sprite (the colour-LUT tiles read every 4th row) turns into the wrong texel
         float2 duvx = ddx(uv), duvy = ddy(uv);
-        g_dx = duvx, g_dy = duvy;
+        g_dx = duvx, g_dy = duvy, g_cut = i.t.zw;
         if (m0.x > 0.5) {
             // both target rows of a GS line take the line's own sample point: its centre, where the
             // geometry (moved by the field offset m3.w) puts it
@@ -2990,7 +2996,7 @@ void PrepareTextures(const hal::GsFrame& f, ID3D12GraphicsCommandList* list)
 
 // A primitive's vertices (DrawPicture's): its run's state, then each built where the run's draw
 // reads them, once the runs are all recorded (across the workers)
-struct VertexRun { float fbW, fbH, zmax, s, sy; bool textured, memAligned; };
+struct VertexRun { float fbW, fbH, zmax, s, sy; bool textured, memAligned; float room; }; // room: texels more to draw round a sprite (HudArt)
 struct VertexJob { uint32_t prim, at, run; };
 void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& r, Vertex* vb)
 {
@@ -3047,6 +3053,23 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             o.u *= su, o.v *= sv;
             o.z = U32ToFloat(b.z) * iz; // a sprite is flat, at its second corner's depth
             o.fog = fge ? float(b.fog) / 255.0f : -1.0f;
+        }
+        if (r.room > 0 && ab[0].u != ab[1].u && ab[0].v != ab[1].v)
+        {
+            // the same picture at the same place and size, with more of its surroundings
+            const float ru = r.room / (std::fabs(ab[1].u - ab[0].u) * float(tw)), rv = r.room / (std::fabs(ab[1].v - ab[0].v) * float(th));
+            const Vertex o0 = ab[0], o1 = ab[1];
+            const auto grow = [&](float Vertex::*m, float by) { ab[0].*m -= (o1.*m - o0.*m) * by, ab[1].*m += (o1.*m - o0.*m) * by; };
+            grow(&Vertex::x, ru), grow(&Vertex::u, ru), grow(&Vertex::y, rv), grow(&Vertex::v, rv);
+            // where that ends, for the shader: in half texels from -1, the first and the last in one number. Q
+            // carries U's (U and V are divided by it) and the textured flag V's
+            const auto pack = [](float a, float b, uint32_t size) {
+                const auto half = [&](float t) { return float(std::clamp(int(std::lround(t * float(size) * 2)) + 2, 0, 1023)); };
+                return half(std::min(a, b)) + 1024 * half(std::max(a, b));
+            };
+            const float cutU = pack(ab[0].u, ab[1].u, tw), cutV = pack(ab[0].v, ab[1].v, th);
+            for (Vertex& o : ab)
+                o.u *= cutU, o.v *= cutU, o.q = cutU, o.textured = cutV;
         }
         Vertex c1 = ab[0], c2 = ab[0];
         c1.x = ab[1].x, c1.u = ab[1].u;
@@ -4002,10 +4025,11 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // Enhancements, sharp UI: 2D art from a texture drawn larger (UpscaledFor), read through m6.x
             float uiScale = 1.0f;
             UINT uiBase = 0; // (t1: the texture as decoded, for a region clamp's edge texels: TexelHi)
-            // the race HUD's pictures redrawn as shapes (hud_art.h; the quarter marks them for the shader)
-            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp) : nullptr;
+            // the race HUD's pictures redrawn as shapes (hud_art.h; the fraction marks them for the shader)
+            float hudRoom = 0;
+            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, hudRoom) : nullptr;
             if (hud)
-                srv = TextureFor(*hud, list), uiScale = float(hal::kHudArtScale) + 0.25f;
+                srv = TextureFor(*hud, list), uiScale = float(hal::kHudArtScale) + (hudRoom > 0 ? 0.75f : 0.25f);
             else if (const UINT up = UiUpscale(); up > 1 && srv && !mem && !fb && textured && p0.tex >= 0 && UiArt(p0) && ((p0.tex0 >> 20) & 0x3F) != 0x3F) // (a race gauge's picture, dial_art.h, is sharp already)
                 if (const UINT hs = UpscaledFor(*f.textures[p0.tex], p0.tex0, srv, list, up))
                     uiBase = srv, srv = hs, uiScale = float(up);
@@ -4035,7 +4059,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 PresenterGpuMark((uint32_t(textured) | uint32_t(blend) << 1 | uint32_t(shaderBlend) << 2 | uint32_t(dc || dcBox) << 3 | uint32_t(mem) << 4 |
                                   uint32_t(fb != nullptr) << 5 | uint32_t(p0.type & 7) << 6 | uint32_t(date) << 9 | uint32_t(zte) << 10 | uint32_t(selfTex) << 11) << 16 | (fbp & 0xFFFF));
             const uint32_t run = uint32_t(g_vertexRuns.size());
-            g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned });
+            g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned, hudRoom });
             // the last 6 vertices are the present quad's (a merged frame filled the buffer to the end and
             // the quad was written past it)
             for (; j < f.prims.size() && used + 12 <= kMaxVertices; j++)
@@ -4243,7 +4267,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               float((p0.tex1 >> 5) & 1), (((p0.tex1 >> 6) & 7) == 1 || ((p0.tex1 >> 6) & 7) >= 4) ? 1.0f : 0.0f,
                                               float(p0.tex1 & 1), float(int32_t(uint32_t(p0.tex1 >> 32) << 20) >> 20) / 16.0f,
                                               // m6: a render target bound whole: its GS size (the UVs' unit), on; TEST.DATE (1 + DATM). Else
-                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter)
+                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter, or three with room round the sprites)
                                               fb ? float(fb->w) : uiScale, float(fb ? fb->h : kTargetH), fb ? (fbAb ? 2.0f : 1.0f) : 0.0f, date ? 1.0f + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
                                               GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (((p0.alpha >> 32) & 0xFF) << 9)) : FloorBias(eq, p0.alpha) };
