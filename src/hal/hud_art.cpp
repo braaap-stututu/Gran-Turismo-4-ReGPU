@@ -855,6 +855,107 @@ void PedalFrame(GsTexture& t)
     });
 }
 
+// ---- the fuel gauges and the warning lamps. Both views' gauges have ten bars: 4.25 texels of each 5.5, a wider gap in the middle
+float FuelBar(float along) // how much of it is bar, from the first one's start
+{
+    if (along > 29.5f)
+        along -= 2.75f; // (the second five start at 30.25)
+    else if (along > 27)
+        return 0;
+    const float in = std::fmod(along + 0.6f, 5.5f) - 0.6f; // (a little before a bar is still part of its edge)
+    return Coverage(std::max(-in, in - 4.25f));
+}
+// the cockpit view's, an arc by the speedometer; mirrored, without its lettering, the nitrous' by the rev counter
+float FuelArc(float x, float y, float middle, float in, float out)
+{
+    const float d = Length(x - middle, y - 45.85f);
+    return std::max(d - out, in - d);
+}
+void FuelGauge(GsTexture& t, bool mirrored)
+{
+    static const std::vector<Stroke> hose{ { { { 5.5f, 26.7f }, { 7.5f, 27.9f, 0.5f }, { 7.5f, 36.5f, 0.6f }, { 9.5f, 36.5f, 0.6f }, { 9.5f, 30.5f, 0.6f }, { 5.5f, 30.5f } }, { 5.5f, 26, 11, 37 } } };
+    const std::vector<float> line = Draw(hose, 1, 1, 38, 64);
+    Fill(t, 38, 64, [&](float x, float y) {
+        const size_t i = size_t(y * N) * 38 * N + size_t(x * N);
+        x = mirrored ? 38 - x : x;
+        Paint p;
+        p.Over(kBlack, 0.5f * Coverage(std::max({ FuelArc(x, y, 89.44f, 68.98f, 72.79f), 4 - y, y - 60 })));
+        const float top = y - 0.75f;
+        p.Over(kDialTick, std::max({ Coverage(Outside({ 26.5f - 0.5f * top, 0.75f, 37.2f - 0.6f * top, 2.5f }, x, y)), Coverage(Outside({ 13.5f, 31, 21.85f, 32.75f }, x, y)),
+                              Coverage(Outside({ 13.87f, 61.25f, 22.37f, 63 }, x, y)) }));
+        if (mirrored)
+            return p.Out();
+        const float f = std::min({ Outside({ 14, 0.75f, 15.5f, 7.25f }, x, y), Outside({ 14, 0.75f, 20.25f, 2.2f }, x, y), Outside({ 14, 3.27f, 20, 4.73f }, x, y) });
+        const float e = std::min({ Outside({ 2.5f, 56.75f, 4, 63.25f }, x, y), Outside({ 2.5f, 56.75f, 9, 58.1f }, x, y), Outside({ 2.5f, 59.05f, 8.75f, 60.5f }, x, y), Outside({ 2.5f, 61.85f, 9, 63.25f }, x, y) });
+        const float px = std::fabs(x - 3.5f) - 1.9f, py = std::fabs(y - 31.5f) - 4.9f; // the pump, its corners a little round
+        const float pump = std::max(Length(std::max(px, 0.0f), std::max(py, 0.0f)) + std::min(std::max(px, py), 0.0f) - 0.6f, -Outside({ 2, 27, 5, 30 }, x, y));
+        p.Over(kDialInk, std::max({ Coverage(std::min({ f, e, pump })), line[i] }));
+        return p.Out();
+    });
+}
+// what fills it; the game colours it and cuts it off at a bar
+void FuelBars(GsTexture& t, bool mirrored)
+{
+    Fill(t, 38, 64, [=](float x, float y) {
+        return Texel(255, 255, 255, 255 * std::min({ FuelBar(y - 3.75f), Coverage(FuelArc(mirrored ? 38 - x : x, y, 89.12f, 68.66f, 72.45f)), Coverage(y - 60) }));
+    });
+}
+// the chase view's, straight
+void FuelStrip(GsTexture& t)
+{
+    Fill(t, 86, 11, [](float x, float y) {
+        Paint p;
+        p.Over(kBlack, 0.5f * Coverage(Outside({ 15, 5.5f, 71, 9.75f }, x, y)));
+        p.Over(kDialTick, Coverage(std::min({ Outside({ 12, 1, 13.74f, 10 }, x, y), Outside({ 42, 1, 43.74f, 10 }, x, y), Outside({ 72.26f, 1, 74, 10 }, x, y) })));
+        const float e = std::min({ Outside({ 1.75f, 3.25f, 3.05f, 9.75f }, x, y), Outside({ 1.75f, 3.25f, 8, 4.5f }, x, y), Outside({ 1.75f, 5.8f, 8, 7.2f }, x, y), Outside({ 1.75f, 8.5f, 8, 9.75f }, x, y) });
+        const float f = std::min({ Outside({ 78.25f, 3.25f, 79.6f, 9.75f }, x, y), Outside({ 78.25f, 3.25f, 84.25f, 4.5f }, x, y), Outside({ 78.25f, 5.8f, 84.25f, 7.2f }, x, y) });
+        p.Over(kDialInk, Coverage(std::min(e, f)));
+        return p.Out();
+    });
+}
+void FuelStripBars(GsTexture& t)
+{
+    Fill(t, 86, 11, [](float x, float y) { return Texel(255, 255, 255, 255 * std::min(FuelBar(x - 14.75f), Coverage(Outside({ 15, 5, 71, 10 }, x, y)))); });
+}
+
+// a warning lamp: white lines on a half see-through disc; the game colours them
+template <class F> void Lamp(GsTexture& t, const std::vector<float>& lines, F&& more)
+{
+    Fill(t, 24, 24, [&](float x, float y) {
+        Paint p;
+        p.Over(kBlack, 0.5f * Coverage(Length(x - 12, y - 12) - 11));
+        p.Over({ 255, 255, 255 }, std::max(lines[size_t(y * N) * 24 * N + size_t(x * N)], Coverage(more(x, y))));
+        return p.Out();
+    });
+}
+constexpr Box kAnywhere{ 0, 0, 1000, 1000 };
+// traction and stability control: an exclamation mark in a triangle
+void AidLamp(GsTexture& t)
+{
+    Lamp(t, Draw({ { { { 12, 16.87f }, { 3.9f, 16.87f }, { 12, 3.04f }, { 20.1f, 16.87f }, { 12, 16.87f } }, kAnywhere } }, 1.76f, 1.76f, 24, 24),
+         [](float x, float y) { return std::min(Outside({ 11, 6.7f, 13, 13.53f }, x, y), Outside({ 11, 14.06f, 13, 15.82f }, x, y)); });
+}
+// anti-lock brakes: one in a circle, between two arcs
+void BrakeLamp(GsTexture& t)
+{
+    Lamp(t, std::vector<float>(24 * 24 * N * N, 0.0f), [](float x, float y) {
+        const float side = std::fabs(x - 12), high = std::fabs(y - 12), d = Length(side + 0.08f, high);
+        const float ring = std::fabs(Length(side, high) - 5.1f) - 0.865f, arc = std::max({ std::fabs(d - 7.91f) - 0.845f, 0.704f * high - 0.71f * (side + 0.08f), high - 6.3f });
+        return std::min({ ring, arc, Outside({ 11, 8.72f, 13, 13.44f }, x, y), Outside({ 11, 14, 13, 15.76f }, x, y) });
+    });
+}
+// the oil's pressure: a can with a handle and a lid, and a drop from its spout
+void OilLamp(GsTexture& t)
+{
+    std::vector<float> lines = Draw({ { { { 8, 15.62f }, { 12.76f, 15.62f }, { 20.2f, 10.05f }, { 13.06f, 11.28f, 1.5f }, { 10.8f, 10.87f, 1.5f }, { 4.61f, 10.87f }, { 4.61f, 15.62f }, { 8, 15.62f } }, kAnywhere },
+                                      { { { 5.44f, 8.89f }, { 12, 8.89f } }, kAnywhere },
+                                      { { { 8.64f, 8.89f }, { 8.64f, 10.87f } }, kAnywhere } }, 1.34f, 1.34f, 24, 24);
+    const std::vector<float> drop = Cover({ { { 20.6f, 11.2f }, { 21.2f, 12.2f, true }, { 21.95f, 13, true }, { 22.05f, 14.35f, true }, { 21, 14.7f, true }, { 19.95f, 14.35f, true }, { 20.1f, 13, true }, { 20.6f, 12.2f, true } } }, 24, 24);
+    for (size_t i = 0; i < lines.size(); i++)
+        lines[i] = std::max(lines[i], drop[i]);
+    Lamp(t, lines, [](float x, float y) { return std::fabs(Length(x - 3.35f, y - 10.15f) - 1.01f) - 0.7f; });
+}
+
 // ---- the course map. Every course has its own picture of it (4-bit, all greys: a light line with a soft black shadow),
 // so no shape can be listed here: the picture the game draws is traced instead, once, on a thread. Its edges become
 // smooth curves that cover each texel as much as the original's line does, give or take the steps its few shades and
@@ -1273,6 +1374,15 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 8, 8, 7, 7, 0xEDB8482604095897ull, "G ball", GBall },
     { 32, 64, 20, 58, 0xD55B5DE0668EF8F7ull, "pedal arc", PedalArc },
     { 32, 128, 22, 66, 0x555780C601AFE4B7ull, "pedal frame", PedalFrame },
+    { 64, 64, 38, 64, 0x32715B4DC84DFDA5ull, "fuel gauge, cockpit", [](GsTexture& t) { FuelGauge(t, false); } },
+    { 64, 64, 38, 64, 0x74FD0CB90100A7E5ull, "fuel bars, cockpit", [](GsTexture& t) { FuelBars(t, false); } },
+    { 64, 64, 38, 64, 0x5A72651996839D0Eull, "nitrous gauge", [](GsTexture& t) { FuelGauge(t, true); } },
+    { 64, 64, 38, 64, 0x1792A66C1100A7E5ull, "nitrous bars", [](GsTexture& t) { FuelBars(t, true); } },
+    { 128, 16, 86, 11, 0x3F72723DA9796640ull, "fuel gauge, chase view", FuelStrip },
+    { 128, 16, 86, 11, 0x918384C1A75DF124ull, "fuel bars, chase view", FuelStripBars },
+    { 32, 32, 24, 24, 0xA8C50E1D16DA173Dull, "driving aids' lamp", AidLamp },
+    { 32, 32, 24, 24, 0xFF12172CFAA2D08Dull, "brakes' lamp", BrakeLamp },
+    { 32, 32, 24, 24, 0x7214E24FC7BED4E2ull, "oil lamp", OilLamp },
 };
 
 GsTexture g_made[std::size(kKnown)];
