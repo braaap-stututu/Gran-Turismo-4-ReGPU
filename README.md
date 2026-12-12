@@ -6,8 +6,8 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.4.6 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.4.6-beta)**
-(11 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
+**Latest release: [0.4.7 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.4.7-beta)**
+(12 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
 
@@ -37,7 +37,7 @@ Ultrawide (21:9) at Special Stage Route 5:
 
 ## Status
 
-A playable beta. This page describes 0.4.6; the
+A playable beta. This page describes 0.4.7; the
 [release notes](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases) say what changed in each
 version. Parts of the game that haven't been played through yet will have bugs: please send them from the
 launcher's Report tab, or open an [issue](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues).
@@ -88,6 +88,8 @@ What works:
 - **Rumble** on Xbox-style controllers, from GT4's own DualShock 2 vibration (Options > Vibration turns it off).
 - **Settings in the game:** the game's own Options screen has a ReGPU section: graphics, enhancements and the wheel,
   most of it changing at once. Not in Spec II yet.
+- **Sharp race HUD:** the original gauges, position, laps, times and course map, redrawn from shapes so they stay crisp
+  at any resolution. On by default. The rest of the race HUD follows.
 - **A race HUD of your own:** Race HUD and Race meters on that screen show or hide each part of it: course map,
   position, lap counter, lap times, speedometer, rev counter, gear, G meter, tyres, fuel and more.
 
@@ -124,7 +126,7 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
-  0.4.5 fixes the likely cause, not yet confirmed by the player who reported it. If yours still does, please send a
+  0.4.7 fixes the likely cause (a Windows security setting), not yet confirmed by the player who reported it. If yours still does, please send a
   report from the Report tab.
 - **Extended Grid:**
   - You hear the engines of the six cars nearest you.
@@ -136,7 +138,7 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - **Wheels:** not every brand has been tried. If yours pulls the wrong way, turn on **Invert force feedback** in the
   Wheel tab; if a pedal, button or shifter is wrong, please send a report and say which devices you have.
 - **Ultrawide:** split screen and photo mode stay 16:9.
-- **Sharp UI,** the redrawn menus and HUD, is unfinished and hidden from the launcher.
+- **Sharp UI,** the redrawn menus and fonts, is unfinished and hidden from the launcher.
 - **Picture:** the brightest highlights are a few levels darker than on PCSX2, and some very minor graphical glitches
   remain.
 - **Speed:** the fly-by before a race can drop frames on slower CPUs.
