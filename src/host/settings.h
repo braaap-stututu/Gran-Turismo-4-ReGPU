@@ -78,7 +78,7 @@ struct Settings
     // readout or one of the analogue gauges (src/game/runtime/dial_hud.c); GT4_RACE_GAUGE overrides it
     uint32_t raceGauge = 0;
     // sharp_hud = true | false: the race HUD's own pictures redrawn as shapes, sharp at any render scale (src/hal/hud_art.h:
-    // the original digital gauge, the position, the lap, the timer, the lap times and the course map so far); GT4_SHARP_HUD overrides it
+    // the original digital gauge, the cockpit dials, the position, the lap, the timer, the lap times and the course map so far); GT4_SHARP_HUD overrides it
     bool sharpHud = true;
     AspectMode aspect = AspectMode::Native;
     // ultrawide: on a window wider than 16:9 (aspect native), races widen the 3D view to the window and keep

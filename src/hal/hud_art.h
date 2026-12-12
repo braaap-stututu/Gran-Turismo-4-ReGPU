@@ -5,7 +5,8 @@
 // Each element is redrawn by hand: the chase view's digital gauge (numerals, speed panels, gear box, rev bar, shift
 // lamp), the position and lap (labels, the position's box, the italic numerals other counts use too), and the timer and
 // lap times (stopwatch, labels, and the small lettering's digits and signs), and the course map (the cars' markers; every
-// course has a map of its own, so the course itself is traced from the game's picture the first time it is drawn).
+// course has a map of its own, so the course itself is traced from the game's picture the first time it is drawn), and the cockpit
+// view's dials (the panel, thirteen faces, the boost dial, the odometer, the unit; their needles are the game's triangles).
 #pragma once
 #include <cstdint>
 

@@ -238,6 +238,63 @@ const Sign kSigns[] = {
     { 90, 312, 14, 14, { { { 1.22f, 1.37f }, { 12.6f, 1.37f }, { 12.6f, 3.63f }, { 8.28f, 3.63f }, { 8.28f, 13 }, { 5.37f, 13 }, { 5.37f, 3.63f }, { 1.22f, 3.63f } } } },
 };
 
+// ---- the cockpit view's dials: a panel with both dials' glass and the arcs between them, a face for each scale, and the
+// counters. (The needles and the red zone are the game's own triangles.)
+
+// The faces' digits, their left and top at 0, 0; next: how far the one after is. They are drawn a little wider or narrower
+constexpr float kDialPen = 1.15f, kDialPenX = 1.21f;
+constexpr Box kDialLine{ -0.6f, 0.14f, 8, 6.21f };
+struct Digit { float next; std::vector<Stroke> strokes; };
+const Digit kDialDigits[] = {
+    { 7.58f, { { { { 0.95f, 3.18f }, { 0.95f, 0.71f, 1.21f }, { 6.14f, 0.71f, 1.21f }, { 6.14f, 5.64f, 1.21f }, { 0.95f, 5.64f, 1.21f }, { 0.95f, 3.18f } }, kDialLine } } },
+    { 4.52f, { { { { 2.3f, 0.14f }, { 2.3f, 6.21f } }, kDialLine }, { { { 2.3f, 0.51f }, { -0.27f, 2.72f } }, kDialLine } } },
+    { 7, { { { { 0.74f, 2.66f }, { 0.74f, 0.71f, 1.21f }, { 5.77f, 0.71f, 1.21f }, { 5.77f, 3.55f, 1.21f }, { 0.74f, 3.55f, 1.21f }, { 0.74f, 6.21f } }, kDialLine },
+           { { { 0.14f, 5.64f }, { 6.41f, 5.64f } }, kDialLine } } },
+    { 7.28f, { { { { 0.9f, 1.76f }, { 0.9f, 0.71f, 1.21f }, { 5.92f, 0.71f, 1.21f }, { 5.92f, 3.1f, 1.21f }, { 2.4f, 3.1f } }, kDialLine },
+               { { { 2.4f, 3.1f }, { 6.07f, 3.1f, 1.21f }, { 6.07f, 5.64f, 1.21f }, { 0.74f, 5.64f, 1.21f }, { 0.74f, 4.43f } }, kDialLine } } },
+    { 6.97f, { { { { 5, 0.14f }, { 5, 6.21f } }, kDialLine }, { { { 5.2f, 0.03f }, { 0.2f, 4.46f } }, { -0.6f, 0.14f, 5, 5.03f } }, { { { 0, 4.46f }, { 6.48f, 4.46f } }, kDialLine } } },
+    { 7.11f, { { { { 0.52f, 0.71f }, { 6.27f, 0.71f } }, kDialLine }, { { { 1.12f, 0.14f }, { 1.12f, 3.02f } }, kDialLine },
+               { { { 0.52f, 2.45f }, { 6.17f, 2.45f, 1.21f }, { 6.17f, 5.64f, 1.21f }, { 1.12f, 5.64f, 1.21f }, { 1.12f, 4.4f } }, kDialLine } } },
+    { 7.21f, { { { { 0.78f, 3.64f }, { 0.78f, 2.95f, 1.21f }, { 5.86f, 2.95f, 1.21f }, { 5.86f, 5.64f, 1.21f }, { 0.78f, 5.64f, 1.21f }, { 0.78f, 3.64f } }, kDialLine },
+               { { { 0.78f, 3.64f }, { 0.78f, 0.71f, 1.21f }, { 5.86f, 0.71f, 1.21f }, { 5.86f, 1.78f } }, kDialLine } } },
+    { 7.49f, { { { { 0.1f, 0.71f }, { 6.24f, 0.71f, 0.2f }, { 6.24f, 1.2f, 0.2f }, { 1.13f, 7 } }, kDialLine } } },
+    { 7.33f, { { { { 3.53f, 3.07f }, { 0.98f, 3.07f, 1.21f }, { 0.98f, 0.71f, 1.21f }, { 6.08f, 0.71f, 1.21f }, { 6.08f, 3.07f, 1.21f }, { 3.53f, 3.07f } }, kDialLine },
+               { { { 3.53f, 3.07f }, { 0.92f, 3.07f, 1.21f }, { 0.92f, 5.64f, 1.21f }, { 6.14f, 5.64f, 1.21f }, { 6.14f, 3.07f, 1.21f }, { 3.53f, 3.07f } }, kDialLine } } },
+    { 7.05f, { { { { 5.91f, 2.71f }, { 5.91f, 3.44f, 1.21f }, { 0.92f, 3.44f, 1.21f }, { 0.92f, 0.71f, 1.21f }, { 5.91f, 0.71f, 1.21f }, { 5.91f, 2.71f } }, kDialLine },
+               { { { 5.91f, 2.71f }, { 5.91f, 5.64f, 1.21f }, { 0.92f, 5.64f, 1.21f }, { 0.92f, 4.44f } }, kDialLine } } },
+};
+// A face: its middle (all at kDialY), where its ticks begin (degrees from straight up; they go 220 round), how many parts
+// they make, how many of those are between two numbers, and the numbers
+constexpr float kDialY = 63.78f;
+struct Number { const char* text; float x, y; };
+struct Dial { float middle, from; int parts, each; std::vector<Number> numbers; };
+const Dial kDials[] = {
+    { 63.22f, -96, 8, 2, { { "2", 71.2f, 12.65f }, { "1", 29.25f, 22.96f }, { "3", 104.49f, 43.63f }, { "0", 11.04f, 65.2f }, { "4", 99.38f, 87.15f } } }, // to 4000 rpm
+    { 63.22f, -96, 20, 4, { { "2", 52.43f, 11.32f }, { "3", 86.88f, 20.48f }, { "1", 22.49f, 30.11f }, { "4", 107.65f, 51.9f }, { "0", 10.31f, 65.2f }, { "5", 99.75f, 87.18f } } }, // to 5000 rpm
+    { 63.22f, -96, 20, 4, { { "3", 52.22f, 11.32f }, { "4", 87.67f, 20.19f }, { "2", 21.07f, 30.15f }, { "5", 107.53f, 51.58f }, { "1", 11.51f, 65.11f }, { "6", 100.46f, 87.38f } } }, // to 6000 rpm
+    { 63.22f, -96, 28, 4, { { "3", 57.21f, 10.57f }, { "4", 83.12f, 17.71f }, { "2", 33.01f, 19.33f }, { "5", 101.7f, 36.43f }, { "1", 16.51f, 39.42f }, { "6", 108.33f, 63.36f }, { "0", 10.31f, 65.2f }, { "7", 100.56f, 88.19f } } }, // to 7000 rpm
+    { 63.22f, -96, 28, 4, { { "4", 57.42f, 10.58f }, { "5", 82.95f, 17.45f }, { "3", 32.57f, 19.07f }, { "6", 102.62f, 36.64f }, { "2", 14.79f, 38.9f }, { "7", 108.68f, 63.32f }, { "1", 11.51f, 65.12f }, { "8", 100.14f, 87.4f } } }, // to 8000 rpm
+    { 63.22f, -96, 32, 4, { { "4", 47.53f, 11.58f }, { "5", 70.73f, 12.44f }, { "3", 27.31f, 22.8f }, { "6", 91.61f, 23.6f }, { "2", 13.76f, 41.58f }, { "7", 105.19f, 42.96f }, { "1", 11.49f, 65.14f }, { "8", 108.4f, 65.61f }, { "9", 100.24f, 87.41f } } }, // to 9000 rpm
+    { 63.22f, -96, 40, 8, { { "4", 52.14f, 11.35f }, { "6", 87.11f, 20.72f }, { "2", 21.38f, 29.84f }, { "8", 106.6f, 51.3f }, { "0", 10.84f, 65.46f }, { "10", 96.22f, 86.28f } } }, // to 10000 rpm
+    { 63.22f, -96, 40, 8, { { "6", 52.38f, 11.33f }, { "8", 87.04f, 20.43f }, { "4", 20.15f, 29.36f }, { "10", 102.96f, 52.16f }, { "2", 10.7f, 65.44f }, { "12", 96.42f, 86.22f } } }, // to 12000 rpm
+    { 63.22f, -96, 64, 8, { { "8", 47.54f, 11.57f }, { "10", 68.93f, 12.44f }, { "6", 27.39f, 22.78f }, { "12", 88.43f, 24.19f }, { "4", 12.88f, 42.23f }, { "14", 100.92f, 42.47f }, { "2", 10.68f, 65.44f }, { "16", 103.83f, 65.58f }, { "18", 95.98f, 87.12f } } }, // to 18000 rpm
+    { 66.8f, -124, 32, 4, { { "80", 47.75f, 14.14f }, { "100", 68.49f, 14.15f }, { "60", 30.1f, 23.77f }, { "120", 85.36f, 23.97f }, { "40", 16.5f, 42.18f }, { "140", 98.09f, 42.41f }, { "160", 101.4f, 65.46f }, { "20", 14.21f, 65.65f }, { "0", 23.86f, 87.02f } } }, // to 160 (mph or km/h)
+    { 66.8f, -124, 32, 4, { { "40", 48.35f, 14.08f }, { "50", 70.97f, 14.15f }, { "30", 30.61f, 23.77f }, { "60", 88.46f, 23.67f }, { "20", 18.2f, 42.16f }, { "70", 101.41f, 42.51f }, { "80", 104.56f, 65.45f }, { "10", 15.3f, 65.69f }, { "0", 23.87f, 87.02f } } }, // to 80 (mph or km/h)
+    { 66.8f, -124, 32, 4, { { "120", 46.86f, 14.08f }, { "150", 68.87f, 14.16f }, { "90", 30.12f, 23.75f }, { "180", 85.39f, 23.98f }, { "60", 16.34f, 42.19f }, { "2", 96.42f, 42.38f }, { "10", 104.86f, 42.43f }, { "240", 99.52f, 65.44f }, { "30", 13.96f, 65.69f }, { "0", 23.87f, 87.02f } } }, // to 240 (mph or km/h)
+    { 66.8f, -124, 32, 4, { { "160", 45.37f, 14.16f }, { "200", 66.81f, 14.09f }, { "120", 28.73f, 23.73f }, { "240", 84.62f, 23.97f }, { "80", 16.74f, 42.19f }, { "280", 95.9f, 42.43f }, { "320", 99.29f, 65.43f }, { "40", 13.6f, 65.66f }, { "0", 23.85f, 87.02f } } }, // to 320 (mph or km/h)
+};
+// the mark on the speedometers
+const std::vector<Contour> kDialLogo{
+    { { 67.85f, 33.27f }, { 66.95f, 36.15f }, { 63.1f, 35.9f, true }, { 60.6f, 38.6f, true }, { 60.1f, 41.4f, true }, { 62.45f, 42.85f }, { 60.2f, 42.95f, true }, { 59.15f, 40.1f, true }, { 59.15f, 37.1f, true }, { 62, 33.27f, true }, { 65.6f, 33.27f } },
+    { { 69.9f, 33.27f }, { 73.95f, 33.27f }, { 72.95f, 36.5f }, { 69.4f, 36.5f }, { 67.95f, 41.5f }, { 65.2f, 41.5f }, { 66.95f, 35.9f }, { 69.1f, 35.9f } },
+    { { 63.55f, 38 }, { 66.1f, 38 }, { 65.05f, 41.5f }, { 62.45f, 41.5f } },
+};
+// the turbo on the boost dial: the wheel in its housing
+const std::vector<Stroke> kTurbo{
+    { { { 35.7f, 13.5f }, { 45, 13.5f, 3.6f }, { 45, 20.75f } }, { 0, 0, 54, 54 } },
+    { { { 36.5f, 14.9f }, { 36.5f, 21.6f, 3.6f }, { 39.4f, 21.6f } }, { 0, 0, 54, 54 } },
+};
+
 // the strokes' points with the corners' arcs worked out, x scaled
 std::vector<Point> Flatten(const Stroke& s, float sx)
 {
@@ -589,6 +646,161 @@ void OwnDot(GsTexture& t)
         const float d = std::hypot(x - 11, y - 11), in = Coverage(d - 4.14f);
         return Texel(254 * in, light * in, 0, 128 * Coverage(d - 10.14f) + 127 * in);
     });
+}
+
+// how much of a picture that fades from top to bottom is left at y: its values are `step` texels apart, from y = 0.5 + first on
+template <size_t K> float Fade(const float (&v)[K], float first, float step, float y)
+{
+    const float p = std::clamp((y - 0.5f - first) / step, 0.0f, float(K - 1));
+    const size_t i = std::min(size_t(p), K - 2);
+    return v[i] + (v[i + 1] - v[i]) * (p - float(i));
+}
+// a colour over what is there (both with their cover in it)
+struct Colour { float r, g, b; };
+constexpr Colour kBlack{ 0, 0, 0 }, kDialRim{ 123, 123, 123 }, kDialTick{ 70, 72, 74 }, kDialInk{ 128, 122, 135 };
+struct Paint
+{
+    float r = 0, g = 0, b = 0, a = 0;
+    void Over(const Colour& c, float cover)
+    {
+        const float left = 1 - cover;
+        r = c.r * cover + r * left, g = c.g * cover + g * left, b = c.b * cover + b * left, a = cover + a * left;
+    }
+    uint32_t Out() const { const float k = a > 0 ? 1 / a : 0; return Texel(r * k, g * k, b * k, 255 * a); }
+};
+float Length(float x, float y) { return std::sqrt(x * x + y * y); } // (hypot is many times slower)
+
+// The glass of both dials, dark at the top, each in a light rim that goes as the dark does; between them the gears' and the
+// speed's panel, with an arc by each dial (what is in those is drawn over them). Its right half is its left one mirrored
+void DialPanel(GsTexture& t)
+{
+    static const float kGlass[] = { 86, 85.5f, 84.9f, 83.8f, 82, 79.2f, 75.9f, 71.5f, 64.6f, 56.4f, 47, 37, 27, 18.4f, 11.8f, 6.8f, 3.9f, 2.2f, 1, 0 }; // rows 20, 24...
+    static const float kMiddle[] = { 0, 1, 3, 7.9f, 15.7f, 26.6f, 38, 48.8f, 57.6f, 64.1f, 68.4f, 71.2f, 72.8f, 73.7f, 74 };                                  // rows 12, 16...
+    static const float kRim[] = { 1, 0.97f, 0.83f, 0.63f, 0.42f, 0.2f, 0.07f, 0 };                                                                            // rows 0, 6...
+    Fill(t, 168, 102, [](float x, float y) {
+        const float d = Length(x - 66.8f, y - 65.75f);
+        Paint p;
+        p.Over(kBlack, Fade(kGlass, 20, 4, y) / 128 * Coverage(d - 62.93f));
+        p.Over(kDialRim, Fade(kRim, 0, 6, y) * std::min(Coverage(d - 64.23f), Coverage(62.93f - d)));
+        if (x <= 100)
+            return p.Out();
+        const float round = 65.59f - d + 1.3f, low = y - 86.28f + 1.3f; // (its lower corners a little rounded)
+        p.Over(kBlack, Fade(kMiddle, 12, 4, y) / 128 * Coverage(Length(std::max(round, 0.0f), std::max(low, 0.0f)) + std::min(std::max(round, low), 0.0f) - 1.3f));
+        const float arc = std::max({ 68.11f - Length(x - 67.55f, y - 65.74f), d - 72.6f, 23.72f - y, y - 80 });
+        p.Over(kBlack, 0.5f * Coverage(arc));
+        const float top = y - 20.75f;
+        p.Over(kDialTick, std::max({ Coverage(Outside({ 119 + 0.7f * top, 20.75f, 129.5f + 0.6f * top, 22.5f }, x, y)), Coverage(Outside({ 133.95f, 51, 138.1f, 52.88f }, x, y)),
+                              Coverage(Outside({ 133.6f, 81.1f, 142.15f, 83 }, x, y)) }));
+        return p.Out();
+    });
+    for (int y = 0; y < 102 * N; y++)
+        for (int x = 0; x < 168 * N; x++)
+            t.pixels[size_t(y) * t.w + 336 * N - 1 - x] = t.pixels[size_t(y) * t.w + x];
+}
+
+void DialFace(GsTexture& t, const Dial& dial)
+{
+    const bool speed = dial.middle > 65;
+    std::vector<Stroke> digits;
+    for (const Number& n : dial.numbers)
+    {
+        const float wide = speed ? 0.975f : n.text[1] ? 1.1f : 1.14f;
+        float x = n.x;
+        for (const char* c = n.text; *c; c++)
+        {
+            const Digit& d = kDialDigits[*c - '0'];
+            for (Stroke s : d.strokes)
+            {
+                for (Point& p : s.p)
+                    p.x = x + p.x * wide, p.y += n.y;
+                s.clip = { x + s.clip.x0 * wide, n.y + s.clip.y0, x + s.clip.x1 * wide, n.y + s.clip.y1 };
+                digits.push_back(std::move(s));
+            }
+            x += d.next * wide;
+        }
+    }
+    const std::vector<float> ink = Draw(digits, kDialPen, kDialPenX, 130, 100), logo = speed ? Cover(kDialLogo, 130, 100) : std::vector<float>(ink.size(), 0.0f);
+    Fill(t, 130, 100, [&](float x, float y) {
+        const size_t i = size_t(y * N) * 130 * N + size_t(x * N);
+        const float dx = x - dial.middle, dy = y - kDialY, d = Length(dx, dy);
+        const auto out = [&](float mark) { return ink[i] > mark ? Texel(kDialInk.r, kDialInk.g, kDialInk.b, 251 * ink[i]) : Texel(kDialTick.r, kDialTick.g, kDialTick.b, 251 * mark); };
+        if (d < 51 || d > 61)
+            return out(logo[i]);
+        // the tick nearest: from, to (texels from the middle) and half as wide as it is
+        struct Tick { float from, to, half; };
+        constexpr float kTurn = 57.29578f;
+        const float step = 220.0f / float(dial.parts);
+        float along = std::atan2(dx, -dy) * kTurn - dial.from;
+        along = along > 290 ? along - 360 : along < -70 ? along + 360 : along;
+        const int k = std::clamp(int(std::lround(along / step)), 0, dial.parts), in = k % dial.each;
+        const Tick tick = in * 2 == dial.each ? Tick{ 52.07f, 59.56f, 0.925f }
+            : speed                           ? (k == 0 ? Tick{ 54.43f, 59.82f, 0.95f } : Tick{ 55.65f, 59.56f, 0.93f })
+            : in == 0                         ? Tick{ 55.58f, 59.56f, 0.915f }
+                                              : Tick{ 56.59f, 59.54f, 0.545f };
+        const float a = (dial.from + float(k) * step) / kTurn, u = dx * std::sin(a) - dy * std::cos(a), v = std::fabs(dx * std::cos(a) + dy * std::sin(a));
+        return out(std::max(logo[i], Coverage(std::max({ tick.from - u, u - tick.to, v - tick.half }))));
+    });
+}
+
+// the boost's small dial, all in one picture
+void BoostDial(GsTexture& t)
+{
+    static const float kGlass[] = { 86, 85.7f, 84.4f, 81.5f, 74.5f, 62.5f, 45, 27, 13, 5.8f, 2, 0 }; // rows 8, 12...
+    static const float kRim[] = { 1, 1, 0.8f, 0.5f, 0.25f, 0.08f, 0 };                              // rows 7, 10...
+    static const std::vector<float> turbo = Draw(kTurbo, 0.75f, 0.75f, 54, 54);
+    Fill(t, 54, 54, [](float x, float y) {
+        const float dx = x - 27, dy = y - 27, d = Length(dx, dy);
+        Paint p;
+        p.Over(kBlack, Fade(kGlass, 8, 4, y) / 128 * Coverage(d - 25.33f));
+        p.Over(kDialRim, Fade(kRim, 7, 3, y) * std::min(Coverage(d - 26.25f), Coverage(25.1f - d)));
+        // ticks, 18 degrees apart: longer ones from 0 up, short ones below it
+        constexpr float kStep = 0.31415927f;
+        const int k = std::clamp(int(std::lround(std::atan2(dx, -dy) / kStep)), -10, 1);
+        const float a = (dy > 0 && dx > 0 ? -10 : float(k)) * kStep, u = dx * std::sin(a) - dy * std::cos(a), v = std::fabs(dx * std::cos(a) + dy * std::sin(a));
+        const bool low = a < -1.6f;
+        p.Over(kDialTick, Coverage(std::max({ (low ? 20.35f : 18.8f) - u, u - 22.25f, v - 0.74f })));
+        // the turbo, its mouth fainter
+        p.Over(kDialTick, std::max({ turbo[size_t(y * N) * 54 * N + size_t(x * N)], Coverage(Length(x - 41.1f, y - 17.95f) - 2.35f), 0.45f * Coverage(Outside({ 39.4f, 20.75f, 46.2f, 23 }, x, y)) }));
+        // 0, + and -
+        const float qx = std::max(std::fabs(x - 14.17f) - 1.95f, 0.0f), qy = std::max(std::fabs(y - 27.35f) - 1.6f, 0.0f), inside = std::max(std::fabs(x - 14.17f) - 1.95f, std::fabs(y - 27.35f) - 1.6f);
+        const float ring = std::fabs(Length(qx, qy) + std::min(inside, 0.0f) - 0.7f) - 0.57f;
+        const float lean = x - 28.05f + (y - 13.55f) / 3;
+        p.Over(kDialInk, std::max({ Coverage(ring), Coverage(Outside({ 24, 15.75f, 30, 17 }, x, y)), Coverage(Outside({ -0.62f, 13.55f, 0.62f, 19.25f }, lean, y)), Coverage(Outside({ 24, 39.5f, 30, 41 }, x, y)) }));
+        return p.Out();
+    });
+}
+
+// the distance counter's digits: the race numerals at half their size, side by side
+void Odometer(GsTexture& t)
+{
+    struct Place { char c; float x; };
+    static const Place kPlaces[] = { { '9', 1.3f }, { '8', 10.5f }, { '7', 19.56f }, { '6', 28.39f }, { '5', 37.48f }, { '4', 46.52f }, { '3', 55.31f }, { '2', 64.5f }, { '0', 73.56f }, { '1', 81.92f } };
+    std::vector<Stroke> strokes;
+    for (const Place& at : kPlaces)
+        for (const Glyph& g : kNumeralGlyphs)
+            if (g.c == at.c)
+                for (Stroke s : g.strokes)
+                {
+                    for (Point& p : s.p)
+                        p.x = at.x + 0.51f * p.x, p.y = 1.48f + 0.5f * p.y, p.r *= 0.5f;
+                    s.clip = { at.x + 0.51f * s.clip.x0, 1.48f + 0.5f * s.clip.y0, at.x + 0.51f * s.clip.x1, 1.48f + 0.5f * s.clip.y1 };
+                    strokes.push_back(std::move(s));
+                }
+    const std::vector<float> m = Draw(strokes, 1.1f, 1.27f, 128, 12);
+    Fill(t, 128, 12, [&](float x, float y) { return Texel(255, 255, 255, 255 * m[size_t(y * N) * 128 * N + size_t(x * N)]); });
+}
+
+// the speed's unit by itself: as on the chase view's panel
+void SpeedUnit(GsTexture& t, std::vector<Stroke> unit, float dx, float dy)
+{
+    for (Stroke& s : unit)
+    {
+        for (Point& p : s.p)
+            p.x += dx, p.y += dy;
+        s.clip = { s.clip.x0 + dx, s.clip.y0 + dy, s.clip.x1 + dx, s.clip.y1 + dy };
+    }
+    const std::vector<float> m = Draw(unit, 1.08f, 1.08f, 28, 8);
+    Fill(t, 28, 8, [&](float x, float y) { return Texel(kDialTick.r, kDialTick.g, kDialTick.b, 255 * m[size_t(y * N) * 28 * N + size_t(x * N)]); });
 }
 
 // ---- the course map. Every course has its own picture of it (4-bit, all greys: a light line with a soft black shadow),
@@ -968,9 +1180,9 @@ void CourseMap(const std::vector<uint32_t>& px, int tw, int w, int h, GsTexture&
 
 // the pictures: the texture's size, the part of it the game draws from (CLAMP's region, from 0, 0) and that part's hash;
 // room: how many texels more round each sprite to draw, where the new shape needs it (the originals leave that empty);
-// some: only kSigns of it are drawn
+// some: only kSigns of it are drawn; later: a big one, drawn when the game first draws it (Later) and not with the others
 const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name; void (*draw)(GsTexture&);
-    float room = 0; bool some = false; } kKnown[] = {
+    float room = 0; bool some = false, later = false; } kKnown[] = {
     { 128, 64, 128, 39, 0x823E2C8721357B82ull, "numerals", Numerals },
     { 128, 32, 82, 26, 0xDAEA05C8840D2115ull, "speed panel, mph", [](GsTexture& t) { SpeedPanel(t, kMph, 1.09f); } },
     { 128, 32, 82, 26, 0x94EFDF02245966FDull, "speed panel, km/h", [](GsTexture& t) { SpeedPanel(t, kKmh, 1.05f); } },
@@ -987,17 +1199,37 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 128, 512, 128, 487, 0x72D0F30CC0A0E710ull, "small lettering", SmallLettering, 0.5f, true },
     { 32, 32, 22, 22, 0x9133BE8B6AF0A513ull, "course map, own car", OwnDot },
     { 16, 16, 10, 10, 0xB4FFB3F470966AD3ull, "course map, other cars", RivalDot },
+    { 512, 128, 336, 102, 0x0CE59CB5308F4E70ull, "dials' panel", DialPanel, 0, false, true },
+    { 256, 128, 130, 100, 0xDA7B55AA77FB26A1ull, "dial to 4000 rpm", [](GsTexture& t) { DialFace(t, kDials[0]); }, 0, false, true },
+    { 256, 128, 130, 100, 0xB442DF3FCA4709A1ull, "dial to 5000 rpm", [](GsTexture& t) { DialFace(t, kDials[1]); }, 0, false, true },
+    { 256, 128, 130, 100, 0x587311997F5B5721ull, "dial to 6000 rpm", [](GsTexture& t) { DialFace(t, kDials[2]); }, 0, false, true },
+    { 256, 128, 130, 100, 0xCFEE2B1961E664B1ull, "dial to 7000 rpm", [](GsTexture& t) { DialFace(t, kDials[3]); }, 0, false, true },
+    { 256, 128, 130, 100, 0xE858527A8D50D531ull, "dial to 8000 rpm", [](GsTexture& t) { DialFace(t, kDials[4]); }, 0, false, true },
+    { 256, 128, 130, 100, 0x8BE58E627A425907ull, "dial to 9000 rpm", [](GsTexture& t) { DialFace(t, kDials[5]); }, 0, false, true },
+    { 256, 128, 130, 100, 0x5076B72D8A3383D7ull, "dial to 10000 rpm", [](GsTexture& t) { DialFace(t, kDials[6]); }, 0, false, true },
+    { 256, 128, 130, 100, 0xD50615C8EDDD3DD7ull, "dial to 12000 rpm", [](GsTexture& t) { DialFace(t, kDials[7]); }, 0, false, true },
+    { 256, 128, 130, 100, 0x59A946D396C29167ull, "dial to 18000 rpm", [](GsTexture& t) { DialFace(t, kDials[8]); }, 0, false, true },
+    { 256, 128, 130, 100, 0x9D69945FB9F4B1E7ull, "dial to 160", [](GsTexture& t) { DialFace(t, kDials[9]); }, 0, false, true },
+    { 256, 128, 130, 100, 0x23195DAFB60F81E7ull, "dial to 80", [](GsTexture& t) { DialFace(t, kDials[10]); }, 0, false, true },
+    { 256, 128, 130, 100, 0x8E7C3E86C6E00967ull, "dial to 240", [](GsTexture& t) { DialFace(t, kDials[11]); }, 0, false, true },
+    { 256, 128, 130, 100, 0xF9E49A479E9F62E7ull, "dial to 320", [](GsTexture& t) { DialFace(t, kDials[12]); }, 0, false, true },
+    { 64, 64, 54, 54, 0xE156FC3455CA3CFCull, "boost dial", BoostDial },
+    { 128, 16, 128, 12, 0x6F3EA8219A0A3529ull, "odometer", Odometer },
+    { 32, 8, 28, 8, 0x1DC2F42FC0D1B67Dull, "speed's unit, mph", [](GsTexture& t) { SpeedUnit(t, kMph, -51.31f, -4.55f); } },
+    { 32, 8, 28, 8, 0x663450152AB812ADull, "speed's unit, km/h", [](GsTexture& t) { SpeedUnit(t, kKmh, -51.57f, -4.57f); } },
 };
 
 GsTexture g_made[std::size(kKnown)];
 std::atomic<bool> g_ready{ false };
 
-// all of them, once, on a thread of their own (40 ms at a race's first picture otherwise)
+// all but the later ones, once, on a thread of their own (40 ms at a race's first picture otherwise)
 void DrawAll()
 {
     const auto t0 = std::chrono::steady_clock::now();
     for (size_t i = 0; i < std::size(kKnown); i++)
     {
+        if (kKnown[i].later)
+            continue;
         GsTexture& t = g_made[i];
         t.w = kKnown[i].tw * N, t.h = kKnown[i].th * N;
         t.pixels.assign(size_t(t.w) * t.h, 0);
@@ -1017,42 +1249,47 @@ uint64_t HashPart(const GsTexture& tx, int w, int h)
     return v;
 }
 
-// The course maps traced so far: the one a race draws, and the last few (a session's courses). Found and dropped on the
-// renderer's thread, filled on one of their own
-struct TracedMap { uint64_t hash; GsTexture picture; std::atomic<bool> ready{ false }; };
-std::list<TracedMap>& g_maps = *new std::list<TracedMap>; // the newest first (never freed: a thread may still be at one as the game ends)
+// The pictures drawn when first needed: the course maps traced and the dials, the newest first. The last ones used are
+// kept, within a budget that a race's own (some 50 MB) fit in. Found and dropped on the renderer's thread, filled on one
+// of their own
+struct LaterOne { uint64_t hash; GsTexture picture; std::atomic<bool> ready{ false }; };
+std::list<LaterOne>& g_later = *new std::list<LaterOne>; // (never freed: a thread may still be at one as the game ends)
 
-const GsTexture* MapFor(const GsTexture& tx, uint64_t key, int w, int h)
+// (get(): the function that draws it, with a copy of whatever that needs)
+template <class Get> const GsTexture* Later(uint64_t hash, uint32_t tw, uint32_t th, const char* name, Get&& get)
 {
-    static uint64_t lastKey = 0, hash = 0;
-    if (hash == 0 || key != lastKey)
-        lastKey = key, hash = HashPart(tx, w, h);
-    for (auto it = g_maps.begin(); it != g_maps.end(); ++it)
+    constexpr size_t kTexels = 64 << 18; // 64 MB of them
+    for (auto it = g_later.begin(); it != g_later.end(); ++it)
         if (it->hash == hash)
         {
-            g_maps.splice(g_maps.begin(), g_maps, it);
+            g_later.splice(g_later.begin(), g_later, it);
             return it->ready.load(std::memory_order_acquire) ? &it->picture : nullptr;
         }
-    for (auto it = g_maps.end(); g_maps.size() >= 4 && it != g_maps.begin();)
-        if (--it; it->ready.load(std::memory_order_acquire))
-            it = g_maps.erase(it);
-    TracedMap& map = g_maps.emplace_front();
-    map.hash = hash;
-    std::thread([&map, px = tx.pixels, tw = int(tx.w), th = int(tx.h), w, h] {
+    size_t held = size_t(tw) * N * th * N;
+    for (auto it = g_later.begin(); it != g_later.end();)
+    {
+        const bool ready = it->ready.load(std::memory_order_acquire);
+        held += ready ? it->picture.pixels.size() : 0;
+        it = ready && held > kTexels ? g_later.erase(it) : std::next(it);
+    }
+    LaterOne& one = g_later.emplace_front();
+    one.hash = hash;
+    std::thread([&one, tw, th, name, draw = get()] {
         try
         {
             const auto t0 = std::chrono::steady_clock::now();
-            map.picture.w = tw * N, map.picture.h = th * N;
-            map.picture.pixels.assign(size_t(map.picture.w) * map.picture.h, 0);
-            CourseMap(px, tw, w, h, map.picture);
-            HashTexture(map.picture);
-            Log("hud art: course map (%d x %d) traced in %.0f ms", w, h, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-            map.ready.store(true, std::memory_order_release);
+            GsTexture& t = one.picture;
+            t.w = tw * N, t.h = th * N;
+            t.pixels.assign(size_t(t.w) * t.h, 0);
+            draw(t);
+            HashTexture(t);
+            Log("hud art: %s drawn in %.0f ms", name, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            one.ready.store(true, std::memory_order_release);
         }
-        catch (const std::bad_alloc&) // (some 60 MB while at it, 16 to keep)
+        catch (const std::bad_alloc&) // (a map takes some 60 MB while at it, 16 to keep)
         {
-            map.picture = {};
-            Log("hud art: no memory to trace the course map; the game's own stays");
+            one.picture = {};
+            Log("hud art: no memory to draw the %s; the game's own stays", name);
         }
     }).detach();
     return nullptr;
@@ -1076,27 +1313,30 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, b
     // (by the whole texture's hash: what lies past the part drawn is whatever local memory held)
     static bool told[std::size(kKnown)];
     constexpr int kMap = -2;
-    static std::unordered_map<uint64_t, int> seen; // an index in kKnown, -1 for none, or kMap
+    struct Seen { int what; uint64_t hash; };         // what: an index in kKnown, -1 for none, or kMap
+    static std::unordered_map<uint64_t, Seen> seen;
     if (seen.size() > 4096)
         seen.clear();
-    const auto [it, first] = seen.try_emplace(tx.hash ^ clamp * 0x9E3779B97F4A7C15ull, -1);
+    const auto [it, first] = seen.try_emplace(tx.hash ^ clamp * 0x9E3779B97F4A7C15ull, Seen{ -1, 0 });
+    int& what = it->second.what;
     if (first)
     {
-        const uint64_t hash = HashPart(tx, w, h);
+        const uint64_t hash = it->second.hash = HashPart(tx, w, h);
         for (int i = 0; i < int(std::size(kKnown)); i++)
             if (kKnown[i].w == w && kKnown[i].h == h && kKnown[i].hash == hash)
-                it->second = i;
-        if (map && it->second < 0 && IsMap(tx.pixels, int(tx.w), w, h))
-            it->second = kMap;
+                what = i;
+        if (map && what < 0 && IsMap(tx.pixels, int(tx.w), w, h))
+            what = kMap;
     }
-    if (it->second == kMap)
-        return MapFor(tx, it->first, w, h);
-    if (first && it->second >= 0 && !told[it->second])
-        told[it->second] = true, Log("hud art: %s found", kKnown[it->second].name);
-    if (it->second < 0)
+    if (what == kMap)
+        return Later(it->second.hash, tx.w, tx.h, "course map", [&] { return [px = tx.pixels, tw = int(tx.w), w, h](GsTexture& t) { CourseMap(px, tw, w, h, t); }; });
+    if (what < 0)
         return nullptr;
-    room = kKnown[it->second].room, some = kKnown[it->second].some;
-    return &g_made[it->second];
+    const Known& known = kKnown[what];
+    if (first && !told[what])
+        told[what] = true, Log("hud art: %s found", known.name);
+    room = known.room, some = known.some;
+    return known.later ? Later(known.hash, known.tw, known.th, known.name, [&] { return known.draw; }) : &g_made[what];
 }
 
 bool hal::HudArtHas(float u0, float v0, float u1, float v1)
