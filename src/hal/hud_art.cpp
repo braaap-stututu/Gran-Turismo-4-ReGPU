@@ -1,14 +1,17 @@
 // hud_art.h: the race HUD's pictures, drawn as shapes. All measures are in the originals' texels; each shape was
 // fitted so that, averaged back down to those texels, it gives the original picture.
 #include "hal/hud_art.h"
+#include "hal/hud_letters.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <list>
 #include <new>
+#include <span>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -196,47 +199,8 @@ std::vector<Contour> Letters(std::vector<Contour> out, std::initializer_list<Mov
     return out;
 }
 
-// The small lettering's digits and signs that times use (one tall picture with every letter), in each one's texels.
-struct Sign { int x, y, w, h; std::vector<Contour> shape; }; // the part of the picture the game cuts it from
-const Sign kSigns[] = {
-    // 0
-    { 46, 295, 14, 15, { { { 12.31f, 10.53f, true }, { 9.46f, 13.78f, true }, { 4.41f, 13.78f, true }, { 1.57f, 10.53f, true }, { 1.57f, 4.78f, true }, { 4.41f, 1.53f, true }, { 9.46f, 1.53f, true }, { 12.31f, 4.78f, true } },
-                         { { 9.56f, 5.72f, true }, { 8.22f, 3.7f, true }, { 5.65f, 3.7f, true }, { 4.31f, 5.72f, true }, { 4.31f, 9.59f, true }, { 5.65f, 11.61f, true }, { 8.22f, 11.61f, true }, { 9.56f, 9.59f, true } } } },
-    // 1
-    { 118, 370, 8, 15, { { { 5.07f, 1.6f }, { 6.81f, 1.6f }, { 6.81f, 13.7f }, { 4.17f, 13.7f }, { 4.17f, 5.56f }, { 0.99f, 5.56f }, { 0.99f, 3.39f }, { 4.67f, 3.39f, true } } } },
-    // 2
-    { 60, 343, 13, 15, { { { 1.98f, 5.81f }, { 1.98f, 3.59f, true }, { 4.39f, 1.53f, true }, { 7, 1.53f }, { 9.6f, 1.53f, true }, { 12.01f, 3.29f, true }, { 12.01f, 5.2f }, { 12.01f, 7.4f, true }, { 9.14f, 8.78f, true }, { 6.61f, 10.15f, true }, { 5.51f, 11.53f }, { 12.01f, 11.53f }, { 12.01f, 13.7f }, { 1.52f, 13.7f }, { 1.99f, 10.53f, true }, { 4.85f, 8.1f, true }, { 9.37f, 6.29f, true }, { 9.37f, 5.2f }, { 9.37f, 4.44f, true }, { 8.21f, 3.7f, true }, { 7, 3.7f }, { 5.79f, 3.7f, true }, { 4.63f, 4.73f, true }, { 4.63f, 5.81f } } } },
-    // 3
-    { 31, 293, 14, 15, { { { 1.91f, 5.58f }, { 1.91f, 3.47f, true }, { 4.39f, 1.53f, true }, { 7.09f, 1.53f }, { 9.52f, 1.53f, true }, { 11.76f, 2.88f, true }, { 11.76f, 4.35f }, { 11.76f, 6.31f, true }, { 10.4f, 7.08f }, { 12.09f, 7.76f, true }, { 12.09f, 9.12f }, { 12.09f, 11.54f, true }, { 9.69f, 13.78f, true }, { 7.09f, 13.78f }, { 4.23f, 13.78f, true }, { 1.59f, 11.43f, true }, { 1.59f, 8.89f }, { 4.24f, 8.89f }, { 4.24f, 10.28f, true }, { 5.64f, 11.61f, true }, { 7.09f, 11.61f }, { 8.29f, 11.61f, true }, { 9.44f, 10.39f, true }, { 9.44f, 9.12f }, { 9.44f, 8.68f, true }, { 8.58f, 8.26f, true }, { 7.69f, 8.26f }, { 5.5f, 8.26f }, { 5.5f, 6.09f }, { 7.69f, 6.09f }, { 8.42f, 6.09f, true }, { 9.12f, 5.34f, true }, { 9.12f, 4.55f }, { 9.12f, 4.12f, true }, { 8.12f, 3.7f, true }, { 7.09f, 3.7f }, { 5.79f, 3.7f, true }, { 4.55f, 4.62f, true }, { 4.55f, 5.58f } } } },
-    // 4
-    { 16, 292, 14, 15, { { { 7.51f, 1.49f }, { 10.42f, 1.49f }, { 10.42f, 9.31f }, { 12.17f, 9.31f }, { 12.17f, 11.48f }, { 10.42f, 11.48f }, { 10.42f, 13.7f }, { 7.77f, 13.7f }, { 7.77f, 11.48f }, { 1.43f, 11.48f }, { 1.43f, 9.31f } },
-                         { { 7.77f, 3.96f }, { 4.43f, 9.31f }, { 7.77f, 9.31f } } } },
-    // 5
-    { 1, 288, 14, 15, { { { 3.12f, 1.7f }, { 11.48f, 1.7f }, { 11.48f, 3.87f }, { 4.89f, 3.87f }, { 4.79f, 6.22f }, { 5.83f, 5.27f, true }, { 6.74f, 5.27f }, { 9.5f, 5.27f, true }, { 12.04f, 7.16f, true }, { 12.04f, 9.22f }, { 12.04f, 11.59f, true }, { 9.61f, 13.78f, true }, { 6.98f, 13.78f }, { 4.35f, 13.78f, true }, { 1.91f, 11.87f, true }, { 1.91f, 9.8f }, { 4.56f, 9.8f }, { 4.56f, 10.72f, true }, { 5.75f, 11.61f, true }, { 6.98f, 11.61f }, { 8.21f, 11.61f, true }, { 9.39f, 10.44f, true }, { 9.39f, 9.22f }, { 9.39f, 8.31f, true }, { 8.21f, 7.44f, true }, { 6.98f, 7.44f }, { 5.14f, 7.44f, true }, { 4.26f, 8.2f }, { 1.9f, 8.2f } } } },
-    // 6
-    { 106, 280, 14, 15, { { { 9.2f, 4.95f }, { 9.2f, 4.31f, true }, { 8.14f, 3.7f, true }, { 7.04f, 3.7f }, { 5.66f, 3.7f, true }, { 4.34f, 5.22f, true }, { 4.34f, 6.8f }, { 4.92f, 5.5f, true }, { 7.32f, 5.5f }, { 9.77f, 5.5f, true }, { 12.04f, 7.19f, true }, { 12.04f, 9.02f }, { 12.04f, 11.49f, true }, { 9.58f, 13.78f, true }, { 6.92f, 13.78f }, { 4.25f, 13.78f, true }, { 1.79f, 11.13f, true }, { 1.79f, 7.46f }, { 1.79f, 4.38f, true }, { 4.31f, 1.53f, true }, { 7.04f, 1.53f }, { 9.54f, 1.53f, true }, { 11.85f, 3.17f, true }, { 11.85f, 4.95f } },
-                         { { 9.39f, 8.62f, true }, { 8.13f, 7.57f, true }, { 5.7f, 7.57f, true }, { 4.44f, 8.62f, true }, { 4.44f, 10.65f, true }, { 5.7f, 11.71f, true }, { 8.13f, 11.71f, true }, { 9.39f, 10.65f, true } } } },
-    // 7
-    { 29, 341, 13, 15, { { { 1.72f, 1.7f }, { 12.01f, 1.7f }, { 12.01f, 4.18f }, { 7.55f, 8.52f, true }, { 6.73f, 13.7f }, { 3.46f, 13.7f }, { 4.26f, 8.65f, true }, { 9.3f, 3.92f }, { 1.72f, 3.92f } } } },
-    // 8
-    { 63, 280, 14, 15, { { { 11.8f, 6.16f, true }, { 9.19f, 7.83f, true }, { 4.57f, 7.83f, true }, { 1.97f, 6.16f, true }, { 1.97f, 3.2f, true }, { 4.57f, 1.53f, true }, { 9.19f, 1.53f, true }, { 11.8f, 3.2f, true } },
-                         { { 12.1f, 11.67f, true }, { 9.33f, 13.78f, true }, { 4.43f, 13.78f, true }, { 1.67f, 11.67f, true }, { 1.67f, 7.92f, true }, { 4.43f, 5.81f, true }, { 9.33f, 5.81f, true }, { 12.1f, 7.92f, true } },
-                         { { 9.15f, 4.25f, true }, { 8, 3.7f, true }, { 5.77f, 3.7f, true }, { 4.61f, 4.25f, true }, { 4.61f, 5.3f, true }, { 5.77f, 5.84f, true }, { 8, 5.84f, true }, { 9.15f, 5.3f, true } },
-                         { { 9.45f, 8.93f, true }, { 8.14f, 8.01f, true }, { 5.62f, 8.01f, true }, { 4.31f, 8.93f, true }, { 4.31f, 10.69f, true }, { 5.62f, 11.61f, true }, { 8.14f, 11.61f, true }, { 9.45f, 10.69f, true } } } },
-    // 9
-    { 91, 279, 14, 15, { { { 4.72f, 9.89f }, { 4.72f, 10.77f, true }, { 5.48f, 11.61f, true }, { 6.28f, 11.61f }, { 7.91f, 11.61f, true }, { 9.49f, 9.76f, true }, { 9.49f, 7.82f }, { 9.34f, 9.4f, true }, { 6.45f, 9.4f }, { 3.95f, 9.4f, true }, { 1.65f, 7.58f, true }, { 1.65f, 5.6f }, { 1.65f, 3.49f, true }, { 4.15f, 1.53f, true }, { 6.85f, 1.53f }, { 9.54f, 1.53f, true }, { 12.04f, 4.03f, true }, { 12.04f, 7.49f }, { 12.04f, 10.76f, true }, { 9.27f, 13.78f, true }, { 6.28f, 13.78f }, { 4.09f, 13.78f, true }, { 2.08f, 11.91f, true }, { 2.08f, 9.89f } },
-                         { { 4.3f, 6.38f, true }, { 5.6f, 7.33f, true }, { 8.09f, 7.33f, true }, { 9.39f, 6.38f, true }, { 9.39f, 4.55f, true }, { 8.09f, 3.6f, true }, { 5.6f, 3.6f, true }, { 4.3f, 4.55f, true } } } },
-    // '
-    { 122, 73, 4, 8, { { { 1.05f, 1.37f }, { 2.8f, 1.37f }, { 2.8f, 6.8f }, { 1.05f, 6.8f } } } },
-    // -
-    { 41, 475, 11, 5, { { { 1.55f, 1.37f }, { 10, 1.37f }, { 10, 3.63f }, { 1.55f, 3.63f } } } },
-    // .
-    { 1, 481, 6, 5, { { { 1.37f, 1.37f }, { 4.28f, 1.37f }, { 4.28f, 4 }, { 1.37f, 4 } } } },
-    // +
-    { 47, 438, 12, 11, { { { 4.95f, 1.72f }, { 7.05f, 1.72f }, { 7.05f, 4.85f }, { 10.28f, 4.85f }, { 10.28f, 6.85f }, { 7.05f, 6.85f }, { 7.05f, 10 }, { 4.95f, 10 }, { 4.95f, 6.85f }, { 1.72f, 6.85f }, { 1.72f, 4.85f }, { 4.95f, 4.85f } } } },
-    // T
-    { 90, 312, 14, 14, { { { 1.22f, 1.37f }, { 12.6f, 1.37f }, { 12.6f, 3.63f }, { 8.28f, 3.63f }, { 8.28f, 13 }, { 5.37f, 13 }, { 5.37f, 3.63f }, { 1.22f, 3.63f } } } },
-};
+// A letter: the part of its picture the game cuts it from, and its outline in that part's texels
+struct Sign { int x, y, w, h; std::vector<Contour> shape; };
 
 // ---- the cockpit view's dials: a panel with both dials' glass and the arcs between them, a face for each scale, and the
 // counters. (The needles and the red zone are the game's own triangles.)
@@ -618,26 +582,64 @@ void Italics(GsTexture& t)
     });
 }
 
-// the times' digits and signs: white, gone round in black, each in its own part of the tall picture
-void SmallLettering(GsTexture& t)
+// The small lettering's sheets: one tall picture a font, with every letter of it. The game has each with two palettes:
+// plain (white, the letter in its alpha) and edged (white on a black edge one texel round it)
+struct Sheet { const Letter* letters; size_t count; };
+const Sheet kSheets[] = { { kMediumEdged, std::size(kMediumEdged) }, { kBold, std::size(kBold) }, { kMedium, std::size(kMedium) },
+                          { kCondensed, std::size(kCondensed) }, { kSmall, std::size(kSmall) } };
+
+// a letter's outline (hud_letters.h: points in hundredths of a texel, or other letters moved), added to `out`
+void Outline(const Sheet& sheet, const char* at, float dx, float dy, std::vector<Contour>& out)
 {
-    const Pen pen = OvalPen(1.4f, 1.4f, 4);
-    for (const Sign& g : kSigns)
+    char* end = nullptr;
+    const auto number = [&] { const long v = std::strtol(at, &end, 10); at = end; return v; };
+    while (*at)
     {
-        std::vector<Contour> shape = g.shape;
-        for (Contour& c : shape)
-            for (Node& n : c)
-                n.x++, n.y++; // (a texel round it for the edge, which reaches a little past its part: Known::room)
+        if (*at == '~')
+        {
+            at++;
+            const long n = number();
+            const float x = float(number()) / 100, y = float(number()) / 100;
+            Outline(sheet, sheet.letters[n].shape, dx + x, dy + y, out);
+        }
+        else
+            for (Contour& c = out.emplace_back(); *at && *at != '|';)
+            {
+                const float x = float(number()) / 100, y = float(number()) / 100;
+                c.push_back({ dx + x, dy + y, *at == '*' });
+                at += *at == '*';
+            }
+        at += *at == '|';
+    }
+}
+
+// reach: how far the edge goes round a letter. swell: texels to thicken the letters by, where they were fitted to the
+// plain sheet (the edged palette shows the texels a letter partly covers brighter)
+void SmallLettering(GsTexture& t, const Sheet& sheet, bool edged, float swell = 0, float reach = 1.4f)
+{
+    const Pen pen = OvalPen(reach, reach, 4);
+    if (!edged)
+        std::fill(t.pixels.begin(), t.pixels.end(), Texel(255, 255, 255, 0)); // (white where clear too: it is filtered)
+    for (size_t k = 0; k < sheet.count; k++)
+    {
+        const Letter& g = sheet.letters[k];
+        if (!g.w)
+            continue;
+        std::vector<Contour> shape;
+        Outline(sheet, g.shape, 1, 1, shape); // (a texel round it for the edge, which reaches a little past its part: Known::room)
         const int w = g.w + 2, h = g.h + 2;
-        const std::vector<float> ink = Cover(shape, w, h), edge = Widen(ink, w, pen);
+        std::vector<float> ink = Cover(shape, w, h);
+        const std::vector<float> edge = edged ? Widen(ink, w, pen) : ink;
+        if (swell > 0)
+            ink = Widen(ink, w, OvalPen(swell, swell, 2));
         for (int y = 0; y < h * N; y++)
             for (int x = 0; x < w * N; x++)
             {
                 const size_t i = size_t(y) * w * N + x;
                 const int tx = (g.x - 1) * N + x, ty = (g.y - 1) * N + y;
-                if (edge[i] > 0 && tx >= 0 && tx < int(t.w) && ty >= 0)
+                if (edge[i] > 0 && tx >= 0 && tx < int(t.w) && ty >= 0 && ty < int(t.h))
                 {
-                    const float v = 255 * ink[i];
+                    const float v = edged ? 255 * ink[i] : 255;
                     t.pixels[size_t(ty) * t.w + tx] = Texel(v, v, v, 255 * edge[i]);
                 }
             }
@@ -1458,9 +1460,9 @@ void CourseMap(const std::vector<uint32_t>& px, int tw, int w, int h, GsTexture&
 
 // the pictures: the texture's size, the part of it the game draws from (CLAMP's region, from 0, 0) and that part's hash;
 // room: how many texels more round each sprite to draw, where the new shape needs it (the originals leave that empty);
-// some: only kSigns of it are drawn; later: a big one, drawn when the game first draws it (Later) and not with the others
+// some: only the letters of that one of kSheets (from 1) are redrawn; later: a big one, drawn when the game first draws it (Later) and not with the others
 const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name; void (*draw)(GsTexture&);
-    float room = 0; bool some = false, later = false; } kKnown[] = {
+    float room = 0; int some = 0; bool later = false; } kKnown[] = {
     { 128, 64, 128, 39, 0x823E2C8721357B82ull, "numerals", Numerals },
     { 128, 32, 82, 26, 0xDAEA05C8840D2115ull, "speed panel, mph", [](GsTexture& t) { SpeedPanel(t, kMph, 1.09f); } },
     { 128, 32, 82, 26, 0x94EFDF02245966FDull, "speed panel, km/h", [](GsTexture& t) { SpeedPanel(t, kKmh, 1.05f); } },
@@ -1474,23 +1476,29 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 32, 32, 24, 24, 0x4D1E0B5D8B58A45Dull, "stopwatch", Stopwatch },
     { 128, 32, 80, 20, 0xD3E707DDEC2EC143ull, "best lap label", [](GsTexture& t) { Label(t, Letters(kBest, { { kPosition, 6, 1, 0.09f, 0 }, { kPosition, 11, 1, -4.24f, 0 }, { kLap, 0, 1, 40.12f, 0.5f }, { kLap, 1, 2, 40.08f, 0.5f }, { kLap, 3, 2, 40.16f, 0.5f } }), 80, 20, 2, 1.75f); } },
     { 128, 32, 80, 20, 0xABB83ADF88B5586Aull, "last lap label", [](GsTexture& t) { Label(t, Letters({}, { { kLap, 0, 1, -1.53f, 0.5f }, { kLap, 1, 2, -1.56f, 0.5f }, { kPosition, 6, 1, -1.06f, 0 }, { kPosition, 11, 1, -5.36f, 0 }, { kLap, 0, 1, 39, 0.5f }, { kLap, 1, 2, 38.94f, 0.5f }, { kLap, 3, 2, 38.98f, 0.5f } }), 80, 20, 2, 1.75f); } },
-    { 128, 512, 128, 487, 0x72D0F30CC0A0E710ull, "small lettering", SmallLettering, 0.5f, true },
+    { 128, 512, 128, 487, 0x72D0F30CC0A0E710ull, "small lettering", [](GsTexture& t) { SmallLettering(t, kSheets[0], true); }, 0.5f, 1, true },
+    { 128, 512, 128, 487, 0x586758430CFC1B42ull, "small lettering, plain", [](GsTexture& t) { SmallLettering(t, kSheets[0], false); }, 0, 1, true },
+    { 128, 1024, 128, 795, 0xF62C66FCFECE36BEull, "bold lettering", [](GsTexture& t) { SmallLettering(t, kSheets[1], false); }, 0, 2, true },
+    { 128, 1024, 128, 795, 0x28D62FD0C7B38A5Dull, "bold lettering, edged", [](GsTexture& t) { SmallLettering(t, kSheets[1], true, 0.25f, 1.2f); }, 0.5f, 2, true },
+    { 128, 1024, 128, 576, 0x5547485DBF338165ull, "medium lettering", [](GsTexture& t) { SmallLettering(t, kSheets[2], false); }, 0, 3, true },
+    { 128, 1024, 128, 605, 0x219698EAA14012F8ull, "condensed lettering", [](GsTexture& t) { SmallLettering(t, kSheets[3], false); }, 0, 4, true },
+    { 128, 512, 128, 453, 0xB69C3E81A8937060ull, "smallest lettering", [](GsTexture& t) { SmallLettering(t, kSheets[4], false); }, 0, 5, true },
     { 32, 32, 22, 22, 0x9133BE8B6AF0A513ull, "course map, own car", OwnDot },
     { 16, 16, 10, 10, 0xB4FFB3F470966AD3ull, "course map, other cars", RivalDot },
-    { 512, 128, 336, 102, 0x0CE59CB5308F4E70ull, "dials' panel", DialPanel, 0, false, true },
-    { 256, 128, 130, 100, 0xDA7B55AA77FB26A1ull, "dial to 4000 rpm", [](GsTexture& t) { DialFace(t, kDials[0]); }, 0, false, true },
-    { 256, 128, 130, 100, 0xB442DF3FCA4709A1ull, "dial to 5000 rpm", [](GsTexture& t) { DialFace(t, kDials[1]); }, 0, false, true },
-    { 256, 128, 130, 100, 0x587311997F5B5721ull, "dial to 6000 rpm", [](GsTexture& t) { DialFace(t, kDials[2]); }, 0, false, true },
-    { 256, 128, 130, 100, 0xCFEE2B1961E664B1ull, "dial to 7000 rpm", [](GsTexture& t) { DialFace(t, kDials[3]); }, 0, false, true },
-    { 256, 128, 130, 100, 0xE858527A8D50D531ull, "dial to 8000 rpm", [](GsTexture& t) { DialFace(t, kDials[4]); }, 0, false, true },
-    { 256, 128, 130, 100, 0x8BE58E627A425907ull, "dial to 9000 rpm", [](GsTexture& t) { DialFace(t, kDials[5]); }, 0, false, true },
-    { 256, 128, 130, 100, 0x5076B72D8A3383D7ull, "dial to 10000 rpm", [](GsTexture& t) { DialFace(t, kDials[6]); }, 0, false, true },
-    { 256, 128, 130, 100, 0xD50615C8EDDD3DD7ull, "dial to 12000 rpm", [](GsTexture& t) { DialFace(t, kDials[7]); }, 0, false, true },
-    { 256, 128, 130, 100, 0x59A946D396C29167ull, "dial to 18000 rpm", [](GsTexture& t) { DialFace(t, kDials[8]); }, 0, false, true },
-    { 256, 128, 130, 100, 0x9D69945FB9F4B1E7ull, "dial to 160", [](GsTexture& t) { DialFace(t, kDials[9]); }, 0, false, true },
-    { 256, 128, 130, 100, 0x23195DAFB60F81E7ull, "dial to 80", [](GsTexture& t) { DialFace(t, kDials[10]); }, 0, false, true },
-    { 256, 128, 130, 100, 0x8E7C3E86C6E00967ull, "dial to 240", [](GsTexture& t) { DialFace(t, kDials[11]); }, 0, false, true },
-    { 256, 128, 130, 100, 0xF9E49A479E9F62E7ull, "dial to 320", [](GsTexture& t) { DialFace(t, kDials[12]); }, 0, false, true },
+    { 512, 128, 336, 102, 0x0CE59CB5308F4E70ull, "dials' panel", DialPanel, 0, 0, true },
+    { 256, 128, 130, 100, 0xDA7B55AA77FB26A1ull, "dial to 4000 rpm", [](GsTexture& t) { DialFace(t, kDials[0]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0xB442DF3FCA4709A1ull, "dial to 5000 rpm", [](GsTexture& t) { DialFace(t, kDials[1]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0x587311997F5B5721ull, "dial to 6000 rpm", [](GsTexture& t) { DialFace(t, kDials[2]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0xCFEE2B1961E664B1ull, "dial to 7000 rpm", [](GsTexture& t) { DialFace(t, kDials[3]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0xE858527A8D50D531ull, "dial to 8000 rpm", [](GsTexture& t) { DialFace(t, kDials[4]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0x8BE58E627A425907ull, "dial to 9000 rpm", [](GsTexture& t) { DialFace(t, kDials[5]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0x5076B72D8A3383D7ull, "dial to 10000 rpm", [](GsTexture& t) { DialFace(t, kDials[6]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0xD50615C8EDDD3DD7ull, "dial to 12000 rpm", [](GsTexture& t) { DialFace(t, kDials[7]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0x59A946D396C29167ull, "dial to 18000 rpm", [](GsTexture& t) { DialFace(t, kDials[8]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0x9D69945FB9F4B1E7ull, "dial to 160", [](GsTexture& t) { DialFace(t, kDials[9]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0x23195DAFB60F81E7ull, "dial to 80", [](GsTexture& t) { DialFace(t, kDials[10]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0x8E7C3E86C6E00967ull, "dial to 240", [](GsTexture& t) { DialFace(t, kDials[11]); }, 0, 0, true },
+    { 256, 128, 130, 100, 0xF9E49A479E9F62E7ull, "dial to 320", [](GsTexture& t) { DialFace(t, kDials[12]); }, 0, 0, true },
     { 64, 64, 54, 54, 0xE156FC3455CA3CFCull, "boost dial", BoostDial },
     { 128, 16, 128, 12, 0x6F3EA8219A0A3529ull, "odometer", Odometer },
     { 32, 8, 28, 8, 0x1DC2F42FC0D1B67Dull, "speed's unit, mph", [](GsTexture& t) { SpeedUnit(t, kMph, -51.31f, -4.55f); } },
@@ -1513,6 +1521,9 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 128, 1024, 128, 695, 0x2D1C75EEDDD8D28Cull, "banner lettering", BannerLettering, 0.5f },
 };
 
+// the rows of it to keep: a tall one without those past its part, 10 MB of nothing
+uint32_t Rows(const Known& k) { return k.th > 512 ? uint32_t(k.h) : k.th; }
+
 GsTexture g_made[std::size(kKnown)];
 std::atomic<size_t> g_ready{ 0 }; // how many of them are drawn
 
@@ -1525,7 +1536,7 @@ void DrawAll()
         if (kKnown[i].later)
             continue;
         GsTexture& t = g_made[i];
-        t.w = kKnown[i].tw * N, t.h = (kKnown[i].th > 512 ? kKnown[i].h : kKnown[i].th) * N; // (a tall one without the rows past its part: 10 MB)
+        t.w = kKnown[i].tw * N, t.h = Rows(kKnown[i]) * N;
         t.pixels.assign(size_t(t.w) * t.h, 0);
         kKnown[i].draw(t);
         HashTexture(t);
@@ -1545,15 +1556,16 @@ uint64_t HashPart(const GsTexture& tx, int w, int h)
 }
 
 // The pictures drawn when first needed: the course maps traced and the dials, the newest first. The last ones used are
-// kept, within a budget that a race's own (some 50 MB) fit in. Found and dropped on the renderer's thread, filled on one
+// kept, within a budget that a race's own (some 75 MB, the lettering as it ends included) and the results' (80 MB) fit in. Found and dropped on the renderer's thread, filled on one
 // of their own
 struct LaterOne { uint64_t hash; GsTexture picture; std::atomic<bool> ready{ false }; };
 std::list<LaterOne>& g_later = *new std::list<LaterOne>; // (never freed: a thread may still be at one as the game ends)
 
 // (get(): the function that draws it, with a copy of whatever that needs)
+// (th: its rows, those past the part drawn left out where it is tall)
 template <class Get> const GsTexture* Later(uint64_t hash, uint32_t tw, uint32_t th, const char* name, Get&& get)
 {
-    constexpr size_t kTexels = 64 << 18; // 64 MB of them
+    constexpr size_t kTexels = 96 << 18; // 96 MB of them
     for (auto it = g_later.begin(); it != g_later.end(); ++it)
         if (it->hash == hash)
         {
@@ -1591,7 +1603,7 @@ template <class Get> const GsTexture* Later(uint64_t hash, uint32_t tw, uint32_t
 }
 }
 
-const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, bool& some)
+const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, bool sprites, float& room, int& some)
 {
     static const bool started = [] { std::thread(DrawAll).detach(); return true; }();
     if (!started || !g_ready.load(std::memory_order_acquire))
@@ -1632,14 +1644,17 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, b
         told[what] = true, Log("hud art: %s found", known.name);
     if (size_t(what) >= g_ready.load(std::memory_order_acquire))
         return nullptr;
+    if (known.some && !sprites) // (the menus' text, the same fonts in triangles: not worth a sheet that would not be used)
+        return nullptr;
     room = known.room, some = known.some;
-    return known.later ? Later(known.hash, known.tw, known.th, known.name, [&] { return known.draw; }) : &g_made[what];
+    return known.later ? Later(known.hash, known.tw, Rows(known), known.name, [&] { return known.draw; }) : &g_made[what];
 }
 
-bool hal::HudArtHas(float u0, float v0, float u1, float v1)
+bool hal::HudArtHas(int some, float u0, float v0, float u1, float v1)
 {
-    for (const Sign& g : kSigns)
-        if (std::min(u0, u1) > float(g.x) - 0.6f && std::min(v0, v1) > float(g.y) - 0.6f && std::max(u0, u1) < float(g.x + g.w) + 0.6f && std::max(v0, v1) < float(g.y + g.h) + 0.6f)
+    const Sheet& sheet = kSheets[some - 1];
+    for (const Letter& g : std::span(sheet.letters, sheet.count))
+        if (g.w && std::min(u0, u1) > float(g.x) - 0.6f && std::min(v0, v1) > float(g.y) - 0.6f && std::max(u0, u1) < float(g.x + g.w) + 0.6f && std::max(v0, v1) < float(g.y + g.h) + 0.6f)
             return true;
     return false;
 }

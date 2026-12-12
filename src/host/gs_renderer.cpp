@@ -4059,8 +4059,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             UINT uiBase = 0; // (t1: the texture as decoded, for a region clamp's edge texels: TexelHi)
             // the race HUD's pictures redrawn as shapes (hud_art.h; the fraction marks them for the shader)
             float hudRoom = 0;
-            bool hudSome = false;
-            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, hudRoom, hudSome) : nullptr;
+            int hudSome = 0;
+            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, p0.type == 6, hudRoom, hudSome) : nullptr;
             // (text with any character that is not redrawn keeps the game's own throughout: the two do not mix in a line)
             if (hud && hudSome)
                 for (size_t k = i; hud && k < f.prims.size() && f.prims[k].tex == p0.tex && f.prims[k].tex0 == p0.tex0 && ((f.prims[k].prim >> 4) & 1); k++)
@@ -4068,7 +4068,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     const hal::GsPrim& p = f.prims[k];
                     const bool fst = (p.prim >> 8) & 1; // (UVs, or S and T over Q)
                     const auto at = [&](const hal::GsVertex& v, bool t) { return fst ? (t ? v.t : v.s) : (t ? v.t : v.s) / (v.q != 0 ? v.q : 1.0f) * float(1u << ((p.tex0 >> (t ? 30 : 26)) & 0xF)); };
-                    if (p.type != 6 || p.count < 2 || !hal::HudArtHas(at(p.v[0], false), at(p.v[0], true), at(p.v[1], false), at(p.v[1], true)))
+                    if (p.type != 6 || p.count < 2 || !hal::HudArtHas(hudSome, at(p.v[0], false), at(p.v[0], true), at(p.v[1], false), at(p.v[1], true)))
                         hud = nullptr, hudRoom = 0;
                 }
             if (hud)
