@@ -79,6 +79,95 @@ const std::vector<Stroke> kKmh{
     { { { 73.76f, 7.08f }, { 77.51f, 7.08f, 1.07f }, { 77.51f, 10.75f } } },
 };
 
+// A filled shape's edge, as TrueType has it: straight lines between its points, and quadratic curves towards those
+// marked as controls (between two controls, through their middle). Holes run the other way round
+struct Node { float x, y; bool control = false; };
+using Contour = std::vector<Node>;
+
+// The race's italic numerals and signs (one picture), in its texels
+const std::vector<Contour> kItalics{
+    // C
+    { { 21.42f, 3.44f }, { 20, 7.96f }, { 15.72f, 6.99f, true }, { 9.47f, 12.56f, true }, { 8.06f, 20.67f, true }, { 11.29f, 24.7f, true }, { 15.11f, 23.88f }, { 13.69f, 28.79f }, { 10.34f, 29.88f, true }, { 3.86f, 27.39f, true }, { 1.56f, 20.38f, true }, { 3.94f, 11.69f, true }, { 11.63f, 3.59f, true }, { 20.46f, 1.83f, true } },
+    // r
+    { { 21.76f, 11.38f }, { 26.81f, 11.38f }, { 27.39f, 12.78f }, { 28.77f, 10.86f, true }, { 31.5f, 10.96f }, { 29.88f, 15.91f }, { 26.06f, 15.52f, true }, { 23.78f, 22.38f, true }, { 21.68f, 29.23f }, { 16.3f, 29.23f } },
+    // 7
+    { { 39.56f, 2 }, { 56.8f, 2 }, { 57, 2.74f }, { 40.16f, 27.97f }, { 34.69f, 27.97f }, { 49.49f, 6.03f }, { 38.37f, 6.03f } },
+    // 5
+    { { 72.35f, 2.03f }, { 83.28f, 2.03f }, { 82, 6 }, { 74.81f, 6 }, { 72.37f, 10.26f }, { 77.87f, 10.55f, true }, { 79.99f, 16.81f, true }, { 77.15f, 24.07f, true }, { 70.5f, 28.22f, true }, { 62.96f, 28.01f, true }, { 60, 23.98f, true }, { 63.71f, 20.89f }, { 65.07f, 23.61f, true }, { 69.86f, 24.34f, true }, { 75.34f, 18.57f, true }, { 71.85f, 12.36f, true }, { 65.1f, 16.22f } },
+    // 4
+    { { 103.9f, 1.98f }, { 108.78f, 1.98f }, { 103.41f, 19.75f }, { 105.44f, 19.75f }, { 104.3f, 23.79f }, { 102.2f, 23.79f }, { 100.75f, 28.03f }, { 96.16f, 28.03f }, { 97.43f, 23.79f }, { 86.94f, 23.79f }, { 87.34f, 21.36f } },
+    { { 101.88f, 9.23f }, { 93.59f, 19.75f }, { 98.7f, 19.75f } },
+    // !
+    { { 116.02f, 2 }, { 120.54f, 2 }, { 116.42f, 13.59f }, { 113.28f, 13.59f } },
+    { { 119.72f, 22.88f, true }, { 117.28f, 24.77f, true }, { 114.59f, 24.77f, true }, { 113.23f, 22.88f, true }, { 114, 20.2f, true }, { 116.43f, 18.31f, true }, { 119.12f, 18.31f, true }, { 120.48f, 20.2f, true } },
+    // 8
+    { { 11.35f, 34, true }, { 20.5f, 33.9f, true }, { 22.54f, 39.88f, true }, { 18.7f, 45.64f, true }, { 16.45f, 46.51f }, { 19.43f, 47.81f, true }, { 18.48f, 54.26f, true }, { 15.32f, 57.55f, true }, { 11.49f, 60.15f, true }, { 3.63f, 59.92f, true }, { 1.22f, 54.29f, true }, { 5.11f, 47.48f, true }, { 8.11f, 46.57f }, { 7.49f, 46.35f, true }, { 5.73f, 41.56f, true } },
+    { { 17.42f, 39.54f, true }, { 16.39f, 37.54f, true }, { 14.03f, 37.54f, true }, { 11.73f, 39.54f, true }, { 10.83f, 42.36f, true }, { 11.87f, 44.35f, true }, { 14.23f, 44.35f, true }, { 16.53f, 42.36f, true } },
+    { { 14.2f, 50.77f, true }, { 13.12f, 48.56f, true }, { 10.56f, 48.56f, true }, { 8.02f, 50.77f, true }, { 7, 53.9f, true }, { 8.09f, 56.11f, true }, { 10.65f, 56.11f, true }, { 13.18f, 53.9f, true } },
+    // 
+    { { 45.71f, 40.2f }, { 46.11f, 37.62f, true }, { 50.56f, 35.46f, true }, { 52.87f, 39.27f, true }, { 47.55f, 46.43f, true }, { 40.48f, 52.29f, true }, { 34.57f, 58.03f }, { 51.4f, 58.03f }, { 52.64f, 54.01f }, { 44.33f, 54.01f }, { 52.44f, 46.05f, true }, { 56.73f, 41.57f, true }, { 57.36f, 34.86f, true }, { 53.02f, 31.26f, true }, { 43.22f, 33.33f, true }, { 40.32f, 40.2f } },
+    // 6
+    { { 76.85f, 31.97f }, { 82.46f, 31.97f }, { 73.01f, 41.23f }, { 78.59f, 40.48f, true }, { 80.79f, 47.99f, true }, { 76.66f, 55.52f, true }, { 69.62f, 58.57f, true }, { 63.03f, 57.28f, true }, { 61.12f, 52.54f, true }, { 63.03f, 46.57f, true }, { 68.72f, 39.8f, true } },
+    { { 75.32f, 47.63f, true }, { 73.85f, 44.95f, true }, { 70.61f, 44.95f, true }, { 67.49f, 47.63f, true }, { 66.33f, 51.42f, true }, { 67.79f, 54.09f, true }, { 71.03f, 54.09f, true }, { 74.15f, 51.42f, true } },
+    // 9
+    { { 104.47f, 32.53f, true }, { 106.69f, 37.69f, true }, { 104.09f, 45.35f, true }, { 90.6f, 58.02f }, { 85.58f, 58.02f }, { 94.87f, 48.73f }, { 89.12f, 49.63f, true }, { 87.04f, 42.05f, true }, { 90.77f, 34.89f, true }, { 97.9f, 31.48f, true } },
+    { { 101.5f, 38.54f, true }, { 100.04f, 35.84f, true }, { 96.8f, 35.84f, true }, { 93.66f, 38.54f, true }, { 92.47f, 42.37f, true }, { 93.92f, 45.08f, true }, { 97.17f, 45.08f, true }, { 100.31f, 42.37f, true } },
+    // 1
+    { { 115.42f, 31.97f }, { 123.53f, 31.97f }, { 115.53f, 58.02f }, { 110.54f, 58.02f }, { 117.37f, 35.99f }, { 113.93f, 35.99f } },
+    // "
+    { { 4.63f, 64.01f }, { 9.18f, 64.01f }, { 5.12f, 75.63f }, { 1.97f, 75.63f } },
+    { { 11.21f, 64.03f }, { 15.71f, 64.03f }, { 11.72f, 75.64f }, { 8.64f, 75.64f } },
+    // ,
+    { { 9.13f, 80.26f }, { 13.72f, 80.99f }, { 5.62f, 91.65f }, { 2.19f, 90.96f } },
+    // 3
+    { { 30.63f, 68.96f }, { 33.89f, 62.74f, true }, { 43.28f, 61.4f, true }, { 46.76f, 65.53f, true }, { 44.1f, 73.27f, true }, { 41.49f, 74.15f }, { 43.42f, 74.58f, true }, { 43.18f, 81.43f, true }, { 38.15f, 87.41f, true }, { 30.48f, 88.35f, true }, { 27.69f, 86.67f, true }, { 25.62f, 83.57f, true }, { 26.27f, 80.16f }, { 30.86f, 80.16f }, { 31, 84.34f, true }, { 36.6f, 83.4f, true }, { 38.88f, 78.51f, true }, { 37.2f, 75.76f, true }, { 34.77f, 75.86f }, { 36.62f, 71.96f }, { 38.08f, 73.15f, true }, { 41.75f, 68.43f, true }, { 39.55f, 65.28f, true }, { 35.61f, 67.65f, true }, { 35.64f, 68.96f } },
+    // 0
+    { { 57.77f, 62.3f, true }, { 67.72f, 61.54f, true }, { 70.17f, 68.64f, true }, { 68.79f, 75.2f, true }, { 66.24f, 81.06f, true }, { 62.24f, 85.73f, true }, { 57.29f, 88.68f, true }, { 50.02f, 86.86f, true }, { 49.82f, 74.82f, true } },
+    { { 62.08f, 65.5f, true }, { 57.65f, 69.47f, true }, { 54.9f, 76.98f, true }, { 54.67f, 82.87f, true }, { 57.04f, 84.12f, true }, { 60.49f, 82.32f, true }, { 63.92f, 75.69f, true }, { 65.09f, 68.66f, true }, { 63.75f, 66.7f, true } },
+    // +
+    { { 84.39f, 62.2f }, { 88.62f, 62.2f }, { 86.78f, 68.9f }, { 93.39f, 68.9f }, { 92.48f, 73.29f }, { 85.45f, 73.29f }, { 83.67f, 80.04f }, { 79.18f, 80.04f }, { 81.19f, 73.25f }, { 74.34f, 73.25f }, { 75.54f, 68.99f }, { 82.35f, 68.99f } },
+    // -
+    { { 74.46f, 84.4f }, { 92.11f, 84.4f }, { 91.43f, 87.29f }, { 73.82f, 87.29f } },
+    // /
+    { { 109.08f, 62.18f }, { 112.37f, 62.18f }, { 100.82f, 80.82f }, { 97.61f, 80.82f } },
+    // .
+    { { 97.02f, 85 }, { 105.8f, 85 }, { 104.62f, 89.01f }, { 95.77f, 89.01f } },
+};
+// The labels over the position and the lap, each in its own picture's texels
+const std::vector<Contour> kPosition{
+    // P
+    { { 4.75f, 5.22f }, { 10.83f, 5.22f }, { 14.11f, 5.22f, true }, { 14.11f, 11.56f, true }, { 10.83f, 11.56f }, { 7.27f, 11.56f }, { 7.27f, 15 }, { 4.75f, 15 } },
+    { { 7.27f, 7.25f }, { 7.27f, 9.48f }, { 10.47f, 9.48f }, { 11.25f, 9.48f, true }, { 11.25f, 7.25f, true }, { 10.47f, 7.25f } },
+    // o
+    { { 24.53f, 13.19f, true }, { 22.15f, 15.23f, true }, { 17.66f, 15.23f, true }, { 15.27f, 13.19f, true }, { 15.27f, 9.36f, true }, { 17.66f, 7.32f, true }, { 22.15f, 7.32f, true }, { 24.53f, 9.36f, true } },
+    { { 21.94f, 10.32f, true }, { 20.84f, 9.21f, true }, { 18.97f, 9.21f, true }, { 17.86f, 10.32f, true }, { 17.86f, 12.18f, true }, { 18.97f, 13.28f, true }, { 20.84f, 13.28f, true }, { 21.94f, 12.18f, true } },
+    // o
+    { { 59.23f, 13.19f, true }, { 56.85f, 15.23f, true }, { 52.36f, 15.23f, true }, { 49.97f, 13.19f, true }, { 49.97f, 9.36f, true }, { 52.36f, 7.32f, true }, { 56.85f, 7.32f, true }, { 59.23f, 9.36f, true } },
+    { { 56.64f, 10.32f, true }, { 55.54f, 9.21f, true }, { 53.67f, 9.21f, true }, { 52.56f, 10.32f, true }, { 52.56f, 12.18f, true }, { 53.67f, 13.28f, true }, { 55.54f, 13.28f, true }, { 56.64f, 12.18f, true } },
+    // s
+    { { 30.99f, 9.96f }, { 30.86f, 8.98f, true }, { 29.62f, 8.98f }, { 29.03f, 8.98f, true }, { 28.66f, 9.36f, true }, { 28.66f, 9.98f }, { 28.7f, 10.09f, true }, { 32.35f, 10.57f, true }, { 34.04f, 11.37f, true }, { 34.04f, 12.61f }, { 34.04f, 13.89f, true }, { 31.97f, 15.23f, true }, { 30, 15.23f }, { 27.59f, 15.23f, true }, { 25.89f, 14.05f, true }, { 25.65f, 12.49f }, { 27.92f, 12.49f }, { 28.86f, 13.55f, true }, { 29.94f, 13.55f }, { 30.72f, 13.55f, true }, { 31.21f, 13.09f, true }, { 31.21f, 12.35f }, { 31.15f, 12.35f, true }, { 27.48f, 12.01f, true }, { 25.84f, 11.08f, true }, { 25.84f, 9.35f }, { 25.84f, 8.36f, true }, { 27.98f, 7.32f, true }, { 30.03f, 7.32f }, { 31.67f, 7.32f, true }, { 33.52f, 8.47f, true }, { 33.91f, 9.96f } },
+    // i
+    { { 35.49f, 5 }, { 38.01f, 5 }, { 38.01f, 7 }, { 35.49f, 7 } },
+    { { 35.49f, 7.5f }, { 38.01f, 7.5f }, { 38.01f, 15 }, { 35.49f, 15 } },
+    // i
+    { { 45.99f, 5 }, { 48.51f, 5 }, { 48.51f, 7 }, { 45.99f, 7 } },
+    { { 45.99f, 7.5f }, { 48.51f, 7.5f }, { 48.51f, 15 }, { 45.99f, 15 } },
+    // t
+    { { 40.48f, 5.5f }, { 43, 5.5f }, { 43, 7.5f }, { 44.73f, 7.5f }, { 44.73f, 9.5f }, { 43, 9.5f }, { 43, 13.28f }, { 43, 13.18f, true }, { 44.73f, 13.18f }, { 44.73f, 15 }, { 43, 15 }, { 40.48f, 15, true }, { 40.48f, 13.28f }, { 40.48f, 9.5f }, { 39.25f, 9.5f }, { 39.25f, 7.5f }, { 40.48f, 7.5f } },
+    // n
+    { { 60.76f, 7.5f }, { 63.2f, 7.5f }, { 63.2f, 8.44f }, { 63.88f, 7.82f, true }, { 65.39f, 7.32f, true }, { 65.73f, 7.32f }, { 67.01f, 7.32f, true }, { 68.76f, 8.81f, true }, { 68.76f, 9.89f }, { 68.76f, 15 }, { 66.25f, 15 }, { 66.25f, 10.5f }, { 66.25f, 9.91f, true }, { 65.65f, 9.52f, true }, { 64.76f, 9.52f }, { 63.87f, 9.52f, true }, { 63.28f, 9.91f, true }, { 63.28f, 10.5f }, { 63.28f, 15 }, { 60.76f, 15 } },
+};
+const std::vector<Contour> kLap{
+    // L
+    { { 7, 4.75f }, { 9.76f, 4.75f }, { 9.76f, 12.25f }, { 15.24f, 12.25f }, { 15.24f, 14.47f }, { 7, 14.47f } },
+    // a
+    { { 24.77f, 14.47f }, { 22.59f, 14.47f }, { 22.27f, 13.84f }, { 21.19f, 14.64f, true }, { 20.45f, 14.77f, true }, { 19.63f, 14.77f }, { 17.74f, 14.77f, true }, { 16.17f, 13.44f, true }, { 16.17f, 11.84f }, { 16.17f, 11.28f, true }, { 17.77f, 9.85f, true }, { 20.74f, 10.18f, true }, { 22.27f, 9.44f }, { 22.27f, 9.38f, true }, { 21.58f, 8.46f, true }, { 20.51f, 8.46f }, { 19.27f, 8.46f, true }, { 19.02f, 9.47f }, { 16.49f, 9.47f }, { 17.06f, 8.08f, true }, { 18.22f, 6.92f, true }, { 20.76f, 6.92f }, { 22.95f, 6.92f, true }, { 24.77f, 8, true }, { 24.77f, 9.29f } },
+    { { 22.27f, 10.97f }, { 20.98f, 11.52f, true }, { 18.95f, 11.54f, true }, { 18.95f, 12.92f, true }, { 19.81f, 12.92f, true }, { 22.27f, 12.92f, true } },
+    // p
+    { { 26.52f, 7.27f }, { 28.97f, 7.27f }, { 28.97f, 7.65f }, { 29.94f, 7.15f, true }, { 30.5f, 6.92f, true }, { 31.19f, 6.92f }, { 33.2f, 6.92f, true }, { 35.29f, 8.92f, true }, { 35.29f, 10.84f }, { 35.29f, 12.77f, true }, { 33.2f, 14.77f, true }, { 31.19f, 14.77f }, { 30.5f, 14.77f, true }, { 29.94f, 14.64f, true }, { 29.02f, 13.82f }, { 29.02f, 17 }, { 26.52f, 17 } },
+    { { 32.84f, 10.13f, true }, { 31.64f, 8.95f, true }, { 30.12f, 8.95f, true }, { 28.93f, 10.13f, true }, { 28.93f, 11.62f, true }, { 30.12f, 12.8f, true }, { 31.64f, 12.8f, true }, { 32.84f, 11.62f, true } },
+};
+
 // the strokes' points with the corners' arcs worked out, x scaled
 std::vector<Point> Flatten(const Stroke& s, float sx)
 {
@@ -147,6 +236,90 @@ std::vector<float> Draw(const std::vector<Stroke>& strokes, float pen, float pen
                 }
         }
     }
+    return out;
+}
+
+// the contour as straight pieces
+std::vector<Point> Flatten(const Contour& c)
+{
+    const size_t n = c.size();
+    std::vector<Point> out;
+    const auto mid = [](const Node& a, const Node& b) { return Node{ (a.x + b.x) / 2, (a.y + b.y) / 2 }; };
+    for (size_t i = 0; i < n; i++)
+    {
+        const Node &p = c[i], &before = c[(i + n - 1) % n], &after = c[(i + 1) % n];
+        if (!p.control)
+        {
+            out.push_back({ p.x, p.y });
+            continue;
+        }
+        const Node a = before.control ? mid(before, p) : before, b = after.control ? mid(p, after) : after;
+        for (int k = before.control ? 0 : 1; k < 12; k++) // (its start and end come from the points beside it)
+        {
+            const float t = float(k) / 12, u = 1 - t;
+            out.push_back({ u * u * a.x + 2 * u * t * p.x + t * t * b.x, u * u * a.y + 2 * u * t * p.y + t * t * b.y });
+        }
+    }
+    return out;
+}
+
+// filled shapes over a w x h part: how much of each of its N x N finer texels they cover
+std::vector<float> Cover(const std::vector<Contour>& shapes, int w, int h)
+{
+    constexpr int kRows = 4; // lines measured to a finer texel
+    const int W = w * N, H = h * N;
+    std::vector<float> out(size_t(W) * H, 0.0f);
+    for (const Contour& c : shapes)
+    {
+        const std::vector<Point> p = Flatten(c);
+        for (size_t i = 0; i < p.size(); i++)
+        {
+            Point a = p[i], b = p[(i + 1) % p.size()];
+            if (a.y == b.y)
+                continue;
+            const float sign = (a.y < b.y ? 1.0f : -1.0f) / kRows;
+            if (a.y > b.y)
+                std::swap(a, b);
+            const float scale = float(N * kRows);
+            const int r0 = std::max(0, int(std::ceil(a.y * scale - 0.5f))), r1 = std::min(H * kRows, int(std::ceil(b.y * scale - 0.5f)));
+            for (int r = r0; r < r1; r++)
+            {
+                // the line's share of every texel right of the edge
+                const float x = std::clamp((a.x + (b.x - a.x) * ((float(r) + 0.5f) / scale - a.y) / (b.y - a.y)) * N, 0.0f, float(W));
+                float* const row = &out[size_t(r / kRows) * W];
+                const int x0 = int(x);
+                if (x0 < W)
+                    row[x0] += sign * (float(x0 + 1) - x);
+                for (int k = x0 + 1; k < W; k++)
+                    row[k] += sign;
+            }
+        }
+    }
+    for (float& v : out)
+        v = std::min(std::fabs(v), 1.0f);
+    return out;
+}
+
+// a w-wide picture's shapes widened: each finer texel takes the largest within the rows of `reach` (dy, dx from, dx to)
+struct Run { int dy, x0, x1; };
+std::vector<float> Widen(const std::vector<float>& in, int w, const std::vector<Run>& reach)
+{
+    const int W = w * N, H = int(in.size()) / W;
+    std::vector<float> out = in;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+        {
+            const float v = in[size_t(y) * W + x];
+            if (v <= 0)
+                continue;
+            // (inside a shape, only its edges reach anything new)
+            if (v >= 1 && x > 0 && x + 1 < W && y > 0 && y + 1 < H && in[size_t(y) * W + x - 1] >= 1 && in[size_t(y) * W + x + 1] >= 1 && in[size_t(y - 1) * W + x] >= 1 && in[size_t(y + 1) * W + x] >= 1)
+                continue;
+            for (const Run& r : reach)
+                if (const int oy = y + r.dy; oy >= 0 && oy < H)
+                    for (int ox = std::max(0, x + r.x0), end = std::min(W - 1, x + r.x1); ox <= end; ox++)
+                        out[size_t(oy) * W + ox] = std::max(out[size_t(oy) * W + ox], v);
+        }
     return out;
 }
 
@@ -219,6 +392,66 @@ void ShiftLamp(GsTexture& t)
     });
 }
 
+// white on a black edge 1.25 texels wide that also falls one down and to the right
+void Italics(GsTexture& t)
+{
+    const std::vector<float> ink = Cover(kItalics, 128, 95);
+    std::vector<Run> reach;
+    constexpr int kEdge = N * 5 / 4, kFall = N;
+    for (int dy = -kEdge; dy <= kEdge + kFall; dy++)
+        reach.push_back({ dy, std::max(0, dy - kEdge) - kEdge, std::min(kFall, dy + kEdge) + kEdge });
+    const std::vector<float> edge = Widen(ink, 128, reach);
+    Fill(t, 128, 95, [&](float x, float y) {
+        const size_t i = size_t(y * N) * 128 * N + size_t(x * N);
+        const float v = 255 * ink[i];
+        return Texel(v, v, v, 255 * edge[i]);
+    });
+}
+
+// near black lettering on a light, see-through edge: rx, ry texels wide, square at the letters' square corners
+void Label(GsTexture& t, const std::vector<Contour>& letters, int w, int h, float rx, float ry)
+{
+    const std::vector<float> ink = Cover(letters, w, h);
+    std::vector<Run> reach;
+    for (int dy = -int(ry * N); dy <= int(ry * N); dy++)
+    {
+        const int dx = int(rx * N * std::cbrt(1 - std::pow(std::fabs(float(dy)) / (ry * N), 3.0f)));
+        reach.push_back({ dy, -dx, dx });
+    }
+    const std::vector<float> edge = Widen(ink, w, reach);
+    std::vector<Box> corners;
+    for (const Contour& c : letters)
+        for (size_t i = 0; i < c.size(); i++)
+        {
+            const Node &a = c[(i + c.size() - 1) % c.size()], &p = c[i], &b = c[(i + 1) % c.size()];
+            if (a.control || p.control || b.control)
+                continue;
+            const float ux = p.x - a.x, uy = p.y - a.y, vx = b.x - p.x, vy = b.y - p.y;
+            if (std::min(std::fabs(ux), std::fabs(uy)) > 0.02f || std::min(std::fabs(vx), std::fabs(vy)) > 0.02f || ux * vy - uy * vx <= 0)
+                continue; // (not square, or an inner corner)
+            const float ox = p.x + std::copysign(rx, ux - vx), oy = p.y + std::copysign(ry, uy - vy);
+            corners.push_back({ std::min(p.x, ox), std::min(p.y, oy), std::max(p.x, ox), std::max(p.y, oy) });
+        }
+    Fill(t, w, h, [&](float x, float y) {
+        const size_t i = size_t(y * N) * w * N + size_t(x * N);
+        float e = edge[i];
+        for (const Box& b : corners)
+            e = std::max(e, Coverage(Outside(b, x, y)));
+        const float back = 0.8f * e * (1 - ink[i]), a = ink[i] + back, v = a > 0 ? (13 * ink[i] + 212 * back) / a : 212;
+        return Texel(v, v, v, 255 * a);
+    });
+}
+
+// the black square behind the position, with a thin light frame
+void PositionBox(GsTexture& t)
+{
+    Fill(t, 42, 42, [](float x, float y) {
+        const float in = Coverage(Outside(Box{ 3, 3, 39, 39 }, x, y)), back = 0.5f * Coverage(Outside(Box{ 1.5f, 1.5f, 40.5f, 40.5f }, x, y)) * (1 - in), a = in + back;
+        const float v = a > 0 ? 212 * back / a : 212;
+        return Texel(v, v, v, 255 * a);
+    });
+}
+
 // the pictures: the texture's size, the part of it the game draws from (CLAMP's region, from 0, 0) and that part's hash
 const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name; void (*draw)(GsTexture&); } kKnown[] = {
     { 128, 64, 128, 39, 0x823E2C8721357B82ull, "numerals", Numerals },
@@ -227,6 +460,10 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 256, 16, 160, 10, 0x65C4CA834B2EE8AFull, "rev bar", RevBar },
     { 32, 32, 24, 26, 0x2A440934CD0D153Full, "gear box", GearBox },
     { 8, 8, 8, 8, 0x9C6F9070F070CADDull, "shift lamp", ShiftLamp },
+    { 128, 128, 128, 95, 0x5B3DD99FE8DE3036ull, "italic numerals", Italics },
+    { 128, 32, 74, 20, 0xED38B490F7DE2DFEull, "position label", [](GsTexture& t) { Label(t, kPosition, 74, 20, 2, 1.75f); } },
+    { 64, 32, 42, 20, 0x10CA2630ACB972A1ull, "lap label", [](GsTexture& t) { Label(t, kLap, 42, 20, 1.75f, 1.75f); } },
+    { 64, 64, 42, 42, 0xCEBA0C49BF589DBFull, "position box", PositionBox },
 };
 
 GsTexture g_made[std::size(kKnown)];

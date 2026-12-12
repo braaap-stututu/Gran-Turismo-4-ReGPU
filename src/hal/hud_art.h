@@ -2,8 +2,8 @@
 // The game draws its HUD as it always has, so places, colours, fades and timing are its own; the renderer asks here
 // for each small picture and, for one that is known, gets it drawn kScale times larger. A picture is known by a hash
 // of its texels, so any other art (another language's, a modded disc's) is simply drawn as it is.
-// Each element is redrawn by hand: the chase view's digital gauge so far (numerals, speed panels, gear box, rev bar,
-// shift lamp).
+// Each element is redrawn by hand: the chase view's digital gauge (numerals, speed panels, gear box, rev bar, shift
+// lamp), and the position and lap (labels, the position's box, the italic numerals other counts use too).
 #pragma once
 #include <cstdint>
 
