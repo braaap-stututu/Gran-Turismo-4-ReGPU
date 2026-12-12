@@ -77,3 +77,13 @@ extern "C" void gt4_wide_projection(float* p, int gameWide)
     p[0] *= k, p[4] *= k;
     g_at.store(Now(), std::memory_order_relaxed);
 }
+
+// A width drawn into the world's own picture that the window must not widen (the bumper view's
+// rear-view mirror: its rectangle and its view), by the factor of the picture being drawn. Nothing
+// changes in a picture that was not widened (a split screen race after a widened one).
+extern "C" void gt4_wide_squeeze(float* v)
+{
+    float k;
+    if (UltrawideFrame(k))
+        *v *= k;
+}
