@@ -155,7 +155,7 @@ The launcher's Wheel tab has three panels:
   which the launcher runs while the tab is shown (`WheelWatch` in `WheelBindings.cs`) and stops when
   the game starts. It writes JSON lines to stdout: `{"devices":[{id,name,vid,pid,wheel,forceFeedback,
   axes:[present axis indices],buttons,hats}]}` every 2 s, and `{"state":{"<id>":{"a":[8 axes],
-  "b":"0101…","h":[POV in hundredths of a degree, or -1]}}}` about 30 times a second. It reads with
+  "r":[where each rests], "b":"0101…","h":[POV in hundredths of a degree, or -1]}}}` about 30 times a second. It reads with
   the game's own DirectInput code, so device ids match the bindings. It exits when stdout closes.
 - **Controls:** the bindings (`wwwroot/wheelmap.js`, as the PGR4 and FM2 launchers' Controls tab).
   Each control has **Bind** (replace), **+ Add** (another input; any of them works) and **Default**.
@@ -164,6 +164,13 @@ The launcher's Wheel tab has three panels:
   axis: turn the wheel right, and it is stored reversed if that read as negative. Steering chips have
   an invert toggle; pedals and levers need none (they are read from rest, either way). A key does
   one thing: binding it removes it from other controls.
+
+**Where a pedal rests** (`SettleRest` in `wheel.cpp`, for the game and the launcher): DirectInput reads every
+axis as its centre until the wheel first reports, and a wheel reports only when something on it moves. Two
+reports of a Logitech G920 with both pedals floored for good came from taking that centre for the rest. An
+axis's first value now stands only until it moves; a jump from the centre (or, in the first report, from one
+end to the other) is the real rest. `GT4_WHEEL_FAKE_AXES="t:x,y,z,rx,ry,rz,s0,s1;..."` scripts such a wheel's
+raw axes, in the game and in `--wheel-watch`.
 
 `gt4pc --wheel-probe <file> [seconds]` (the device list as JSON, and the axis moved furthest) is
 kept for scripts.
