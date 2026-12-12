@@ -103,6 +103,74 @@ const char* RemovedReasonText(HRESULT r)
     }
 }
 
+UINT g_frameIndex = 0;
+
+// the draws of the pictures the GPU may still be at, in order (PresenterDraw)
+constexpr UINT kDrawNotes = 8192;
+struct DrawNote
+{
+    int line;
+    uint32_t vertices, fbp, tbp, pipeline;
+    uint16_t w, h;
+};
+struct DrawNotes
+{
+    UINT n = 0;
+    DrawNote d[kDrawNotes];
+};
+DrawNotes g_drawNotes[kBuffers];
+// After a hang (HungLately): the GPU writes the number of each draw as it begins and as it is done here, a pair for
+// each back buffer's picture. Plain memory of ours lent to the GPU: it outlives the device. (DRED's breadcrumbs do
+// the same, but a test can't make them: they are empty unless a driver really hung.)
+volatile uint32_t* g_drawAt = nullptr;
+ComPtr<ID3D12Resource> g_drawAtBuffer;
+ComPtr<ID3D12GraphicsCommandList2> g_drawAtList;
+
+void StartDrawMarks()
+{
+    ComPtr<ID3D12Device3> d3;
+    ComPtr<ID3D12Heap> heap;
+    void* mem = VirtualAlloc(nullptr, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!mem || FAILED(g_p.device.As(&d3)) || FAILED(g_p.list.As(&g_drawAtList)) || FAILED(d3->OpenExistingHeapFromAddress(mem, IID_PPV_ARGS(&heap))))
+        return;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = 65536;
+    rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+    if (FAILED(g_p.device->CreatePlacedResource(heap.Get(), 0, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_drawAtBuffer))))
+        return;
+    g_drawAt = static_cast<volatile uint32_t*>(mem);
+    Log("presenter: the GPU hung here lately: its draws are noted for the log");
+}
+void MarkDraw(UINT value, bool done)
+{
+    const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER w{ g_drawAtBuffer->GetGPUVirtualAddress() + (g_frameIndex * 2 + done) * 4, value };
+    const D3D12_WRITEBUFFERIMMEDIATE_MODE m = done ? D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT : D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN;
+    g_drawAtList->WriteBufferImmediate(1, &w, &m);
+}
+// the pictures the GPU had not finished, and the draws it was at
+void LogDraws()
+{
+    for (UINT k = 0; g_drawAt && k < kBuffers; k++)
+    {
+        const DrawNotes& f = g_drawNotes[k];
+        const UINT begun = g_drawAt[k * 2], done = g_drawAt[k * 2 + 1];
+        Log("presenter: picture in buffer %u: the GPU began %u of its %u draws and finished %u", k, begun, f.n, done);
+        if (done >= f.n)
+            continue;
+        // (draws run side by side: the one that hung is the first unfinished, or one begun after it)
+        for (UINT i = done > 3 ? done - 3 : 0; i < std::min({ f.n, kDrawNotes, std::max(begun, done) + 3, done + 24 }); i++)
+        {
+            const DrawNote& d = f.d[i];
+            Log("presenter:   draw %u%s: line %d, %u vertices, FBP %u, TBP %u, pipeline %08X, %ux%u", i + 1, i < done ? " (done)" : i < begun ? " (begun)" : "", d.line,
+                d.vertices, d.fbp, d.tbp, d.pipeline, d.w, d.h);
+        }
+    }
+}
+
 // What DRED kept: the GPU page fault's address and, with GT4_DRED=1 (auto-breadcrumbs), the
 // command lists the GPU had not finished.
 void LogDred()
@@ -133,6 +201,31 @@ void LogDred()
             Log("presenter: unfinished command list: %u of %u operations done, next op %d", done, n->BreadcrumbCount, n->pCommandHistory ? int(n->pCommandHistory[done]) : -1);
         }
     }
+}
+
+// gt4_gpu_hang, beside the exe: the GPU hung here in the last two weeks, so this run has the GPU note its
+// draws (StartDrawMarks) and a second hang's log names those it was at.
+std::wstring HangMarkPath()
+{
+    wchar_t path[MAX_PATH];
+    std::wstring w(path, GetModuleFileNameW(nullptr, path, MAX_PATH));
+    return w.substr(0, w.find_last_of(L"\\/") + 1) + L"gt4_gpu_hang";
+}
+bool HungLately()
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(HangMarkPath().c_str(), GetFileExInfoStandard, &a))
+        return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    const auto t = [](const FILETIME& f) { return int64_t(uint64_t(f.dwHighDateTime) << 32 | f.dwLowDateTime); };
+    return t(now) - t(a.ftLastWriteTime) < 14 * 86400 * 10'000'000LL;
+}
+void MarkHang()
+{
+    const HANDLE f = CreateFileW(HangMarkPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
 }
 }
 
@@ -175,6 +268,8 @@ void PresenterGpuFailure(const char* what, long hr)
     {
         Log("presenter: the GPU device was lost while %s (%08lX): %08lX, %s", what, (unsigned long)hr, (unsigned long)reason, RemovedReasonText(reason));
         LogDred();
+        LogDraws();
+        MarkHang();
         Fatal("the graphics driver stopped responding (%08lX, %s). A lower render_scale or an updated graphics driver may help", (unsigned long)reason,
               RemovedReasonText(reason));
     }
@@ -407,7 +502,11 @@ bool PresenterInit()
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
         {
             debug->EnableDebugLayer();
-            Log("presenter: D3D12 debug layer on");
+            ComPtr<ID3D12Debug1> gpu; // GT4_D3D12_DEBUG=2: GPU-based validation too (very slow: states and descriptors as the GPU reads them)
+            const bool gbv = atoi(getenv("GT4_D3D12_DEBUG")) == 2 && SUCCEEDED(debug.As(&gpu));
+            if (gbv)
+                gpu->SetEnableGPUBasedValidation(TRUE);
+            Log("presenter: D3D12 debug layer on%s", gbv ? ", with GPU-based validation" : "");
         }
     }
     Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&g_p.factory)), "CreateDXGIFactory2");
@@ -476,6 +575,8 @@ bool PresenterInit()
         Check(g_p.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "CreateCommandAllocator");
     Check(g_p.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_p.allocators[0].Get(), nullptr, IID_PPV_ARGS(&g_p.list)),
         "CreateCommandList");
+    if (HungLately())
+        StartDrawMarks();
     g_p.list->Close();
     Check(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_p.fence)), "CreateFence");
     g_p.fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -604,7 +705,6 @@ extern "C" int gt4_mouse_ui_buttons()
 
 namespace
 {
-UINT g_frameIndex = 0;
 D3D12_RESOURCE_BARRIER g_backBarrier{};
 }
 
@@ -665,6 +765,19 @@ void PresenterPaceLog()
     auto at = [&](double q) { unsigned c = 0; for (int i = 0; i <= 250; i++) if ((c += g_gapBins[i]) >= q * n) return i / 10.0; return 25.0; };
     Log("gpu:   presents %.1f ms apart at the median, %.1f at 95%%, %.1f at 99%%; %u of %u 6 ms or more", at(0.5), at(0.95), at(0.99), over, n);
     memset(g_gapBins, 0, sizeof g_gapBins);
+}
+
+void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices, uint32_t fbp, uint32_t tbp, uint32_t pipeline, uint32_t w, uint32_t h)
+{
+    DrawNotes& f = g_drawNotes[g_frameIndex];
+    if (f.n < kDrawNotes)
+        f.d[f.n] = { line, vertices, fbp, tbp, pipeline, uint16_t(w), uint16_t(h) };
+    f.n++;
+    if (g_drawAt)
+        MarkDraw(f.n, false);
+    list->DrawInstanced(vertices, 1, 0, 0);
+    if (g_drawAt)
+        MarkDraw(f.n, true);
 }
 
 void PresenterGpuMark(uint32_t tag)
@@ -836,6 +949,9 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
     }
     g_p.allocators[index]->Reset();
     g_p.list->Reset(g_p.allocators[index].Get(), nullptr);
+    g_drawNotes[index].n = 0;
+    if (g_drawAt)
+        g_drawAt[index * 2] = g_drawAt[index * 2 + 1] = 0; // (the GPU is done with this buffer's last picture)
     GpuTimeStart(index);
 
     D3D12_RESOURCE_BARRIER& barrier = g_backBarrier;
@@ -897,7 +1013,18 @@ void PresenterEndFrame()
     GpuTimeEnd(g_frameIndex);
     g_p.list->Close();
     ID3D12CommandList* lists[] = { g_p.list.Get() };
+    // GT4_TEST_GPU_LOSS=n: the device goes at the nth picture, which the GPU never starts (what a hang leaves in the
+    // log, without hanging the GPU)
+    static const unsigned lossAt = [] { const char* e = getenv("GT4_TEST_GPU_LOSS"); return e ? unsigned(atoi(e)) : 0u; }();
+    static unsigned pictures = 0;
+    const bool lose = lossAt && ++pictures == lossAt;
+    static ComPtr<ID3D12Fence> never;
+    if (lose && SUCCEEDED(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&never))))
+        g_p.queue->Wait(never.Get(), 1);
     g_p.queue->ExecuteCommandLists(1, lists);
+    if (lose)
+        if (ComPtr<ID3D12Device5> d5; SUCCEEDED(g_p.device.As(&d5)))
+            d5->RemoveDevice();
 
     const Settings& s = GetSettings();
     // vsync only while the window shows: the system holds a hidden or minimized window's

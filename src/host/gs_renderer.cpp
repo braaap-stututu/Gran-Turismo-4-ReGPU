@@ -794,7 +794,9 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
     rd.Format = format;
     rd.SampleDesc.Count = 1;
     rd.Flags = flags;
-    rd.Alignment = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;
+    // 4 KB alignment is for textures of at most 16 tiles (32 x 32 texels of 4 bytes each), never for targets
+    const bool small4k = flags == D3D12_RESOURCE_FLAG_NONE && UINT64((w + 31) / 32) * ((h + 31) / 32) <= 16;
+    rd.Alignment = small4k ? D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT : 0;
     const auto tA = std::chrono::steady_clock::now();
     D3D12_RESOURCE_ALLOCATION_INFO ai{};
     const uint32_t infoKey = w << 16 | h | (format == DXGI_FORMAT_R8_UNORM ? 0x8000u : 0);
@@ -807,7 +809,7 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
         {
             lock.unlock();
             ai = g_r.device->GetResourceAllocationInfo(0, 1, &rd);
-            if (ai.Alignment != D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT)
+            if (small4k && ai.Alignment != D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT)
             {
                 rd.Alignment = 0;
                 ai = g_r.device->GetResourceAllocationInfo(0, 1, &rd);
@@ -896,6 +898,20 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
     r->SetPrivateDataInterface(kBlockReturnGuid, ret); // (the resource holds it now)
     ret->Release();
     return r;
+}
+
+// Before a new texture's first use: when it is a placed one, its block may have held another (let go since), and the
+// GPU has to be told that the memory is now this one's (its caches and compression state otherwise stay the old one's,
+// which is undefined; suspected in the GPU hangs at race starts a player reported).
+void FirstUse(ID3D12GraphicsCommandList* list, ID3D12Resource* r)
+{
+    UINT size = 0;
+    if (!r || FAILED(r->GetPrivateData(kBlockReturnGuid, &size, nullptr)) || !size)
+        return; // (a committed one has memory of its own)
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+    b.Aliasing.pResourceAfter = r;
+    list->ResourceBarrier(1, &b);
 }
 
 // a GS texture (RGBA8, copied into, then read)
@@ -1758,6 +1774,8 @@ void ResizeTarget(ID3D12GraphicsCommandList* list, Target& t, UINT w, UINT h, bo
     g_r.device->CreateRenderTargetView(t.ab.Get(), nullptr, Rtv(t.abRtv));
     MakeSrv(t.tex.Get(), t.srv);
     MakeSrv(t.ab.Get(), t.abSrv, DXGI_FORMAT_R8_UNORM);
+    FirstUse(list, t.tex.Get());
+    FirstUse(list, t.ab.Get());
     list->ClearRenderTargetView(Rtv(t.rtv), black, 0, nullptr);
     list->ClearRenderTargetView(Rtv(t.abRtv), none, 0, nullptr);
     if (!old.tex)
@@ -1831,7 +1849,7 @@ void GrowDepth(ID3D12GraphicsCommandList* list, Depth& d, UINT w, UINT h)
     list->RSSetScissorRects(1, &rect);
     list->SetPipelineState(g_r.psoDepthCopy.Get());
     list->SetGraphicsRootDescriptorTable(1, SrvGpu(srv));
-    g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(3, 1, 0, 0);
+    g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 3);
     g_r.uploads[g_r.frame].push_back(old.tex);
     g_r.deadSrv[g_r.frame].push_back(srv);
 }
@@ -2140,10 +2158,11 @@ size_t PsoKeyCount()
     return all.size();
 }
 
+uint32_t PsoKey(unsigned blend, unsigned ztst, bool zwrite, unsigned mask) { return blend | ztst << 12 | unsigned(zwrite) << 14 | mask << 15; }
 // the pipeline for a draw: made ahead at boot (PrecompilePsos), else now (and kept in the cache)
 ID3D12PipelineState* PsoFor(unsigned blend, unsigned ztst, bool zwrite, unsigned mask)
 {
-    const uint32_t key = blend | ztst << 12 | unsigned(zwrite) << 14 | mask << 15;
+    const uint32_t key = PsoKey(blend, ztst, zwrite, mask);
     // the drawing thread's last pipelines: they are never let go, so no lock or tree is needed
     struct Seen { uint32_t key = ~0u; ID3D12PipelineState* pso = nullptr; };
     thread_local Seen seen[64];
@@ -2510,6 +2529,7 @@ std::pair<ID3D12Resource*, UINT64> RingAlloc(UINT64 bytes, uint8_t*& at)
 // the copy of a texture's pixels into its new resource, from the ring
 void RecordUpload(ID3D12GraphicsCommandList* list, ID3D12Resource* tex, ID3D12Resource* from, UINT64 off, UINT tw, UINT th, UINT pitch)
 {
+    FirstUse(list, tex);
     D3D12_TEXTURE_COPY_LOCATION dst{ tex, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
     D3D12_TEXTURE_COPY_LOCATION src{ from, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
     src.PlacedFootprint.Offset = off;
@@ -2627,6 +2647,7 @@ UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12Gr
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_r.upRtvHeap->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += SIZE_T(g_r.upRtvNext++ % kUpRtvs) * g_r.rtvStride;
     g_r.device->CreateRenderTargetView(t.tex.Get(), nullptr, rtv);
+    FirstUse(list, t.tex.Get());
     list->DiscardResource(t.tex.Get(), nullptr); // (a placed target starts undefined: every texel is drawn)
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     const D3D12_VIEWPORT vp{ 0, 0, float(w), float(h), 0, 1 };
@@ -2639,7 +2660,7 @@ UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12Gr
     c[8] = float(S), c[9] = tint ? 1.0f : 0.0f; // m0
     c[12] = float(tx.w), c[13] = float(tx.h);   // m1
     list->SetGraphicsRoot32BitConstants(0, kConsts, c, 0);
-    g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(3, 1, 0, 0);
+    g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 3);
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition.pResource = t.tex.Get();
@@ -3241,7 +3262,7 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, bool sync)
             const float m0[4] = { float(s), float(sy), float(r.x * s), float(r.y * sy) };
             list->SetGraphicsRoot32BitConstants(0, 4, m0, 8); // (cbuffer C's m0)
             list->SetGraphicsRootDescriptorTable(1, SrvGpu(t.srv));
-            g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(3, 1, 0, 0);
+            g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 3);
             std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
             NoteBarrier(), list->ResourceBarrier(1, &b);
             D3D12_TEXTURE_COPY_LOCATION dst{ rb->buf.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, src{ rb->picked.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
@@ -4283,7 +4304,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
                                               GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (((p0.alpha >> 32) & 0xFF) << 9)) : FloorBias(eq, p0.alpha) };
                     list->SetGraphicsRoot32BitConstants(0, kConsts, consts, 0);
-                    g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(used - first, 1, 0, 0);
+                    g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, used - first, fbp, uint32_t(p0.tex0 & 0x3FFF), PsoKey(eq, ztst, zw, mask), UINT(rect.right - rect.left), UINT(rect.bottom - rect.top));
                     if (zcopy && !failing)
                     {
                         Depth& zd = DepthFor(uint32_t(p0.frame & 0x1FF), list, needW, needH);
@@ -4305,7 +4326,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         list->RSSetScissorRects(1, &zrect);
                         list->SetPipelineState(g_r.psoZCopy.Get());
                         list->SetGraphicsRootDescriptorTable(1, SrvGpu(zsrv));
-                        g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(used - first, 1, 0, 0);
+                        g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, used - first, fbp, uint32_t(p0.tex0 & 0x3FFF), PsoKey(eq, ztst, zw, mask), UINT(rect.right - rect.left), UINT(rect.bottom - rect.top));
                         DepthBarrier(list, zs.tex.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
                         static int told = 0;
                         if (told < 4)
@@ -4387,7 +4408,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         list->SetGraphicsRootDescriptorTable(5, SrvGpu(0));
         D3D12_VERTEX_BUFFER_VIEW vbv{ g_r.vb[g_r.frame]->GetGPUVirtualAddress() + UINT64(used) * sizeof(Vertex), 6 * sizeof(Vertex), sizeof(Vertex) };
         list->IASetVertexBuffers(0, 1, &vbv);
-        g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(6, 1, 0, 0);
+        g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 6);
         if (ReplayOn() && g_replay.drainAt == g_replay.drainEnd)
         {
             if (!g_replay.tex)
@@ -4409,7 +4430,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             const D3D12_VIEWPORT svp{ float(sx), float(sy0), float(kReplayW), float(kReplayH), 0, 1 };
             list->RSSetViewports(1, &svp);
             list->RSSetScissorRects(1, &sr);
-            g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(6, 1, 0, 0);
+            g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 6);
             list->OMSetRenderTargets(1, &back, FALSE, nullptr);
             list->RSSetViewports(1, &vp);
             list->RSSetScissorRects(1, &rect);
