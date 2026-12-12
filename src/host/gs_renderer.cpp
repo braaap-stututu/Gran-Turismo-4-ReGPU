@@ -3577,7 +3577,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 // squeezed back by the same factor into the middle 16:9. Left as they are: the world's own buffers, the
 // passes that read a frame buffer back (the composite of the world into the shown buffer, the colour
 // passes' tiles), 3D drawn there (light flares: a perspective Q) and anything across the whole width (a
-// fade, a clear, a vignette: a primitive, or a VU1 batch as a whole).
+// fade, a clear, a vignette: a primitive, or a VU1 batch as a whole). A small buffer the HUD is put together
+// in first (the tyre display's) is HUD too: only plain sprites were drawn into it.
 void UltrawideHud(hal::GsFrame& f)
 {
     float k = 1.0f;
@@ -3605,13 +3606,20 @@ void UltrawideHud(hal::GsFrame& f)
     // a fill of the whole screen (a replay's fade) is sprites side by side, 64 pixels wide each: the
     // last of those that together reach from edge to edge
     size_t across = 0;
+    uint8_t drawn[512]{}; // by FBP, what this frame has drawn there so far: 1 sprites of the game's own textures, 2 anything else
     const auto fill = [&](const hal::GsPrim& p) {
         return p.type == 6 && p.count == 2 && !((p.prim >> 4) & 1) && uint32_t(p.frame & 0x1FF) * 32 == fbp;
     };
     for (size_t i = 0; i < f.prims.size(); i++)
     {
         hal::GsPrim& p = f.prims[i];
-        if (uint32_t(p.frame & 0x1FF) * 32 != fbp || p.fbTex >= 0 || p.Mem() || p.count < 1)
+        const uint32_t into = uint32_t(p.frame & 0x1FF);
+        if (into * 32 != fbp)
+        {
+            drawn[into] |= p.type == 6 && p.fbTex < 0 && !p.Mem() ? 1 : 2;
+            continue;
+        }
+        if ((p.fbTex >= 0 && drawn[(uint32_t(p.fbTex) / 32) & 0x1FF] != 1) || p.Mem() || p.count < 1)
             continue;
         if (i >= across && fill(p) && p.v[0].x <= x0 + 1)
         {
