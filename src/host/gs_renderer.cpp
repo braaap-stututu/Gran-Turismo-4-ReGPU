@@ -2598,7 +2598,7 @@ UINT UiUpscale()
     return s;
 }
 
-// gt4.ini sharp_hud (live: the Options screen turns it), or GT4_SHARP_HUD=0|1 over it
+// gt4.ini sharp_hud_preview, or GT4_SHARP_HUD=0|1 over it
 bool SharpHud()
 {
     static const char* const e = getenv("GT4_SHARP_HUD");

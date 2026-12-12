@@ -163,7 +163,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "settings_version") version = std::strtoul(value.c_str(), nullptr, 10);
         else if (key == "physics_hz") s.physicsHz = std::clamp(uint32_t(std::strtoul(value.c_str(), nullptr, 10) + 30) / 60, 1u, 16u) * 60;
         else if (key == "grid_cars") s.gridCars = std::clamp(uint32_t(std::strtoul(value.c_str(), nullptr, 10)), 6u, 32u);
-        else if (key == "sharp_hud") s.sharpHud = ParseBool(value);
+        else if (key == "sharp_hud_preview") s.sharpHud = ParseBool(value);
         else if (key == "race_gauge") s.raceGauge = ParseRaceGauge(value);
         else if (key == "render_scale") s.renderScale = std::clamp(float(std::atof(value.c_str())), 0.25f, 8.0f);
         else if (key == "clarity") s.clarity = ParseBool(value);
