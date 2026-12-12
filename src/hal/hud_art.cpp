@@ -803,6 +803,58 @@ void SpeedUnit(GsTexture& t, std::vector<Stroke> unit, float dx, float dy)
     Fill(t, 28, 8, [&](float x, float y) { return Texel(kDialTick.r, kDialTick.g, kDialTick.b, 255 * m[size_t(y * N) * 28 * N + size_t(x * N)]); });
 }
 
+// the sideways G's strip: from 2 to 2, its ends, middle and halves marked, numbered below
+void GStrip(GsTexture& t)
+{
+    constexpr float kWide = 1.119f, kWideOne = 1.161f, kHigh = 1.062f; // the dials' digits, a little larger
+    struct Place { int digit; float x, y; };
+    static const Place kPlaces[] = { { 2, 2.17f, 14.9f }, { 1, 54.44f, 14.97f }, { 1, 155.71f, 14.96f }, { 2, 204.6f, 14.9f } };
+    std::vector<Stroke> strokes{ { { { 109.84f, 16.97f }, { 109.84f, 15.65f, 1.31f }, { 103.41f, 15.65f, 1.31f }, { 103.41f, 21, 1.31f }, { 109.84f, 21, 1.31f }, { 109.84f, 18.65f }, { 106.02f, 18.65f } }, { 100, 15.05f, 112, 21.55f } } };
+    for (const Place& at : kPlaces)
+        for (Stroke s : kDialDigits[at.digit].strokes)
+        {
+            const float wide = at.digit == 1 ? kWideOne : kWide;
+            for (Point& p : s.p)
+                p.x = at.x + p.x * wide, p.y = at.y + p.y * kHigh;
+            s.clip = { at.x + s.clip.x0 * wide, at.y + s.clip.y0 * kHigh, at.x + s.clip.x1 * wide, at.y + s.clip.y1 * kHigh };
+            strokes.push_back(std::move(s));
+        }
+    const std::vector<float> ink = Draw(strokes, 1.21f, 1.26f, 214, 24);
+    Fill(t, 214, 24, [&](float x, float y) {
+        const float side = std::fabs(x - 107); // (both halves are the same)
+        Paint p;
+        p.Over(kBlack, 74.0f / 128 * Coverage(Outside({ 0, 3, 102, 12 }, side, y)));
+        p.Over(kDialTick, std::max({ Coverage(Outside({ 100.5f, 3, 102, 12 }, side, y)), Coverage(Outside({ -1, 3, 0.5f, 12 }, side, y)), Coverage(Length(side - 50.75f, y - 7.5f) - 1.66f) }));
+        p.Over(kDialInk, ink[size_t(y * N) * 214 * N + size_t(x * N)]);
+        return p.Out();
+    });
+}
+// what moves along it; the game colours it
+void GBall(GsTexture& t)
+{
+    Fill(t, 7, 7, [](float x, float y) { return Texel(255, 255, 255, 255 * Coverage(Length(x - 3.5f, y - 3.5f) - 2.6f)); });
+}
+
+// the cockpit view's throttle or brake: what fills the arc by a dial. The game colours it and cuts it off at the pedal
+void PedalArc(GsTexture& t)
+{
+    Fill(t, 20, 58, [](float x, float y) {
+        const float d = Length(x + 53.34f, y - 42.84f);
+        return Texel(255, 255, 255, 255 * Coverage(std::max({ 68.55f - d, d - 72.35f, 1 - y, y - 57 })));
+    });
+}
+// the chase view's: the frame round both bars (those are plain boxes of the game's)
+void PedalFrame(GsTexture& t)
+{
+    Fill(t, 22, 66, [](float x, float y) {
+        const float side = std::fabs(x - 11);
+        Paint p;
+        p.Over(kBlack, 0.5f * Coverage(Outside({ 6, 4, 10.25f, 60.25f }, side, y)));
+        p.Over(kDialInk, std::max({ Coverage(Outside({ 1.5f, 1, 10.25f, 2.75f }, side, y)), Coverage(Outside({ 1.5f, 31.25f, 4.75f, 33 }, side, y)), Coverage(Outside({ 1.5f, 61.5f, 10.25f, 63.25f }, side, y)) }));
+        return p.Out();
+    });
+}
+
 // ---- the course map. Every course has its own picture of it (4-bit, all greys: a light line with a soft black shadow),
 // so no shape can be listed here: the picture the game draws is traced instead, once, on a thread. Its edges become
 // smooth curves that cover each texel as much as the original's line does, give or take the steps its few shades and
@@ -1217,6 +1269,10 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 128, 16, 128, 12, 0x6F3EA8219A0A3529ull, "odometer", Odometer },
     { 32, 8, 28, 8, 0x1DC2F42FC0D1B67Dull, "speed's unit, mph", [](GsTexture& t) { SpeedUnit(t, kMph, -51.31f, -4.55f); } },
     { 32, 8, 28, 8, 0x663450152AB812ADull, "speed's unit, km/h", [](GsTexture& t) { SpeedUnit(t, kKmh, -51.57f, -4.57f); } },
+    { 256, 32, 214, 24, 0xBC291A3A0616995Full, "G strip", GStrip },
+    { 8, 8, 7, 7, 0xEDB8482604095897ull, "G ball", GBall },
+    { 32, 64, 20, 58, 0xD55B5DE0668EF8F7ull, "pedal arc", PedalArc },
+    { 32, 128, 22, 66, 0x555780C601AFE4B7ull, "pedal frame", PedalFrame },
 };
 
 GsTexture g_made[std::size(kKnown)];

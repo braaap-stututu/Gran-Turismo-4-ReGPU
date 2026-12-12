@@ -23,7 +23,7 @@ ui_upscale = off
 ui_font = TeX Gyre Adventor
 # the chase view's revs, gear and speed: original (GT4's digital readout), console, sweep or heritage (analogue gauges)
 race_gauge = original
-# the original gauge, the cockpit dials, the position, lap, timer, lap times and course map redrawn sharp at any resolution (the rest of the race HUD follows); false: the PS2's own small pictures
+# the original gauge, the cockpit dials, the G meter, the pedals, the position, lap, timer, lap times and course map redrawn sharp at any resolution (the rest of the race HUD follows); false: the PS2's own small pictures
 sharp_hud = true
 # the chase camera (an extra race view after GT4's chase view; its page: the race pause menu, Tab / View)
 chase_camera = true
