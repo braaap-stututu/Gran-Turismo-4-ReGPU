@@ -175,31 +175,52 @@ bool GuestMemoryMapped()
 
 namespace
 {
-// GT4_TEST_ASLR=<hex>: start the game process under these PROCESS_CREATION_MITIGATION_POLICY bits (test runs of what
-// Windows' exploit protection settings do: 100 = Mandatory ASLR, 10000 = Bottom-up ASLR, 10100 = both)
-BOOL StartSuspended(const wchar_t* exe, PROCESS_INFORMATION& pi)
+constexpr DWORD64 kCfgOff = 2ull << 40, kCfgBits = 3ull << 40; // PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_*
+
+// Starts the game process suspended, with Control Flow Guard off: forced on in Windows' exploit protection, it reserves
+// 64 MB from the bottom of the new process's addresses, over the guest's RAM, every time. The exe isn't built for it.
+// GT4_TEST_ASLR=<hex>: also start it under these PROCESS_CREATION_MITIGATION_POLICY bits (test runs of what Windows'
+// exploit protection settings do: 100 = Mandatory ASLR, 10000 = Bottom-up ASLR, 10100 = both, 10000000000 = CFG)
+BOOL StartSuspended(const wchar_t* exe, bool wine, PROCESS_INFORMATION& pi)
 {
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(STARTUPINFOW);
-    DWORD flags = CREATE_SUSPENDED;
-    char buf[32];
-    std::vector<char> list;
     DWORD64 policy = 0;
+    char buf[32];
     if (GetEnvironmentVariableA("GT4_TEST_ASLR", buf, sizeof(buf)))
-    {
         policy = strtoull(buf, nullptr, 16);
+    if (!(policy & kCfgBits))
+        policy |= kCfgOff;
+    if (!wine)
+    {
         SIZE_T size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-        list.resize(size);
-        si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list.data());
-        if (InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size) &&
-            UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy), nullptr, nullptr))
+        std::vector<char> list(size);
+        const auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list.data());
+        if (InitializeProcThreadAttributeList(attributes, 1, 0, &size))
         {
-            si.StartupInfo.cb = sizeof(si);
-            flags |= EXTENDED_STARTUPINFO_PRESENT;
+            BOOL started = FALSE;
+            if (UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &policy, sizeof(policy), nullptr, nullptr))
+            {
+                si.lpAttributeList = attributes;
+                si.StartupInfo.cb = sizeof(si);
+                started = CreateProcessW(exe, GetCommandLineW(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                                         nullptr, nullptr, &si.StartupInfo, &pi);
+                si.lpAttributeList = nullptr;
+                si.StartupInfo.cb = sizeof(STARTUPINFOW);
+            }
+            DeleteProcThreadAttributeList(attributes);
+            if (started)
+                return TRUE;
         }
     }
-    return CreateProcessW(exe, GetCommandLineW(), nullptr, nullptr, TRUE, flags, nullptr, nullptr, &si.StartupInfo, &pi);
+    return CreateProcessW(exe, GetCommandLineW(), nullptr, nullptr, TRUE, CREATE_SUSPENDED, nullptr, nullptr, &si.StartupInfo, &pi);
+}
+
+bool HasControlFlowGuard(HANDLE process)
+{
+    PROCESS_MITIGATION_CONTROL_FLOW_GUARD_POLICY cfg{};
+    return GetProcessMitigationPolicy(process, ProcessControlFlowGuardPolicy, &cfg, sizeof(cfg)) && cfg.EnableControlFlowGuard;
 }
 
 // Maps the guest's memory into the suspended game process. False: something already sits at one of the addresses
@@ -285,7 +306,7 @@ int RunWithGuestMemory()
     for (int tries = 1;; tries++)
     {
         SetEnvironmentVariableW(L"GT4_GUEST_PROCESS", std::to_wstring(tries).c_str()); // inherited by the child only
-        const BOOL started = StartSuspended(exe, pi);
+        const BOOL started = StartSuspended(exe, wine, pi);
         const DWORD error = GetLastError();
         SetEnvironmentVariableW(L"GT4_GUEST_PROCESS", nullptr);
         if (!started)
@@ -296,10 +317,18 @@ int RunWithGuestMemory()
         const bool last = tries >= 200 || GetTickCount64() >= giveUp;
         if (MapGuest(ram, pi.hProcess, wine, tries == 1 || last))
             break;
+        const bool cfg = !wine && HasControlFlowGuard(pi.hProcess); // takes the same addresses every time
         TerminateProcess(pi.hProcess, 3);
         WaitForSingleObject(pi.hProcess, 2000);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        if (cfg)
+        {
+            Log("FATAL: Windows' Control Flow Guard is forced on and takes the memory addresses the game needs. In Windows "
+                "Security, open App & browser control, Exploit protection settings, Program settings, add %ls and override "
+                "Control flow guard (CFG) to Off for it.", wcsrchr(exe, L'\\') ? wcsrchr(exe, L'\\') + 1 : exe);
+            return 3;
+        }
         if (last)
         {
             Log("FATAL: the memory addresses the game needs are already taken in its process (%d tries). Antivirus or "
