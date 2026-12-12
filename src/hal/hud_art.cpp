@@ -366,6 +366,76 @@ std::vector<float> Draw(const std::vector<Stroke>& strokes, float pen, float pen
     return out;
 }
 
+// The banners' letters (FINISH, START, the count before it; one tall picture), each stood upright in its part's texels:
+// the picture leans them by kLean
+constexpr float kLean = 4.0f / 13;
+const Sign kBannerLetters[] = {
+    // A
+    { 1, 539, 41, 51, { { { 28.3f, 1 }, { 38.92f, 1 }, { 51.59f, 48.69f }, { 40.77f, 48.69f }, { 39, 40.68f }, { 27.81f, 40.68f }, { 25.89f, 48.69f }, { 16.01f, 48.69f } }, { { 29.42f, 33.64f }, { 37.42f, 33.64f }, { 33.08f, 12.47f } } } },
+    // C
+    { 46, 438, 42, 53, { { { 40.21f, 10.81f }, { 37.84f, 10.05f, true }, { 37.1f, 10.05f }, { 29.92f, 10.05f, true }, { 22.33f, 18.81f, true }, { 22.33f, 25.33f }, { 22.33f, 32.42f, true }, { 30.38f, 41.02f, true }, { 34.73f, 41.02f }, { 38.97f, 41.02f, true }, { 40.22f, 40.7f }, { 40.22f, 49.44f }, { 38.97f, 50.07f, true }, { 33.76f, 50.07f }, { 27.28f, 50.07f, true }, { 16.45f, 43.04f, true }, { 10.7f, 31.99f, true }, { 10.7f, 25.42f }, { 10.7f, 15.89f, true }, { 24.21f, 1.04f, true }, { 36, 1.04f }, { 36.89f, 1.04f, true }, { 40.21f, 2.23f } } } },
+    // D
+    { 47, 282, 45, 51, { { { 15.58f, 1 }, { 28.65f, 1 }, { 36.95f, 1, true }, { 48.59f, 13.03f, true }, { 48.59f, 25.25f }, { 48.59f, 36.56f, true }, { 37.03f, 48.69f, true }, { 25.6f, 48.69f }, { 15.58f, 48.69f } }, { { 26.43f, 40.04f }, { 28.76f, 40.04f }, { 31.92f, 40.04f, true }, { 37.64f, 31.37f, true }, { 37.64f, 25.41f }, { 37.64f, 18.14f, true }, { 31.74f, 9.22f, true }, { 26.87f, 9.22f }, { 26.43f, 9.22f } } } },
+    // E
+    { 45, 492, 41, 51, { { { 16.4f, 1 }, { 38.28f, 1 }, { 38.28f, 9.66f }, { 27.24f, 9.66f }, { 27.24f, 19.99f }, { 36.99f, 19.99f }, { 36.99f, 29.03f }, { 27.24f, 29.03f }, { 27.24f, 39.99f }, { 38.41f, 39.99f }, { 38.41f, 48.69f }, { 16.4f, 48.69f } } } },
+    // F
+    { 42, 596, 39, 51, { { { 15.99f, 1 }, { 36.77f, 1 }, { 36.77f, 9.64f }, { 26.02f, 9.64f }, { 26.02f, 20.32f }, { 35.72f, 20.32f }, { 35.72f, 28.98f }, { 26.02f, 28.98f }, { 26.02f, 48.69f }, { 15.99f, 48.69f } } } },
+    // G
+    { 49, 228, 45, 53, { { { 29.73f, 1.18f }, { 36.24f, 1.18f, true }, { 44.52f, 7.83f, true }, { 45.64f, 12.69f }, { 35.56f, 16.26f }, { 34.99f, 12.57f, true }, { 32.09f, 9.93f, true }, { 30.09f, 9.93f }, { 26.4f, 9.93f, true }, { 22.55f, 18.89f, true }, { 22.55f, 27.2f }, { 22.55f, 33.88f, true }, { 26.34f, 42.12f, true }, { 30.85f, 42.12f }, { 33.36f, 42.12f, true }, { 36.76f, 36.87f, true }, { 36.76f, 32.18f }, { 30.19f, 32.18f }, { 30.19f, 23.33f }, { 47.27f, 23.33f }, { 47.27f, 39.89f, true }, { 37.48f, 51.04f, true }, { 29.9f, 51.04f }, { 27.01f, 51.04f, true }, { 18.47f, 47.59f, true }, { 11.55f, 35.75f, true }, { 11.55f, 26.16f }, { 11.55f, 16.26f, true }, { 18.47f, 4.43f, true }, { 27.01f, 1.18f, true } } } },
+    // H
+    { 1, 174, 49, 51, { { { 15.74f, 1 }, { 25.78f, 1 }, { 25.78f, 19.96f }, { 36.96f, 19.96f }, { 36.96f, 1 }, { 46.99f, 1 }, { 46.99f, 48.69f }, { 36.96f, 48.69f }, { 36.96f, 28.36f }, { 25.78f, 28.36f }, { 25.78f, 48.69f }, { 15.74f, 48.69f } } } },
+    // I
+    { 93, 122, 29, 51, { { { 16.37f, 1 }, { 26.4f, 1 }, { 26.4f, 48.69f }, { 16.37f, 48.69f } } } },
+    // L
+    { 95, 228, 29, 52, { { { 16.19f, 2 }, { 27.05f, 2 }, { 27.05f, 40.98f }, { 38.48f, 40.98f }, { 38.48f, 49.69f }, { 16.19f, 49.69f } } } },
+    // M
+    { 1, 54, 62, 51, { { { 21.03f, 1 }, { 35.34f, 1 }, { 40.82f, 29.15f }, { 45.31f, 1 }, { 59.98f, 1 }, { 65.66f, 48.69f }, { 54.55f, 48.69f }, { 51.96f, 14.94f }, { 45.35f, 48.69f }, { 36.76f, 48.69f }, { 29.44f, 15.25f }, { 27.91f, 48.69f }, { 16.22f, 48.69f } } } },
+    // N
+    { 41, 122, 51, 51, { { { 16.01f, 1 }, { 25.66f, 1 }, { 38.62f, 29.62f }, { 38.62f, 1 }, { 48.61f, 1 }, { 48.61f, 48.69f }, { 38.97f, 48.69f }, { 26, 19.86f }, { 26, 48.69f }, { 16.01f, 48.69f } } } },
+    // O
+    { 51, 174, 47, 53, { { { 30.52f, 0.97f }, { 38.92f, 0.97f, true }, { 49.88f, 13.42f, true }, { 49.88f, 26.38f }, { 49.88f, 37.09f, true }, { 39.85f, 50.27f, true }, { 30.51f, 50.27f }, { 20.65f, 50.27f, true }, { 11.11f, 36.3f, true }, { 11.11f, 25.28f }, { 11.11f, 13.64f, true }, { 21.83f, 0.97f, true } }, { { 26.31f, 9.83f, true }, { 22.7f, 18.78f, true }, { 22.7f, 25.18f }, { 22.7f, 34.92f, true }, { 27.62f, 41.87f, true }, { 30.34f, 41.87f }, { 34.18f, 41.87f, true }, { 38.27f, 32.99f, true }, { 38.27f, 24.53f }, { 38.27f, 19.55f, true }, { 34.74f, 9.83f, true }, { 30.32f, 9.83f } } } },
+    // P
+    { 1, 279, 45, 51, { { { 15.95f, 1 }, { 29.87f, 1 }, { 37.05f, 1, true }, { 45.91f, 8.11f, true }, { 45.91f, 15.81f }, { 45.91f, 22.04f, true }, { 36.98f, 29.08f, true }, { 31.64f, 29.08f }, { 26.79f, 29.08f }, { 26.79f, 48.69f }, { 15.95f, 48.69f } }, { { 26.79f, 21.57f }, { 27.67f, 21.57f }, { 30.88f, 21.57f, true }, { 35.16f, 18.57f, true }, { 35.16f, 15.07f }, { 35.16f, 14.12f, true }, { 33.37f, 8.94f, true }, { 29.02f, 8.94f }, { 26.79f, 8.94f } } } },
+    // R
+    { 1, 383, 44, 51, { { { 15.63f, 1 }, { 23.25f, 1 }, { 36.54f, 1, true }, { 44.5f, 8.5f, true }, { 44.5f, 14.1f }, { 44.5f, 19.58f, true }, { 40.22f, 25.48f, true }, { 36.89f, 27.08f }, { 46.01f, 48.69f }, { 35.42f, 48.69f }, { 25.68f, 25.57f }, { 25.68f, 48.69f }, { 15.63f, 48.69f } }, { { 25.68f, 21.9f }, { 28.22f, 21.9f }, { 31.23f, 21.9f, true }, { 34.76f, 17.81f, true }, { 34.76f, 14.93f }, { 34.76f, 11.49f, true }, { 30.77f, 8.65f, true }, { 28.41f, 8.65f }, { 25.68f, 8.65f } } } },
+    // S
+    { 87, 492, 39, 53, { { { 37.08f, 12.51f }, { 33.12f, 9.45f, true }, { 29.45f, 9.45f }, { 27.9f, 9.45f, true }, { 24.12f, 11.93f, true }, { 24.12f, 14.4f }, { 24.12f, 15.99f, true }, { 26.4f, 19.57f, true }, { 35.6f, 25.28f, true }, { 40.17f, 31.53f, true }, { 40.17f, 35.74f }, { 40.17f, 42.71f, true }, { 32.01f, 50.43f, true }, { 25.65f, 50.43f }, { 19.01f, 50.43f, true }, { 16.27f, 48.25f }, { 16.27f, 39.51f }, { 19.61f, 42.04f, true }, { 24.09f, 42.04f }, { 27.17f, 42.04f, true }, { 30.35f, 38.67f, true }, { 30.35f, 36.59f }, { 30.35f, 33.59f, true }, { 25.21f, 30.26f, true }, { 19.17f, 26.44f, true }, { 14.3f, 20.48f, true }, { 14.3f, 15.71f }, { 14.3f, 9.28f, true }, { 21.51f, 1.56f, true }, { 27.83f, 1.56f }, { 33.92f, 1.56f, true }, { 37.08f, 3.75f } } } },
+    // T
+    { 89, 438, 37, 51, { { { 7.92f, 1 }, { 34.58f, 1 }, { 34.58f, 9.68f }, { 26.23f, 9.68f }, { 26.23f, 48.69f }, { 16.19f, 48.69f }, { 16.19f, 9.68f }, { 7.92f, 9.68f } } } },
+    // U
+    { 1, 226, 47, 52, { { { 13.33f, 1 }, { 23.67f, 1 }, { 23.67f, 35.04f }, { 23.67f, 36.09f, true }, { 25.26f, 41.24f, true }, { 29.05f, 41.24f }, { 32, 41.24f, true }, { 34.07f, 37.87f, true }, { 34.07f, 34.15f }, { 34.07f, 1 }, { 44.4f, 1 }, { 44.4f, 36.05f }, { 44.4f, 44.15f, true }, { 35.6f, 49.99f, true }, { 28.8f, 49.99f }, { 22.12f, 49.99f, true }, { 13.33f, 44, true }, { 13.33f, 36.27f } } } },
+    // V
+    { 47, 334, 44, 51, { { { 1.78f, 1 }, { 13.38f, 1 }, { 22.09f, 31.13f }, { 30.55f, 1 }, { 42.08f, 1 }, { 26.73f, 48.69f }, { 17.97f, 48.69f } } } },
+    // W
+    { 1, 1, 63, 52, { { { 6.13f, 1 }, { 16.7f, 1 }, { 22.31f, 31.86f }, { 29.05f, 1 }, { 37.36f, 1 }, { 43.78f, 33.35f }, { 49.33f, 1 }, { 60.27f, 1 }, { 49.33f, 48.69f }, { 40.26f, 48.69f }, { 33.52f, 15.54f }, { 25.7f, 48.69f }, { 16.55f, 48.69f } } } },
+    // Z
+    { 64, 70, 53, 51, { { { 18.2f, 1 }, { 50.58f, 1 }, { 31.75f, 40.01f }, { 49.06f, 40.01f }, { 49.06f, 48.69f }, { 15.79f, 48.69f }, { 34.17f, 10 }, { 18.2f, 10 } } } },
+    // 0
+    { 1, 643, 39, 51, { { { 26.16f, 1.26f }, { 34.12f, 1.26f, true }, { 42.08f, 15.77f, true }, { 42.08f, 24.44f }, { 42.08f, 34.57f, true }, { 33.9f, 48.72f, true }, { 25.9f, 48.72f }, { 18.33f, 48.72f, true }, { 10.16f, 34.54f, true }, { 10.16f, 25.77f }, { 10.16f, 15.57f, true }, { 18.5f, 1.26f, true } }, { { 22.4f, 8.16f, true }, { 18, 17.8f, true }, { 18, 24.94f }, { 18, 32.79f, true }, { 22.79f, 41.85f, true }, { 26.27f, 41.85f }, { 29.86f, 41.85f, true }, { 34.29f, 32.3f, true }, { 34.29f, 24.7f }, { 34.29f, 19.03f, true }, { 30.16f, 8.16f, true }, { 25.93f, 8.16f } } } },
+    // 1
+    { 99, 174, 26, 51, { { { 10.07f, 1 }, { 24.17f, 1 }, { 24.17f, 48.69f }, { 16.1f, 48.69f }, { 16.1f, 8.04f }, { 10.07f, 8.04f } } } },
+    // 2
+    { 1, 435, 44, 51, { { { 15.92f, 15.99f }, { 16.61f, 8.64f, true }, { 24.56f, 1.25f, true }, { 30.52f, 1.25f }, { 37.06f, 1.25f, true }, { 44.99f, 9.7f, true }, { 44.99f, 15.09f }, { 44.99f, 21.23f, true }, { 40.51f, 27.22f }, { 29.74f, 41.95f }, { 45.27f, 41.95f }, { 45.27f, 48.69f }, { 15.78f, 48.69f }, { 31.97f, 27.29f }, { 36.98f, 19.86f, true }, { 36.98f, 16.51f }, { 36.98f, 13.08f, true }, { 33.11f, 8.1f, true }, { 30.14f, 8.1f }, { 27.9f, 8.1f, true }, { 24.37f, 12.73f, true }, { 24.37f, 15.99f } } } },
+    // 3
+    { 1, 591, 40, 51, { { { 14.65f, 13.33f }, { 15.51f, 7.15f, true }, { 22.88f, 1.27f, true }, { 28.03f, 1.27f }, { 34.49f, 1.27f, true }, { 40.9f, 8.2f, true }, { 40.9f, 13.73f }, { 40.9f, 16.45f, true }, { 38.75f, 21.64f, true }, { 36.29f, 23.35f }, { 39.15f, 24.59f, true }, { 42.42f, 30.24f, true }, { 42.42f, 34.18f }, { 42.42f, 41.18f, true }, { 34.13f, 48.7f, true }, { 27.52f, 48.7f }, { 21.1f, 48.7f, true }, { 13.35f, 40.91f, true }, { 12.74f, 35.03f }, { 20.97f, 35.03f }, { 21.41f, 38.42f, true }, { 25.4f, 41.86f, true }, { 28.13f, 41.86f }, { 30.85f, 41.86f, true }, { 34.67f, 37.18f, true }, { 34.67f, 32.84f }, { 34.67f, 31.1f, true }, { 30.74f, 26.18f, true }, { 26.49f, 26.18f }, { 26.49f, 20.95f }, { 26.57f, 20.95f }, { 29.92f, 20.95f, true }, { 33.36f, 17.18f, true }, { 33.36f, 13.83f }, { 33.36f, 11.67f, true }, { 30.19f, 7.92f, true }, { 27.6f, 7.92f }, { 23.05f, 7.92f, true }, { 22.13f, 13.33f } } } },
+    // 4
+    { 1, 487, 43, 51, { { { 32.77f, 1 }, { 40.64f, 1 }, { 40.64f, 34.33f }, { 44.71f, 34.33f }, { 44.71f, 40.63f }, { 40.64f, 40.63f }, { 40.64f, 48.69f }, { 33.16f, 48.69f }, { 33.16f, 40.63f }, { 13.52f, 40.63f }, { 13.52f, 36.18f } }, { { 22.14f, 34.34f }, { 33.16f, 34.34f }, { 33.16f, 11.94f } } } },
+    // 5
+    { 1, 331, 45, 51, { { { 23.21f, 1 }, { 42.3f, 1 }, { 42.3f, 8.06f }, { 28.77f, 8.06f }, { 26.76f, 17.3f }, { 30.05f, 17.3f }, { 36.37f, 17.3f, true }, { 44.04f, 26.3f, true }, { 44.04f, 32.17f }, { 44.04f, 40.22f, true }, { 34.75f, 48.71f, true }, { 28, 48.71f }, { 19.06f, 48.71f, true }, { 14.75f, 43.07f }, { 17, 36.43f }, { 22.01f, 41.9f, true }, { 27.4f, 41.9f }, { 31.09f, 41.9f, true }, { 35.94f, 36.18f, true }, { 35.94f, 32.3f }, { 35.94f, 28.48f, true }, { 30.32f, 22.91f, true }, { 26.52f, 22.91f }, { 21.8f, 22.91f, true }, { 18.29f, 26.27f } } } },
+    // 6
+    { 43, 544, 41, 51, { { { 29.67f, 0.99f }, { 38.43f, 0.99f }, { 25.87f, 18.87f }, { 29.74f, 18.32f, true }, { 30.42f, 18.32f }, { 36.49f, 18.32f, true }, { 43.58f, 27.03f, true }, { 43.58f, 32.71f }, { 43.58f, 39.85f, true }, { 34.83f, 48.7f, true }, { 27.51f, 48.7f }, { 20.76f, 48.7f, true }, { 12.19f, 40.27f, true }, { 12.19f, 33.66f }, { 12.19f, 26.73f, true }, { 17.87f, 18.19f } }, { { 24.56f, 24.31f, true }, { 19.99f, 29.8f, true }, { 19.99f, 32.75f }, { 19.99f, 36.66f, true }, { 24.38f, 42.34f, true }, { 28.01f, 42.34f }, { 31.11f, 42.34f, true }, { 35.49f, 36.84f, true }, { 35.49f, 33.32f }, { 35.49f, 29.44f, true }, { 30.35f, 24.31f, true }, { 27.6f, 24.31f } } } },
+    // 7
+    { 46, 386, 44, 51, { { { 10.59f, 1 }, { 42.18f, 1 }, { 25.11f, 48.69f }, { 16.44f, 48.69f }, { 31.29f, 8.08f }, { 10.59f, 8.08f } } } },
+    // 8
+    { 82, 598, 39, 51, { { { 27.1f, 1.28f }, { 33.31f, 1.28f, true }, { 40.14f, 8.51f, true }, { 40.14f, 12.69f }, { 40.14f, 17.43f, true }, { 36.57f, 22.57f, true }, { 33.61f, 24.06f }, { 37.34f, 25.15f, true }, { 41.5f, 31.2f, true }, { 41.5f, 35.77f }, { 41.5f, 41.43f, true }, { 33.25f, 48.7f, true }, { 27.17f, 48.7f }, { 20.46f, 48.7f, true }, { 12.72f, 41.23f, true }, { 12.72f, 36.49f }, { 12.72f, 31.26f, true }, { 17.22f, 24.94f, true }, { 21.75f, 23.92f }, { 20.37f, 24.94f, true }, { 14.17f, 18.61f, true }, { 14.17f, 13.97f }, { 14.17f, 8.25f, true }, { 21.51f, 1.28f, true } }, { { 25.14f, 7.02f, true }, { 21.34f, 10.68f, true }, { 21.34f, 14.69f }, { 21.34f, 16.57f, true }, { 24.7f, 20.75f, true }, { 27.36f, 20.75f }, { 29.79f, 20.75f, true }, { 32.94f, 16.6f, true }, { 32.94f, 13.96f }, { 32.94f, 10.97f, true }, { 29.29f, 7.02f, true }, { 26.9f, 7.02f } }, { { 24.56f, 27.28f, true }, { 20.77f, 31.51f, true }, { 20.77f, 35.2f }, { 20.77f, 37.58f, true }, { 24.19f, 42.07f, true }, { 27.2f, 42.07f }, { 30.51f, 42.07f, true }, { 33.48f, 37.23f, true }, { 33.48f, 35.48f }, { 33.48f, 31.79f, true }, { 29.81f, 27.28f, true }, { 26.64f, 27.28f } } } },
+    // 9
+    { 85, 546, 40, 51, { { { 24.32f, 48.69f }, { 15.58f, 48.69f }, { 27.91f, 31.13f }, { 24, 31.69f, true }, { 23.41f, 31.69f }, { 17.28f, 31.69f, true }, { 10.18f, 22.96f, true }, { 10.18f, 17.21f }, { 10.18f, 10.14f, true }, { 18.99f, 1.28f, true }, { 26.26f, 1.28f }, { 33.06f, 1.28f, true }, { 41.59f, 9.83f, true }, { 41.59f, 16.27f }, { 41.59f, 22.97f, true }, { 36.35f, 31.16f } }, { { 22.75f, 7.65f, true }, { 18.28f, 13.07f, true }, { 18.28f, 16.71f }, { 18.28f, 20.58f, true }, { 23.44f, 25.7f, true }, { 26.16f, 25.7f }, { 29.21f, 25.7f, true }, { 33.78f, 20.18f, true }, { 33.78f, 17.15f }, { 33.78f, 13.47f, true }, { 29.49f, 7.65f, true }, { 25.63f, 7.65f } } } },
+    // E, accented
+    { 1, 106, 39, 67, { { { 20.88f, 17 }, { 41.82f, 17 }, { 41.82f, 25.98f }, { 31.29f, 25.98f }, { 31.29f, 36.37f }, { 40.54f, 36.37f }, { 40.54f, 45.11f }, { 31.29f, 45.11f }, { 31.29f, 55.99f }, { 41.98f, 55.99f }, { 41.98f, 65.04f }, { 20.88f, 65.04f } }, { { 30.54f, 1.13f }, { 37.75f, 4.04f }, { 28.84f, 12.89f }, { 23.98f, 10.39f } } } },
+    // O, accented
+    { 65, 1, 43, 68, { { { 32.98f, 15.99f }, { 40.9f, 15.99f, true }, { 50.5f, 28.98f, true }, { 50.5f, 41.6f }, { 50.5f, 52.24f, true }, { 41.17f, 65.44f, true }, { 33.03f, 65.44f }, { 25.11f, 65.44f, true }, { 15.58f, 52.57f, true }, { 15.58f, 40.55f }, { 15.58f, 28.75f, true }, { 25.34f, 15.99f, true } }, { { 29.4f, 24.81f, true }, { 26, 33.77f, true }, { 26, 41.22f }, { 26, 47.79f, true }, { 29.5f, 56.85f, true }, { 33, 56.85f }, { 36.08f, 56.85f, true }, { 40.03f, 48.85f, true }, { 40.03f, 40.64f }, { 40.03f, 31.75f, true }, { 36.06f, 24.81f, true }, { 33.18f, 24.81f } }, { { 32.83f, 0.87f }, { 39.56f, 3.89f }, { 31.11f, 12.54f }, { 26.45f, 10.11f } } } },
+};
+
 // the contour as straight pieces
 std::vector<Point> Flatten(const Contour& c)
 {
@@ -566,6 +636,36 @@ void SmallLettering(GsTexture& t)
                 const size_t i = size_t(y) * w * N + x;
                 const int tx = (g.x - 1) * N + x, ty = (g.y - 1) * N + y;
                 if (edge[i] > 0 && tx >= 0 && tx < int(t.w) && ty >= 0)
+                {
+                    const float v = 255 * ink[i];
+                    t.pixels[size_t(ty) * t.w + tx] = Texel(v, v, v, 255 * edge[i]);
+                }
+            }
+    }
+}
+
+// the banners' letters: white on a black edge that also falls one texel down and to the right
+void BannerLettering(GsTexture& t)
+{
+    constexpr int kOut = N / 2; // the edge reaches this much past a letter's part (Known::room), half way to the next one
+    const Pen pen = OvalPen(1.5f, 1.5f, 5);
+    Pen fall;
+    for (int k = 0; k <= N; k++)
+        fall.push_back({ k, k, 1 });
+    for (const Sign& g : kBannerLetters)
+    {
+        std::vector<Contour> shape = g.shape;
+        for (Contour& c : shape)
+            for (Node& n : c)
+                n.x += 1 - kLean * (n.y - 1), n.y++; // (a texel round it, as in SmallLettering)
+        const int w = g.w + 2, h = g.h + 2;
+        const std::vector<float> ink = Cover(shape, w, h), edge = Widen(Widen(ink, w, fall), w, pen);
+        for (int y = N - kOut; y < (h - 1) * N + kOut; y++)
+            for (int x = N - kOut; x < (w - 1) * N + kOut; x++)
+            {
+                const size_t i = size_t(y) * w * N + x;
+                const int tx = (g.x - 1) * N + x, ty = (g.y - 1) * N + y;
+                if (edge[i] > 0 && tx < int(t.w) && ty < int(t.h))
                 {
                     const float v = 255 * ink[i];
                     t.pixels[size_t(ty) * t.w + tx] = Texel(v, v, v, 255 * edge[i]);
@@ -1409,10 +1509,12 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 32, 32, 24, 24, 0xFF12172CFAA2D08Dull, "brakes' lamp", BrakeLamp },
     { 32, 32, 24, 24, 0x7214E24FC7BED4E2ull, "oil lamp", OilLamp },
     { 64, 128, 40, 68, 0x00405CC3B158FCD5ull, "tyres", TyreCar },
+    // (last: it takes a third of the time, and the others need not wait for it)
+    { 128, 1024, 128, 695, 0x2D1C75EEDDD8D28Cull, "banner lettering", BannerLettering, 0.5f },
 };
 
 GsTexture g_made[std::size(kKnown)];
-std::atomic<bool> g_ready{ false };
+std::atomic<size_t> g_ready{ 0 }; // how many of them are drawn
 
 // all but the later ones, once, on a thread of their own (40 ms at a race's first picture otherwise)
 void DrawAll()
@@ -1423,12 +1525,13 @@ void DrawAll()
         if (kKnown[i].later)
             continue;
         GsTexture& t = g_made[i];
-        t.w = kKnown[i].tw * N, t.h = kKnown[i].th * N;
+        t.w = kKnown[i].tw * N, t.h = (kKnown[i].th > 512 ? kKnown[i].h : kKnown[i].th) * N; // (a tall one without the rows past its part: 10 MB)
         t.pixels.assign(size_t(t.w) * t.h, 0);
         kKnown[i].draw(t);
         HashTexture(t);
+        if (i + 2 >= std::size(kKnown)) // (all but the last appear together)
+            g_ready.store(i + 1, std::memory_order_release);
     }
-    g_ready.store(true, std::memory_order_release);
     Log("hud art: %zu pictures drawn in %.0f ms", std::size(kKnown), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
@@ -1527,6 +1630,8 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, b
     const Known& known = kKnown[what];
     if (first && !told[what])
         told[what] = true, Log("hud art: %s found", known.name);
+    if (size_t(what) >= g_ready.load(std::memory_order_acquire))
+        return nullptr;
     room = known.room, some = known.some;
     return known.later ? Later(known.hash, known.tw, known.th, known.name, [&] { return known.draw; }) : &g_made[what];
 }

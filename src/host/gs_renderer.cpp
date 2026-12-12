@@ -219,19 +219,21 @@ float4 Sampled(float2 uv, float q) {
     float2 size = m1.xy;
     if (frac(m6.x) > 0.1 && m0.x < 0.5) { // a race HUD picture redrawn m6.x times larger (hud_art.h): averaged over the pixel, MMAG or no
         const float2 dim = size * floor(m6.x);
+        float2 whole; // (a tall picture has no rows past the part drawn)
+        tex.GetDimensions(whole.x, whole.y);
         const float2 d = clamp((abs(g_dx) + abs(g_dy)) * dim, 1.0, 12.0);
         const int2 n = int2(ceil(d * 0.5 + 0.5)); // (a bilinear tap takes in two texels)
         float2 lo = m4.xz, hi = m4.yw + 1.0; // (always a region clamp)
         if (frac(m6.x) > 0.6) { // never past the sprite's own part: the next numeral begins there
             const uint2 cut = uint2(g_cut + 0.5);
-            lo = max(lo, float2(cut & 1023) * 0.5 - 1.0), hi = min(hi, float2(cut >> 10) * 0.5 - 1.0);
+            lo = max(lo, float2(cut & 2047) * 0.5 - 1.0), hi = min(hi, float2(cut >> 11) * 0.5 - 1.0);
         }
         lo = lo * floor(m6.x) + 0.5, hi = hi * floor(m6.x) - 0.5;
         float4 acc = 0;
         float3 clear = 0; // (the tyres go into a picture of the game's own first, smoothed on the screen: a clear texel's colour counts)
         for (int ty = 0; ty < n.y; ty++)
             for (int tx = 0; tx < n.x; tx++) {
-                const float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / dim, 0);
+                const float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / whole, 0);
                 acc += float4(c.rgb * c.a, c.a), clear += c.rgb;
             }
         return acc.a > 0.0 ? float4(acc.rgb / acc.a, acc.a / float(n.x * n.y)) : float4(clear / float(n.x * n.y), 0.0);
@@ -3086,8 +3088,8 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             // where that ends, for the shader: in half texels from -1, the first and the last in one number. Q
             // carries U's (U and V are divided by it) and the textured flag V's
             const auto pack = [](float a, float b, uint32_t size) {
-                const auto half = [&](float t) { return float(std::clamp(int(std::lround(t * float(size) * 2)) + 2, 0, 1023)); };
-                return half(std::min(a, b)) + 1024 * half(std::max(a, b));
+                const auto half = [&](float t) { return float(std::clamp(int(std::lround(t * float(size) * 2)) + 2, 0, 2047)); };
+                return half(std::min(a, b)) + 2048 * half(std::max(a, b));
             };
             const float cutU = pack(ab[0].u, ab[1].u, tw), cutV = pack(ab[0].v, ab[1].v, th);
             for (Vertex& o : ab)

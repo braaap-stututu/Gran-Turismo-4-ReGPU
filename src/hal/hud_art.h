@@ -8,7 +8,8 @@
 // course has a map of its own, so the course itself is traced from the game's picture the first time it is drawn), the cockpit
 // view's dials (the panel, thirteen faces, the boost dial, the odometer, the unit; their needles are the game's triangles),
 // the G meter (strip, ball), the pedals (the cockpit view's arc, the chase view's frame), both views' fuel gauges (track,
-// bars; the nitrous gauge is the cockpit's mirrored), the three warning lamps, and the tyres (the car they are on).
+// bars; the nitrous gauge is the cockpit's mirrored), the three warning lamps, the tyres (the car they are on), and the
+// banners' lettering (FINISH, START, the count before it: one font, with the letters of every language's).
 #pragma once
 #include <cstdint>
 
@@ -17,7 +18,8 @@
 namespace hal
 {
 constexpr uint32_t kHudArtScale = 8;
-// The picture `tx` (drawn with this CLAMP) redrawn, kHudArtScale times its size, or null if it is not one of ours.
+// The picture `tx` (drawn with this CLAMP) redrawn, kHudArtScale times its size (a tall one may end where the part drawn
+// does), or null if it is not one of ours.
 // `room`: how many texels more of it to draw round each sprite. `some`: not all of it is redrawn, so use it only for text
 // whose every sprite HudArtHas. For one thread (the renderer's).
 const GsTexture* HudArt(const GsTexture& tx, uint64_t clamp, float& room, bool& some);
