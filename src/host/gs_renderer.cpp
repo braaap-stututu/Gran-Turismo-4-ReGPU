@@ -37,6 +37,7 @@
 #include "log.h"
 #include "boot_screen.h"
 #include "hal/chase_camera.h"
+#include "hal/hud_art.h"
 #include "hal/ultrawide.h"
 #include "png.h"
 #include "precise_sleep.h"
@@ -215,6 +216,19 @@ float4 Sampled(float2 uv, float q) {
         return Lerp16(Lerp16(FbTexel(a), FbTexel(a + int2(1, 0)), w.x), Lerp16(FbTexel(a + int2(0, 1)), FbTexel(a + int2(1, 1)), w.x), w.y);
     }
     float2 size = m1.xy;
+    if (frac(m6.x) > 0.1 && m0.x < 0.5) { // a race HUD picture redrawn m6.x times larger (hud_art.h): averaged over the pixel, MMAG or no
+        const float2 dim = size * floor(m6.x);
+        const float2 d = clamp((abs(g_dx) + abs(g_dy)) * dim, 1.0, 12.0);
+        const int2 n = int2(ceil(d * 0.5 + 0.5)); // (a bilinear tap takes in two texels)
+        const float2 lo = m4.xz * floor(m6.x) + 0.5, hi = (m4.yw + 1.0) * floor(m6.x) - 0.5; // (always a region clamp)
+        float4 acc = 0;
+        for (int ty = 0; ty < n.y; ty++)
+            for (int tx = 0; tx < n.x; tx++) {
+                const float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / dim, 0);
+                acc += float4(c.rgb * c.a, c.a);
+            }
+        return acc.a > 0.0 ? float4(acc.rgb / acc.a, acc.a / float(n.x * n.y)) : 0.0;
+    }
     if (m6.x > 1.5 && m0.x < 0.5) { // a UI texture drawn m6.x times larger: the same UVs and filter, its finer texels
         const uint s = uint(m6.x);
         float2 hs = size * float(s);
@@ -232,7 +246,8 @@ float4 Sampled(float2 uv, float q) {
     int2 a = int2(i0);
     return Lerp16(Lerp16(Texel(a), Texel(a + int2(1, 0)), w.x), Lerp16(Texel(a + int2(0, 1)), Texel(a + int2(1, 1)), w.x), w.y);
 }
-struct V { float4 p : POSITION; float4 c : COLOR; float4 t : TEXCOORD; float f : FOG; };
+)"
+R"(struct V { float4 p : POSITION; float4 c : COLOR; float4 t : TEXCOORD; float f : FOG; };
 struct P { float4 p : SV_Position; float4 c : COLOR; float4 t : TEXCOORD; noperspective float f : FOG; };
 P vs(V i) { P o; o.p = float4(i.p.x * scale.x - 1.0, 1.0 - i.p.y * scale.y, i.p.z, 1.0); o.c = i.c; o.t = i.t; o.f = i.f; return o; }
 struct PO { float4 c : SV_Target0; float a : SV_Target1; };
@@ -2557,6 +2572,13 @@ UINT UiUpscale()
     return s;
 }
 
+// gt4.ini sharp_hud (live: the Options screen turns it), or GT4_SHARP_HUD=0|1 over it
+bool SharpHud()
+{
+    static const char* const e = getenv("GT4_SHARP_HUD");
+    return e ? *e != '0' : GetSettings().sharpHud;
+}
+
 // A run drawing 2D art (menus, fonts, the race HUD): a texture decoded from local memory, magnified with the
 // bilinear filter, at a fixed Q (UV, or STQ with Q 1: no perspective). 3D textures (Q varies), the colour
 // passes' tables (point sampled, or read through the 8-bit index path) and render targets stay as they are.
@@ -3980,7 +4002,11 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // Enhancements, sharp UI: 2D art from a texture drawn larger (UpscaledFor), read through m6.x
             float uiScale = 1.0f;
             UINT uiBase = 0; // (t1: the texture as decoded, for a region clamp's edge texels: TexelHi)
-            if (const UINT up = UiUpscale(); up > 1 && srv && !mem && !fb && textured && p0.tex >= 0 && UiArt(p0) && ((p0.tex0 >> 20) & 0x3F) != 0x3F) // (a race gauge's picture, dial_art.h, is sharp already)
+            // the race HUD's pictures redrawn as shapes (hud_art.h; the quarter marks them for the shader)
+            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp) : nullptr;
+            if (hud)
+                srv = TextureFor(*hud, list), uiScale = float(hal::kHudArtScale) + 0.25f;
+            else if (const UINT up = UiUpscale(); up > 1 && srv && !mem && !fb && textured && p0.tex >= 0 && UiArt(p0) && ((p0.tex0 >> 20) & 0x3F) != 0x3F) // (a race gauge's picture, dial_art.h, is sharp already)
                 if (const UINT hs = UpscaledFor(*f.textures[p0.tex], p0.tex0, srv, list, up))
                     uiBase = srv, srv = hs, uiScale = float(up);
             const UINT srv1 = mem ? (mc ? mc->srv : TextureFor(*f.textures[p0.memPal], list)) : uiBase;
@@ -4217,7 +4243,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               float((p0.tex1 >> 5) & 1), (((p0.tex1 >> 6) & 7) == 1 || ((p0.tex1 >> 6) & 7) >= 4) ? 1.0f : 0.0f,
                                               float(p0.tex1 & 1), float(int32_t(uint32_t(p0.tex1 >> 32) << 20) >> 20) / 16.0f,
                                               // m6: a render target bound whole: its GS size (the UVs' unit), on; TEST.DATE (1 + DATM). Else
-                                              // x: a UI texture's scale (UpscaledFor)
+                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter)
                                               fb ? float(fb->w) : uiScale, float(fb ? fb->h : kTargetH), fb ? (fbAb ? 2.0f : 1.0f) : 0.0f, date ? 1.0f + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
                                               GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (((p0.alpha >> 32) & 0xFF) << 9)) : FloorBias(eq, p0.alpha) };
