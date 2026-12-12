@@ -191,6 +191,10 @@ BOOL StartSuspended(const wchar_t* exe, bool wine, PROCESS_INFORMATION& pi)
         policy = strtoull(buf, nullptr, 16);
     if (!(policy & kCfgBits))
         policy |= kCfgOff;
+    // Data Execution Prevention has to be asked for too: a policy list without it turns it off, whatever the exe says.
+    // The crash handler needs it: a call to a PS2 code address must fault, and Windows keeps its thread tables at some
+    // of those addresses.
+    policy |= PROCESS_CREATION_MITIGATION_POLICY_DEP_ENABLE;
     if (!wine)
     {
         SIZE_T size = 0;
