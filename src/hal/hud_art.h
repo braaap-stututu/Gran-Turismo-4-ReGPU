@@ -4,7 +4,8 @@
 // of its texels, so any other art (another language's, a modded disc's) is simply drawn as it is.
 // Each element is redrawn by hand: the chase view's digital gauge (numerals, speed panels, gear box, rev bar, shift
 // lamp), the position and lap (labels, the position's box, the italic numerals other counts use too), and the timer and
-// lap times (stopwatch, labels, and the small lettering's digits and signs).
+// lap times (stopwatch, labels, and the small lettering's digits and signs), and the course map (the cars' markers; every
+// course has a map of its own, so the course itself is traced from the game's picture the first time it is drawn).
 #pragma once
 #include <cstdint>
 

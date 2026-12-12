@@ -3,11 +3,15 @@
 #include "hal/hud_art.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <list>
+#include <new>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "host/log.h"
@@ -568,6 +572,400 @@ void PositionBox(GsTexture& t)
     });
 }
 
+// a car on the course map: a ball, its light up and left of the middle
+void RivalDot(GsTexture& t)
+{
+    Fill(t, 10, 10, [](float x, float y) {
+        const float light = std::exp(-std::pow(std::hypot(x - 4.6f, y - 4.4f) / 2.5f, 3.2f));
+        return Texel(80 * light, 34 + 145 * light, 252 - 66 * light, 255 * Coverage(std::hypot(x - 5, y - 5) - 4.13f));
+    });
+}
+// the player's: on a black, half see-through disc (drawn by itself first, under the course; exactly 128 there, as the
+// game then draws what is above that)
+void OwnDot(GsTexture& t)
+{
+    Fill(t, 22, 22, [](float x, float y) {
+        const float light = std::clamp(146 * std::exp(-std::pow(std::hypot(x - 10.6f, y - 10.45f) / 3.62f, 2.6f)) - 66, 0.0f, 80.0f);
+        const float d = std::hypot(x - 11, y - 11), in = Coverage(d - 4.14f);
+        return Texel(254 * in, light * in, 0, 128 * Coverage(d - 10.14f) + 127 * in);
+    });
+}
+
+// ---- the course map. Every course has its own picture of it (4-bit, all greys: a light line with a soft black shadow),
+// so no shape can be listed here: the picture the game draws is traced instead, once, on a thread. Its edges become
+// smooth curves that cover each texel as much as the original's line does, give or take the steps its few shades and
+// its size left in it; what is too faint or thin for an edge (pit lanes) is put back softly.
+constexpr float kGive = 0.22f; // how far from the picture's an edge may be, in texels
+struct Grid // values at texel middles, read in between as a cubic B-spline
+{
+    int w, h;
+    std::vector<float> v;
+    Grid(int w_, int h_) : w(w_), h(h_), v(size_t(w_) * h_, 0.0f) {}
+    float& cell(int x, int y) { return v[size_t(y) * w + x]; }
+    float at(int x, int y) const /* past an edge: the edge's */ { return v[size_t(std::clamp(y, 0, h - 1)) * w + std::clamp(x, 0, w - 1)]; }
+    // `scale` points to a texel each way, the first half a step in
+    std::vector<float> Fine(int scale) const
+    {
+        const auto weights = [scale](int i, int& first, float* out) {
+            const float p = (float(i) + 0.5f) / float(scale) - 0.5f, k = std::floor(p), t = p - k, u = 1 - t;
+            first = int(k) - 1;
+            out[0] = u * u * u / 6, out[1] = (3 * t * t * t - 6 * t * t + 4) / 6, out[2] = (3 * u * u * u - 6 * u * u + 4) / 6, out[3] = t * t * t / 6;
+        };
+        const int W = w * scale, H = h * scale;
+        std::vector<float> across(size_t(W) * h), out(size_t(W) * H);
+        float k[4];
+        int f;
+        for (int x = 0; x < W; x++)
+        {
+            weights(x, f, k);
+            for (int y = 0; y < h; y++)
+                across[size_t(y) * W + x] = k[0] * at(f, y) + k[1] * at(f + 1, y) + k[2] * at(f + 2, y) + k[3] * at(f + 3, y);
+        }
+        for (int y = 0; y < H; y++)
+        {
+            weights(y, f, k);
+            const float* r[4];
+            for (int i = 0; i < 4; i++)
+                r[i] = &across[size_t(std::clamp(f + i, 0, h - 1)) * W];
+            float* const o = &out[size_t(y) * W];
+            for (int x = 0; x < W; x++)
+                o[x] = k[0] * r[0][x] + k[1] * r[1][x] + k[2] * r[2][x] + k[3] * r[3][x];
+        }
+        return out;
+    }
+};
+
+// finer values averaged back to texels
+Grid Coarse(const std::vector<float>& fine, int w, int h, int scale)
+{
+    Grid out(w, h);
+    for (int y = 0; y < h * scale; y++)
+        for (int x = 0; x < w * scale; x++)
+            out.cell(x / scale, y / scale) += fine[size_t(y) * w * scale + x];
+    for (float& v : out.v)
+        v /= float(scale * scale);
+    return out;
+}
+
+// Which way the lines run at each texel, and how surely (0: a corner, a crossing or nothing at all)
+struct Flow
+{
+    Grid x, y, sure;
+    explicit Flow(const Grid& g) : x(g.w, g.h), y(g.w, g.h), sure(g.w, g.h)
+    {
+        Grid t[3] = { x, x, x }; // the slopes' products, then evened out round each texel
+        for (int j = 0; j < g.h; j++)
+            for (int i = 0; i < g.w; i++)
+            {
+                const auto v = [&](int dx, int dy) { return g.at(i + dx, j + dy); };
+                const float gx = v(1, -1) + 2 * v(1, 0) + v(1, 1) - v(-1, -1) - 2 * v(-1, 0) - v(-1, 1), gy = v(-1, 1) + 2 * v(0, 1) + v(1, 1) - v(-1, -1) - 2 * v(0, -1) - v(1, -1);
+                t[0].cell(i, j) = gx * gx, t[1].cell(i, j) = gx * gy, t[2].cell(i, j) = gy * gy;
+            }
+        for (int j = 0; j < g.h; j++)
+            for (int i = 0; i < g.w; i++)
+            {
+                float m[3] = {};
+                for (int dy = -3; dy <= 3; dy++)
+                    for (int dx = -3; dx <= 3; dx++)
+                        for (int k = 0; k < 3; k++)
+                            m[k] += std::as_const(t[k]).at(i + dx, j + dy) * std::exp(-float(dx * dx + dy * dy) / 4.5f);
+                const float apart = std::hypot(m[0] - m[2], 2 * m[1]), all = m[0] + m[2], angle = std::atan2(2 * m[1], m[0] - m[2]) / 2;
+                if (all < 1e-3f)
+                    continue;
+                x.cell(i, j) = -std::sin(angle), y.cell(i, j) = std::cos(angle);
+                sure.cell(i, j) = std::clamp((apart / all - 0.45f) / 0.35f, 0.0f, 1.0f);
+            }
+    }
+};
+// values (`scale` to a texel each way) evened out along the lines they are part of
+std::vector<float> AlongLines(const std::vector<float>& v, const Flow& flow, int scale)
+{
+    const int W = flow.x.w * scale, H = flow.x.h * scale;
+    std::vector<float> out = v;
+    const auto read = [&](float px, float py) {
+        px = std::clamp(px * float(scale) - 0.5f, 0.0f, float(W) - 1.001f), py = std::clamp(py * float(scale) - 0.5f, 0.0f, float(H) - 1.001f);
+        const int x = int(px), y = int(py);
+        const float fx = px - float(x), fy = py - float(y), *const a = &v[size_t(y) * W + x];
+        return (a[0] * (1 - fx) + a[1] * fx) * (1 - fy) + (a[W] * (1 - fx) + a[W + 1] * fx) * fy;
+    };
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+        {
+            const int tx = x / scale, ty = y / scale;
+            if (flow.sure.at(tx, ty) <= 0)
+                continue;
+            float sum = v[size_t(y) * W + x], all = 1;
+            for (const float way : { 1.0f, -1.0f })
+            {
+                constexpr float kStep = 0.5f;
+                float px = (float(x) + 0.5f) / float(scale), py = (float(y) + 0.5f) / float(scale), dx = flow.x.at(tx, ty) * way, dy = flow.y.at(tx, ty) * way, weight = 1;
+                for (int k = 1; k <= 8; k++)
+                {
+                    px += dx * kStep, py += dy * kStep;
+                    const int cx = int(px), cy = int(py);
+                    if (px < 0 || py < 0 || cx >= flow.x.w || cy >= flow.x.h || (weight *= flow.sure.at(cx, cy)) <= 0)
+                        break;
+                    const float nx = flow.x.at(cx, cy), ny = flow.y.at(cx, cy), same = nx * dx + ny * dy < 0 ? -1.0f : 1.0f;
+                    dx = nx * same, dy = ny * same;
+                    const float share = weight * std::exp(-float(k * k) / 24);
+                    sum += read(px, py) * share, all += share;
+                }
+            }
+            out[size_t(y) * W + x] = sum / all;
+        }
+    return out;
+}
+
+// where the fine field crosses a half: closed lines, what is above it on the same side all along
+std::vector<std::vector<Point>> Edges(const std::vector<float>& f, int W, int H, int scale)
+{
+    // each crossed side between two neighbouring points is a corner of the line, numbered 2 * point + (0: across, 1: down)
+    const auto in = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < H && f[size_t(y) * W + x] > 0.5f; };
+    const auto value = [&](int x, int y) { return x >= 0 && y >= 0 && x < W && y < H ? f[size_t(y) * W + x] : 0.0f; };
+    const auto side = [&](int x, int y, int down) { return (int64_t(y + 1) * (W + 2) + x + 1) * 2 + down; };
+    std::unordered_map<int64_t, int64_t> next;
+    for (int y = -1; y < H; y++)
+        for (int x = -1; x < W; x++)
+        {
+            const bool a = in(x, y), b = in(x + 1, y), c = in(x + 1, y + 1), d = in(x, y + 1);
+            if (a == b && b == c && c == d)
+                continue;
+            const int64_t s[4] = { side(x, y, 0), side(x + 1, y, 1), side(x, y + 1, 0), side(x, y, 1) }; // top, right, bottom, left
+            const bool corner[4] = { a, b, c, d };
+            // clockwise round the square, the line goes in where it leaves the inside and comes out where it enters it again
+            const bool joined = a == c && b == d && (value(x, y) + value(x + 1, y) + value(x, y + 1) + value(x + 1, y + 1)) / 4 > 0.5f;
+            for (int i = 0; i < 4; i++)
+                if (corner[i] && !corner[(i + 1) & 3])
+                    for (int k = 1; k < 4; k++)
+                        if (const int j = joined ? (i + k) & 3 : (i + 4 - k) & 3; !corner[j] && corner[(j + 1) & 3])
+                        {
+                            next[s[i]] = s[j];
+                            break;
+                        }
+        }
+    std::vector<std::vector<Point>> out;
+    while (!next.empty())
+    {
+        std::vector<Point> line;
+        int64_t corner = next.begin()->first;
+        for (auto it = next.begin(); it != next.end(); it = next.find(corner))
+        {
+            const int64_t n = corner / 2;
+            const int x = int(n % (W + 2)) - 1, y = int(n / (W + 2)) - 1, down = int(corner & 1);
+            const float v0 = value(x, y), v1 = value(x + !down, y + down), t = std::clamp((0.5f - v0) / (v1 - v0), 0.0f, 1.0f);
+            line.push_back({ (float(x) + 0.5f + (down ? 0 : t)) / float(scale), (float(y) + 0.5f + (down ? t : 0)) / float(scale) });
+            corner = it->second;
+            next.erase(it);
+        }
+        out.push_back(std::move(line));
+    }
+    return out;
+}
+
+// the line bent as little as it can be with no point more than `give` texels from where it was
+Contour Ease(const std::vector<Point>& line, float give)
+{
+    constexpr float kStep = 0.5f, kPull = 0.25f; // texels between points; how taut the line is (none: it swings out past its corners)
+    const size_t m = line.size();
+    std::vector<float> along(m + 1, 0.0f);
+    for (size_t i = 0; i < m; i++)
+        along[i + 1] = along[i] + std::hypot(line[(i + 1) % m].x - line[i].x, line[(i + 1) % m].y - line[i].y);
+    const int n = std::max(8, int(along[m] / kStep));
+    std::vector<Point> from(n), p, bend(n);
+    for (int i = 0, k = 0; i < n; i++)
+    {
+        const float s = along[m] * float(i) / float(n);
+        while (along[k + 1] < s)
+            k++;
+        const float t = along[k + 1] > along[k] ? (s - along[k]) / (along[k + 1] - along[k]) : 0;
+        const Point &a = line[k], &b = line[(size_t(k) + 1) % m];
+        from[i] = { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t };
+    }
+    p = from;
+    const auto wrap = [n](int i) { return i < 0 ? i + n : i >= n ? i - n : i; };
+    for (int pass = 0; pass < 1500; pass++)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            const Point &a = p[wrap(i - 1)], &b = p[wrap(i + 1)];
+            bend[i] = { a.x + b.x - 2 * p[i].x, a.y + b.y - 2 * p[i].y };
+        }
+        for (int i = 0; i < n; i++)
+        {
+            const Point &a = bend[wrap(i - 1)], &b = bend[wrap(i + 1)];
+            float dx = p[i].x - (a.x + b.x - (2 + kPull) * bend[i].x) * 0.06f - from[i].x, dy = p[i].y - (a.y + b.y - (2 + kPull) * bend[i].y) * 0.06f - from[i].y;
+            if (const float d = std::hypot(dx, dy); d > give)
+                dx *= give / d, dy *= give / d;
+            p[i] = { from[i].x + dx, from[i].y + dy };
+        }
+    }
+    Contour out;
+    for (const Point& q : p)
+        out.push_back({ q.x, q.y, true });
+    return out;
+}
+
+// how much of each finer texel the shapes cover whose shares of the texels are given
+std::vector<float> Trace(const Grid& share)
+{
+    constexpr int kScale = 4;
+    const int w = share.w, h = share.h;
+    // a smooth field whose crossings of a half give those shares
+    Grid field = share;
+    std::vector<float> f;
+    for (int pass = 0;; pass++)
+    {
+        f = field.Fine(kScale);
+        if (pass == 5)
+            break;
+        std::vector<float> in(f.size(), 0.0f);
+        for (int y = 1; y + 1 < h * kScale; y++)
+            for (int x = 1; x + 1 < w * kScale; x++)
+            {
+                const float* const v = &f[size_t(y) * w * kScale + x];
+                if (*v > 0.02f)
+                    in[size_t(y) * w * kScale + x] = std::clamp((*v - 0.5f) / (std::hypot(v[1] - v[-1], v[w * kScale] - v[-w * kScale]) / 2 + 1e-4f) + 0.5f, 0.0f, 1.0f);
+            }
+        const Grid got = Coarse(in, w, h, kScale);
+        for (size_t i = 0; i < field.v.size(); i++)
+            field.v[i] += share.v[i] - got.v[i];
+        const Grid was = field;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (share.at(x, y) > 0 && share.at(x, y) < 1)
+                {
+                    float sum = 0;
+                    for (int k = 0; k < 9; k++)
+                        sum += was.at(x - 1 + k % 3, y - 1 + k / 3);
+                    field.cell(x, y) += 0.12f * (sum / 9 - was.at(x, y));
+                }
+    }
+    const Flow flow(share);
+    f = AlongLines(f, flow, kScale);
+    std::vector<Contour> shapes;
+    for (const std::vector<Point>& line : Edges(f, w * kScale, h * kScale, kScale))
+        if (line.size() > 8)
+            shapes.push_back(Ease(line, kGive));
+    std::vector<float> out = Cover(shapes, w, h);
+    // what that leaves out
+    const Grid got = Coarse(out, w, h, N);
+    Grid left(w, h), faint(w, h);
+    for (size_t i = 0; i < left.v.size(); i++)
+        left.v[i] = share.v[i] - got.v[i];
+    left.v = AlongLines(left.v, flow, 1);
+    bool any = false;
+    for (size_t i = 0; i < left.v.size(); i++)
+        if (const float d = left.v[i], t = std::clamp((std::fabs(d) - (d > 0 ? 0.08f : 0.15f)) / 0.12f, 0.0f, 1.0f); t > 0)
+            faint.v[i] = d * t * t * (3 - 2 * t), any = true;
+    if (any)
+    {
+        const std::vector<float> soft = faint.Fine(N);
+        for (size_t i = 0; i < out.size(); i++)
+            out[i] = std::clamp(out[i] + soft[i], 0.0f, 1.0f);
+    }
+    return out;
+}
+
+// whether the w x h part of the picture is a course map: greys only, clear round it, a half see-through light line and
+// its shadow, in the 16 shades of a 4-bit picture
+bool IsMap(const std::vector<uint32_t>& px, int tw, int w, int h)
+{
+    std::vector<uint32_t> shades;
+    uint32_t light = 0, clear = 0;
+    bool shadow = false;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            const uint32_t p = px[size_t(y) * tw + x], a = p >> 24;
+            clear += a == 0;
+            if (std::find(shades.begin(), shades.end(), p) != shades.end())
+                continue;
+            const int r = int(p & 0xFF), g = int((p >> 8) & 0xFF), b = int((p >> 16) & 0xFF);
+            if (shades.size() >= 16 || std::abs(r - g) > 3 || std::abs(g - b) > 3 || a > 0x84)
+                return false;
+            if (r < 13 && a >= 0x60) // (the shadow is always well short of the line's alpha)
+                return false;
+            shades.push_back(p);
+            if (r > 240)
+                light = std::max(light, a);
+            shadow = shadow || (r < 13 && a > 0x30);
+        }
+    return light > 0x78 && shadow && clear > uint32_t(w * h) / 4;
+}
+
+void CourseMap(const std::vector<uint32_t>& px, int tw, int w, int h, GsTexture& out)
+{
+    const auto shade = [&](int x, int y) { return px[size_t(y) * tw + x]; };
+    float top = 0, dark = 0; // the line's alpha, its shadow's at its darkest
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            const uint32_t p = shade(x, y);
+            top = std::max(top, float(p >> 24));
+            if ((p & 0xFF) < 13)
+                dark = std::max(dark, float(p >> 24));
+        }
+    // how much light line is in each shade: the light it gives and its alpha each tell, a little apart
+    const auto line = [&](uint32_t p) {
+        const float a = float(p >> 24);
+        return a < dark - 1 ? 0.0f : (std::clamp((a - dark) / (top - dark), 0.0f, 1.0f) + 2 * float(p & 0xFF) * a / (255 * top)) / 3;
+    };
+    Grid share(w, h), shadow(w, h);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            share.cell(x, y) = line(shade(x, y)), shadow.cell(x, y) = std::min(float(shade(x, y) >> 24), dark);
+    // areas of one grey in between (the practice courses' ground) are shapes of their own under the lighter ones
+    std::unordered_map<uint32_t, int> flat;
+    for (int y = 1; y + 1 < h; y++)
+        for (int x = 1; x + 1 < w; x++)
+        {
+            const uint32_t p = shade(x, y);
+            bool same = share.at(x, y) > 0.1f && share.at(x, y) < 0.95f;
+            for (int k = 0; same && k < 9; k++)
+                same = shade(x - 1 + k % 3, y - 1 + k / 3) == p;
+            flat[p] += same;
+        }
+    std::vector<std::pair<float, uint32_t>> levels;
+    for (const auto& [p, count] : flat)
+        if (count > 60)
+            levels.push_back({ line(p), p });
+    std::sort(levels.begin(), levels.end());
+    levels.push_back({ 1.0f, 0 });
+    std::vector<float> fine(size_t(w) * h * N * N, 0.0f);
+    float below = 0;
+    for (const auto& [level, p] : levels)
+    {
+        if (level - below < 0.04f && level < 1)
+            continue;
+        Grid part(w, h);
+        for (size_t i = 0; i < part.v.size(); i++)
+            part.v[i] = std::clamp((share.v[i] - below) / (level - below), 0.0f, 1.0f);
+        const std::vector<float> in = Trace(part);
+        for (size_t i = 0; i < fine.size(); i++)
+            fine[i] += in[i] * (level - below);
+        below = level;
+    }
+    // a flat area keeps its very grey and alpha; in between, as much of each as there is line
+    std::vector<std::array<float, 3>> tones{ { 0, 0, dark } };
+    for (const auto& [level, p] : levels)
+        if (p)
+            tones.push_back({ level, float(p & 0xFF), float(p >> 24) });
+    tones.push_back({ 1, 255, top });
+    const std::vector<float> black = shadow.Fine(N);
+    for (int y = 0; y < h * N; y++)
+        for (int x = 0; x < w * N; x++)
+        {
+            const size_t i = size_t(y) * w * N + x;
+            const float v = std::clamp(fine[i], 0.0f, 1.0f);
+            size_t k = 1;
+            while (k + 1 < tones.size() && v > tones[k][0])
+                k++;
+            const auto &a = tones[k - 1], &b = tones[k];
+            const float t = (v - a[0]) / (b[0] - a[0]), grey = a[1] + (b[1] - a[1]) * t;
+            out.pixels[size_t(y) * out.w + x] = Texel(grey, grey, grey, a[2] + (b[2] - a[2]) * t - (dark - black[i]) * (1 - v));
+        }
+}
+
 // the pictures: the texture's size, the part of it the game draws from (CLAMP's region, from 0, 0) and that part's hash;
 // room: how many texels more round each sprite to draw, where the new shape needs it (the originals leave that empty);
 // some: only kSigns of it are drawn
@@ -587,6 +985,8 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 128, 32, 80, 20, 0xD3E707DDEC2EC143ull, "best lap label", [](GsTexture& t) { Label(t, Letters(kBest, { { kPosition, 6, 1, 0.09f, 0 }, { kPosition, 11, 1, -4.24f, 0 }, { kLap, 0, 1, 40.12f, 0.5f }, { kLap, 1, 2, 40.08f, 0.5f }, { kLap, 3, 2, 40.16f, 0.5f } }), 80, 20, 2, 1.75f); } },
     { 128, 32, 80, 20, 0xABB83ADF88B5586Aull, "last lap label", [](GsTexture& t) { Label(t, Letters({}, { { kLap, 0, 1, -1.53f, 0.5f }, { kLap, 1, 2, -1.56f, 0.5f }, { kPosition, 6, 1, -1.06f, 0 }, { kPosition, 11, 1, -5.36f, 0 }, { kLap, 0, 1, 39, 0.5f }, { kLap, 1, 2, 38.94f, 0.5f }, { kLap, 3, 2, 38.98f, 0.5f } }), 80, 20, 2, 1.75f); } },
     { 128, 512, 128, 487, 0x72D0F30CC0A0E710ull, "small lettering", SmallLettering, 0.5f, true },
+    { 32, 32, 22, 22, 0x9133BE8B6AF0A513ull, "course map, own car", OwnDot },
+    { 16, 16, 10, 10, 0xB4FFB3F470966AD3ull, "course map, other cars", RivalDot },
 };
 
 GsTexture g_made[std::size(kKnown)];
@@ -616,6 +1016,47 @@ uint64_t HashPart(const GsTexture& tx, int w, int h)
             v = (v ^ tx.pixels[size_t(y) * tx.w + x]) * 0x100000001B3ull;
     return v;
 }
+
+// The course maps traced so far: the one a race draws, and the last few (a session's courses). Found and dropped on the
+// renderer's thread, filled on one of their own
+struct TracedMap { uint64_t hash; GsTexture picture; std::atomic<bool> ready{ false }; };
+std::list<TracedMap>& g_maps = *new std::list<TracedMap>; // the newest first (never freed: a thread may still be at one as the game ends)
+
+const GsTexture* MapFor(const GsTexture& tx, uint64_t key, int w, int h)
+{
+    static uint64_t lastKey = 0, hash = 0;
+    if (hash == 0 || key != lastKey)
+        lastKey = key, hash = HashPart(tx, w, h);
+    for (auto it = g_maps.begin(); it != g_maps.end(); ++it)
+        if (it->hash == hash)
+        {
+            g_maps.splice(g_maps.begin(), g_maps, it);
+            return it->ready.load(std::memory_order_acquire) ? &it->picture : nullptr;
+        }
+    for (auto it = g_maps.end(); g_maps.size() >= 4 && it != g_maps.begin();)
+        if (--it; it->ready.load(std::memory_order_acquire))
+            it = g_maps.erase(it);
+    TracedMap& map = g_maps.emplace_front();
+    map.hash = hash;
+    std::thread([&map, px = tx.pixels, tw = int(tx.w), th = int(tx.h), w, h] {
+        try
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            map.picture.w = tw * N, map.picture.h = th * N;
+            map.picture.pixels.assign(size_t(map.picture.w) * map.picture.h, 0);
+            CourseMap(px, tw, w, h, map.picture);
+            HashTexture(map.picture);
+            Log("hud art: course map (%d x %d) traced in %.0f ms", w, h, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            map.ready.store(true, std::memory_order_release);
+        }
+        catch (const std::bad_alloc&) // (some 60 MB while at it, 16 to keep)
+        {
+            map.picture = {};
+            Log("hud art: no memory to trace the course map; the game's own stays");
+        }
+    }).detach();
+    return nullptr;
+}
 }
 
 const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, bool& some)
@@ -629,11 +1070,13 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, b
     bool size = false;
     for (const Known& k : kKnown)
         size = size || (k.w == w && k.h == h && k.tw == tx.w && k.th == tx.h);
-    if (!size)
+    const bool map = tx.w == 256 && tx.h == 256 && w >= 120 && w <= 248 && h >= 120 && h <= 248; // (180 x 180, or near it)
+    if (!size && !map)
         return nullptr;
     // (by the whole texture's hash: what lies past the part drawn is whatever local memory held)
     static bool told[std::size(kKnown)];
-    static std::unordered_map<uint64_t, int> seen; // an index in kKnown, or -1
+    constexpr int kMap = -2;
+    static std::unordered_map<uint64_t, int> seen; // an index in kKnown, -1 for none, or kMap
     if (seen.size() > 4096)
         seen.clear();
     const auto [it, first] = seen.try_emplace(tx.hash ^ clamp * 0x9E3779B97F4A7C15ull, -1);
@@ -643,7 +1086,11 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, b
         for (int i = 0; i < int(std::size(kKnown)); i++)
             if (kKnown[i].w == w && kKnown[i].h == h && kKnown[i].hash == hash)
                 it->second = i;
+        if (map && it->second < 0 && IsMap(tx.pixels, int(tx.w), w, h))
+            it->second = kMap;
     }
+    if (it->second == kMap)
+        return MapFor(tx, it->first, w, h);
     if (first && it->second >= 0 && !told[it->second])
         told[it->second] = true, Log("hud art: %s found", kKnown[it->second].name);
     if (it->second < 0)
