@@ -6,7 +6,7 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.5.0 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.5.0-beta)**
+**Latest release: [0.5.1 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.5.1-beta)**
 (13 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
@@ -37,7 +37,7 @@ Ultrawide (21:9) at Special Stage Route 5:
 
 ## Status
 
-A playable beta. This page describes 0.5.0; the
+A playable beta. This page describes 0.5.1; the
 [release notes](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases) say what changed in each
 version. Parts of the game that haven't been played through yet will have bugs: please send them from the
 launcher's Report tab, or open an [issue](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues).
@@ -134,8 +134,8 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
-  0.4.7 fixes the likely cause (a Windows security setting), not yet confirmed by the player who reported it. If yours still does, please send a
-  report from the Report tab.
+  0.5.1 works around memory that Kaspersky reserves inside the game. Not yet confirmed on a PC with Kaspersky. If
+  yours still closes, please send a report from the Report tab.
 - **Extended Grid:**
   - You hear the engines of the six cars nearest you.
   - Saved replays keep the first eight cars; pit crews and B-spec show the first six.
