@@ -21,6 +21,8 @@ public static class Paths
     public static string SettingsFile => Path.Combine(GameDir, "gt4.ini");
     /// <summary>The memory card folders (src/hal/iop_mc.cpp: memcard\port0 beside gt4pc.exe).</summary>
     public static string MemoryCard => Path.Combine(GameDir, "memcard");
+    /// <summary>Texture packs made for PCSX2 (src/hal/texpack.h).</summary>
+    public static string Textures => Path.Combine(GameDir, "textures");
     public static string Log => Path.Combine(GameDir, "gt4.log");
 
     static string FindExe()
@@ -65,6 +67,7 @@ public sealed class GameSettings
     public string Aspect { get; set; } = "native";
     public double RenderScale { get; set; } = 1;
     public bool Clarity { get; set; } = true;
+    public bool TexturePacks { get; set; } = true;
     public bool Ultrawide { get; set; } = true;
     public bool Deflicker { get; set; }
     /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
@@ -128,6 +131,7 @@ public sealed class GameSettings
                     s.RenderScale = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var r) ? Math.Clamp(r, 0.25, 8) : 1;
                     break;
                 case "clarity": s.Clarity = Bool(v); break;
+                case "texture_packs": s.TexturePacks = Bool(v); break;
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
                 case "sound_filter": s.ClearSound = v == "clear"; break;
@@ -184,6 +188,7 @@ public sealed class GameSettings
             ("aspect", Aspect is "16:9" or "4:3" ? Aspect : "native"),
             ("render_scale", Math.Clamp(RenderScale, 0.25, 8).ToString(CultureInfo.InvariantCulture)),
             ("clarity", B(Clarity)),
+            ("texture_packs", B(TexturePacks)),
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
             ("sound_filter", ClearSound ? "clear" : "ps2"),

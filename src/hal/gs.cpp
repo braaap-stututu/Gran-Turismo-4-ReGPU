@@ -8,6 +8,7 @@
 #include <iterator>
 #include <bit>
 #include "hal/dial_art.h"
+#include "hal/texpack.h"
 #include "hal/gs.h"
 #include "hal/gs_mem.h"
 #include "hal/gs_upload.h"
@@ -789,6 +790,18 @@ void BackPrim(const hal::GsPrim& src)
     if (!hit && tme && !hal::DialTex0(p.tex0)) // (a hit's memo holds all this already: built and copied over again it stalled store forwarding)
         memo = { p.tex0, p.texa, p.frame, g_uploadCount, g_clutVersion, g_fbDrawnVersion, g_buildSerial, tme, p.tex, p.fbTex,
                  p.memIdxFbp, p.memClutFbp, p.memIdxFbw, p.memClutFbw, p.memIdx, p.memPal, true };
+    // texture packs (texpack.h): PCSX2's name for this texture, from local memory as this draw sees it
+    if (tme && p.tex >= 0 && hal::PackOn() && !hal::DialTex0(p.tex0))
+    {
+        static uint64_t lastClamp = 0, lastSerial = ~0ull;
+        static int lastTex = -1, pack = -1;
+        if (p.tex != lastTex || p.clamp != lastClamp || g_buildSerial != lastSerial)
+        {
+            lastTex = p.tex, lastClamp = p.clamp, lastSerial = g_buildSerial;
+            pack = hal::PackFind(g_mem, g_clut, p.tex0, p.clamp, g_building.textures[size_t(p.tex)]->hash);
+        }
+        p.pack = pack;
+    }
     if (uint32_t(p.frame >> 32) != 0xFFFFFFFFu && g_fbDrawn[p.frame & 0x1FF] != g_uploadCount + 1)
         g_fbDrawn[p.frame & 0x1FF] = g_uploadCount + 1, g_fbDrawnVersion++;
     if (p.Mem())

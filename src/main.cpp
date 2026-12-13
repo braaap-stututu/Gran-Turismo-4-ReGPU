@@ -22,6 +22,7 @@
 #include "host/gs_renderer.h"
 #include "hal/dmac.h"
 #include "hal/gs.h"
+#include "hal/texpack.h"
 #include "hal/kernel.h"
 #include "hal/vu0.h"
 #include "hal/memory.h"
@@ -1237,6 +1238,10 @@ int wmain(int argc, wchar_t** argv)
         LoadSettings(std::filesystem::path(ini));
     else
         LoadSettings(ExeDir() / "gt4.ini");
+    {
+        const char* e = getenv("GT4_PACK_DIR"); // test runs: another folder of texture packs
+        hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
+    }
     if (const char* e = getenv("GT4_RENDER_SCALE")) // test runs: a scale without editing gt4.ini
         GetSettings().renderScale = std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
     if (const char* e = getenv("GT4_CLARITY")) // test runs: clarity and deflicker on or off (1/0)

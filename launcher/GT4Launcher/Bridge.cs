@@ -116,6 +116,7 @@ public sealed class Bridge
                         "install" => Paths.Root,
                         "game" => Paths.GameDir,
                         "memcard" => Directory.CreateDirectory(Paths.MemoryCard).FullName,
+                        "textures" => Directory.CreateDirectory(Paths.Textures).FullName,
                         "specii" => Directory.CreateDirectory(SpecII.Dir).FullName,
                         "disc" => Path.GetDirectoryName(GameSettings.Load().Disc) is { Length: > 0 } d && Directory.Exists(d) ? d : throw new ArgumentException("No disc image picked."),
                         _ => throw new ArgumentException("Unknown folder."),

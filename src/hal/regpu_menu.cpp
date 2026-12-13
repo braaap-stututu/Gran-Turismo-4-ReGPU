@@ -76,6 +76,8 @@ const std::vector<Page>& Pages()
                 [](double v) { S().ultrawide = v != 0; }, kOnOff },
               { "Clarity", "Sharper effects and scaling.", "clarity", [] { return double(S().clarity); }, [](double v) { S().clarity = v != 0; }, kOnOff },
               { "Deflicker", "The PS2's soft filter for interlaced TVs.", "deflicker", [] { return double(S().deflicker); }, [](double v) { S().deflicker = v != 0; }, kOnOff },
+              { "Texture packs", "Pictures from PCSX2 packs in the textures folder.", "texture_packs", [] { return double(S().texturePacks); },
+                [](double v) { S().texturePacks = v != 0; }, kOnOff },
               { "VSync", "Waits for the display's refresh: no tearing, a little more input lag.", "vsync", [] { return double(S().vsync); }, [](double v) { S().vsync = v != 0; }, kOnOff },
               { "Max FPS", "A cap on pictures a second.", "max_fps", [] { return double(S().maxFps); }, [](double v) { S().maxFps = uint32_t(v); },
                 { { "No limit", 0, "0" }, { "60", 60, "60" }, { "120", 120, "120" }, { "144", 144, "144" }, { "165", 165, "165" }, { "240", 240, "240" } } },

@@ -65,6 +65,9 @@ What works:
 - **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
   between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
   in-between pictures too, and the game still runs at its own speed.
+- **Texture packs made for PCSX2:** put a pack's folder (`SCUS-97328`, or its `replacements` folder) in a folder named
+  `textures` beside `gt4pc.exe`. PNG, JPG and DDS pictures are read. **Texture packs** on the in-game ReGPU Graphics
+  screen or in the launcher turns them off.
 - **Sharp UI:** the race HUD and the menus' lettering redrawn by hand to match GT4's, so they're sharp at any
   resolution. It's a remake, not an upscale. On by default; the launcher's Enhancements tab turns it off.
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
@@ -161,10 +164,12 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - **[ReGPU](https://github.com/zer0ducksgiven/ReGPU)** (MIT): the renderer's design and code
   ([third_party/regpu](third_party/regpu)).
 - **[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)** (MIT), the engine of
-  [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design
+  [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design,
+  and how PCSX2 names the pictures of a texture pack
   ([third_party/gt3-revisited](third_party/gt3-revisited)).
 - [PCSX2](https://pcsx2.net/): the reference the picture and sound were checked against. No PCSX2 code is
   used.
+- [xxHash](https://github.com/Cyan4973/xxHash) by Yann Collet (BSD 2-Clause, [third_party/xxhash](third_party/xxhash)).
 - [zlib](https://zlib.net/) (zlib licence), [Photino.NET](https://www.tryphotino.io/) (Apache 2.0) for
   the launcher.
 - [TeX Gyre Adventor](https://www.gust.org.pl/projects/e-foundry/tex-gyre) by the GUST e-foundry (GUST Font

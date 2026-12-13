@@ -166,6 +166,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "sharp_ui") s.sharpHud = ParseBool(value);
         else if (key == "race_gauge") s.raceGauge = ParseRaceGauge(value);
         else if (key == "render_scale") s.renderScale = std::clamp(float(std::atof(value.c_str())), 0.25f, 8.0f);
+        else if (key == "texture_packs") s.texturePacks = ParseBool(value);
         else if (key == "clarity") s.clarity = ParseBool(value);
         else if (key == "deflicker") s.deflicker = ParseBool(value);
         else if (key == "sound_filter") s.clearSound = value == "clear";

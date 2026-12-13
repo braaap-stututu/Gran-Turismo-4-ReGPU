@@ -61,6 +61,7 @@ struct GsPrim
     int memIdxFbp = -1, memClutFbp = -1;
     uint32_t memIdxFbw = 0, memClutFbw = 0;
     int memIdx = -1, memPal = -1;
+    int pack = -1; // a texture pack's picture drawn in the texture's place (texpack.h): its number * 4 + the axes CLAMP cuts; -1 none
     bool Mem() const { return memIdxFbp >= 0 || memClutFbp >= 0; }
     // Kick sets every field: Fill skips the zeroing value-initialisation does first
     struct Fill {};

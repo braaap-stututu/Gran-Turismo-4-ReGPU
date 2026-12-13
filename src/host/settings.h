@@ -85,6 +85,8 @@ struct Settings
     // ultrawide: on a window wider than 16:9 (aspect native), races widen the 3D view to the window and keep
     // the HUD in the middle 16:9 (src/hal/ultrawide.cpp); off: pillarboxed to 16:9 like the other screens
     bool ultrawide = true;
+    // Texture packs made for PCSX2, from the textures folder beside the exe (src/hal/texpack.h)
+    bool texturePacks = true;
     float renderScale = 1.0f; // internal resolution relative to the output (GS targets scale with it)
     // Clarity: GT4's full-screen passes (the field copy, the colour curves) read every sample of the
     // upscaled targets instead of one per GS pixel, and the picture reaches the window filtered

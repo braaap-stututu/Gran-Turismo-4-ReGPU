@@ -16,6 +16,9 @@ max_fps = 60
 # Above 60, races run uncapped (any frame rate, not a multiple of 60) and frame_interpolation is not used
 physics_hz = 360
 render_scale = 1.0
+# texture packs made for PCSX2: put the pack's folder (SCUS-97328, or its replacements folder) in a folder
+# named textures beside gt4pc.exe
+texture_packs = true
 # Sharp UI: the race HUD redrawn by hand, sharp at any resolution (not an upscale); false: GT4's original
 sharp_ui = true
 # the sound effects' and engines' filter: ps2 (the PS2's own, soft) or clear (sharper highs than a PS2 plays)
