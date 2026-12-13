@@ -93,6 +93,9 @@ struct Settings
     // GT4's flicker filter (the field buffer blended with itself a line lower): softens the picture
     // for an interlaced TV; off on a progressive screen.
     bool deflicker = false;
+    // sound_filter = ps2 | clear: how the sound chip's voices are smoothed (src/hal/spu2_filter.h). ps2:
+    // the SPU2's own soft filter. clear: a sharper one, with more of the highs than a PS2 plays.
+    bool clearSound = false;
     // the right stick (or J/L/I/K) turns the race camera: in-car about the eye, the chase views
     // round the car (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp); off for GT4's
     // right-stick throttle option

@@ -70,6 +70,11 @@ What works:
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
 - Shaders are compiled once and cached, so races don't hitch on new effects.
 
+### Sound
+
+- **The PS2's own sound filter**, so effects and engines have the console's tone. Sound filter on the in-game
+  Enhancements screen (`sound_filter` in `gt4.ini`) switches to a clearer one.
+
 ### Driving
 
 - **360 Hz car physics** by default; the launcher can set it back to the PS2's 60 Hz. Replays play at the rate
@@ -155,6 +160,9 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   port also uses (the GT4 volume format, for one).
 - **[ReGPU](https://github.com/zer0ducksgiven/ReGPU)** (MIT): the renderer's design and code
   ([third_party/regpu](third_party/regpu)).
+- **[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)** (MIT), the engine of
+  [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design
+  ([third_party/gt3-revisited](third_party/gt3-revisited)).
 - [PCSX2](https://pcsx2.net/): the reference the picture and sound were checked against. No PCSX2 code is
   used.
 - [zlib](https://zlib.net/) (zlib licence), [Photino.NET](https://www.tryphotino.io/) (Apache 2.0) for

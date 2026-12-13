@@ -205,7 +205,7 @@ function render() {
   fill($("physicsHz"), hz.map((h) => ({ value: h, name: hzName(h) })), set.physicsHz)
   fill($("gridCars"), o.gridCars.map((n) => ({ value: n, name: n === 6 ? "6 cars (GT4's own)" : n + " cars" })), set.gridCars)
   if (!o.fps.includes(set.maxFps)) { const x = el("option", "", fpsName(set.maxFps)); x.value = String(set.maxFps); $("maxFps").append(x); $("maxFps").value = String(set.maxFps) }
-  for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "sharpUi", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).classList.toggle("on", !!set[k])
+  for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "sharpUi", "clearSound", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).classList.toggle("on", !!set[k])
   $("frameInterpolation").disabled = free
   if (free) $("frameInterpolation").classList.remove("on")
   $("hfr-sub").textContent = free ? `Off: races run uncapped at ${set.physicsHz} Hz physics` : "Pictures between the game's steps"
@@ -299,7 +299,7 @@ $("physicsHz").onchange = (e) => change({ physicsHz: +e.target.value })
 $("raceGauge").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ raceGauge: b.dataset.value }) }
 $("gridCars").onchange = (e) => change({ gridCars: +e.target.value })
 $("display").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ fullscreen: b.dataset.full === "1" }) }
-for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "sharpUi", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
+for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "sharpUi", "clearSound", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
 
 // ---- wheel page
 

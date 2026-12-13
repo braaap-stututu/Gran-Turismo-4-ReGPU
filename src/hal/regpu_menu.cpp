@@ -93,6 +93,8 @@ const std::vector<Page>& Pages()
                   { "13", 13, "13" }, { "14", 14, "14" }, { "15", 15, "15" }, { "16", 16, "16" } } },
               { "Physics rate", "How often a race steps its cars. 60 Hz is the PS2's own.", "physics_hz", [] { return double(S().physicsHz); }, [](double v) { S().physicsHz = uint32_t(v); },
                 { { "60 Hz", 60, "60" }, { "120 Hz", 120, "120" }, { "180 Hz", 180, "180" }, { "240 Hz", 240, "240" }, { "360 Hz", 360, "360" } } },
+              { "Sound filter", "The PS2's own soft sound, or a clearer one.", "sound_filter", [] { return double(S().clearSound); }, [](double v) { S().clearSound = v != 0; },
+                { { "PS2", 0, "ps2" }, { "Clear", 1, "clear" } } },
           } },
         { "RegpuWheel", "Wheel", "A steering wheel's force feedback and rotation.", "Steering",
           {

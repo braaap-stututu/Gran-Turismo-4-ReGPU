@@ -67,6 +67,8 @@ public sealed class GameSettings
     public bool Clarity { get; set; } = true;
     public bool Ultrawide { get; set; } = true;
     public bool Deflicker { get; set; }
+    /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
+    public bool ClearSound { get; set; }
     /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
     public bool SharpUi { get; set; } = true;
     /// <summary>The older upscaler, not on any page now (kept as the file has it): off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
@@ -128,6 +130,7 @@ public sealed class GameSettings
                 case "clarity": s.Clarity = Bool(v); break;
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
+                case "sound_filter": s.ClearSound = v == "clear"; break;
                 case "sharp_ui": s.SharpUi = Bool(v); break;
                 case "ui_upscale": s.UiUpscale = Options.UiUpscaleOf(v); break;
                 case "ui_font": s.UiFont = v; break;
@@ -183,6 +186,7 @@ public sealed class GameSettings
             ("clarity", B(Clarity)),
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
+            ("sound_filter", ClearSound ? "clear" : "ps2"),
             ("sharp_ui", B(SharpUi)),
             ("ui_upscale", Options.UiUpscaleOf(UiUpscale)),
             // (the game cuts a line at '#')

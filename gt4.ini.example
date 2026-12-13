@@ -18,6 +18,8 @@ physics_hz = 360
 render_scale = 1.0
 # Sharp UI: the race HUD redrawn by hand, sharp at any resolution (not an upscale); false: GT4's original
 sharp_ui = true
+# the sound effects' and engines' filter: ps2 (the PS2's own, soft) or clear (sharper highs than a PS2 plays)
+sound_filter = ps2
 # the older upscaler, unfinished: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
 ui_upscale = off
 # with ui_upscale on: the game's text from this font (TeX Gyre Adventor comes with the port; an installed
