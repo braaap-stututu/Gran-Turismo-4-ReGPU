@@ -339,6 +339,7 @@ public sealed class Bridge
                 lapMultipliers = Options.LapMultipliers,
                 raceGauges = Options.RaceGauges.Select(x => new { value = x.Value, name = x.Name, about = x.About }),
                 renderScale = scales,
+                carDetails = Options.CarDetails.Select(x => new { value = x.Value, name = x.Name }),
                 uiUpscale = Options.UiUpscale.Select(x => new { value = x.Value, name = x.Name, scale = x.Scale }),
                 fonts = Options.InstalledFonts().Where(f => f != Options.BundledFont),
                 bundledFont = Options.BundledFont,

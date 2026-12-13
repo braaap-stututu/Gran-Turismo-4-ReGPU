@@ -68,6 +68,8 @@ public sealed class GameSettings
     public double RenderScale { get; set; } = 1;
     public bool Clarity { get; set; } = true;
     public bool TexturePacks { get; set; } = true;
+    /// <summary>Graphics, Car detail: how far away race cars keep their detailed models (car_detail; src/host/settings.h).</summary>
+    public string CarDetail { get; set; } = "original";
     public bool Ultrawide { get; set; } = true;
     public bool Deflicker { get; set; }
     /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
@@ -136,6 +138,7 @@ public sealed class GameSettings
                     break;
                 case "clarity": s.Clarity = Bool(v); break;
                 case "texture_packs": s.TexturePacks = Bool(v); break;
+                case "car_detail": s.CarDetail = Options.CarDetailOf(v); break;
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
                 case "trigger_effects": s.TriggerEffects = Bool(v); break;
@@ -195,6 +198,7 @@ public sealed class GameSettings
             ("render_scale", Math.Clamp(RenderScale, 0.25, 8).ToString(CultureInfo.InvariantCulture)),
             ("clarity", B(Clarity)),
             ("texture_packs", B(TexturePacks)),
+            ("car_detail", Options.CarDetailOf(CarDetail)),
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
             ("trigger_effects", B(TriggerEffects)),
@@ -281,6 +285,10 @@ public static class Options
     /// <summary>Career lap multipliers offered (Extended Grid): 1 is GT4's own lap counts.</summary>
     public const double LapMultiplierMax = 10;
     public static readonly double[] LapMultipliers = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, LapMultiplierMax];
+    /// <summary>How far away race cars keep their detailed models (car_detail).</summary>
+    public static readonly (string Value, string Name)[] CarDetails = [("original", "Original (PS2)"), ("high", "High"), ("ultra", "Ultra")];
+    public static string CarDetailOf(string v) =>
+        CarDetails.Select(d => d.Value).FirstOrDefault(d => d == v.Trim().ToLowerInvariant()) ?? "original";
     /// <summary>The chase view's gauges (race_gauge); each has a preview, wwwroot/gauge_(value).jpg.</summary>
     public static readonly (string Value, string Name, string About)[] RaceGauges =
         [("original", "Original", "GT4's own digital readout"), ("console", "Console", "A smoked dial with a gear console"),

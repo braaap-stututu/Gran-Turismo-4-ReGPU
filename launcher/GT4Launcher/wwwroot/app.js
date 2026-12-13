@@ -199,6 +199,7 @@ function render() {
   for (const b of $("display").children) b.classList.toggle("on", (b.dataset.full === "1") === set.fullscreen)
   fill($("aspect"), o.aspects, set.aspect)
   fill($("renderScale"), o.renderScale, set.renderScale)
+  fill($("carDetail"), o.carDetails, set.carDetail)
   fill($("maxFps"), o.fps.map((f) => ({ value: f, name: fpsName(f) })), o.fps.includes(set.maxFps) ? set.maxFps : 0)
   const hzName = (h) => h === 60 ? "60 Hz (PS2)" : h + " Hz"
   const hz = o.physicsHz.includes(set.physicsHz) ? o.physicsHz : [...o.physicsHz, set.physicsHz].sort((x, y) => x - y) // a rate set by hand
@@ -296,6 +297,7 @@ function change(patch) {
 $("resolution").onchange = (e) => change({ resolution: e.target.value })
 $("aspect").onchange = (e) => change({ aspect: e.target.value })
 $("renderScale").onchange = (e) => change({ renderScale: +e.target.value })
+$("carDetail").onchange = (e) => change({ carDetail: e.target.value })
 $("maxFps").onchange = (e) => change({ maxFps: +e.target.value })
 $("physicsHz").onchange = (e) => change({ physicsHz: +e.target.value })
 $("raceGauge").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ raceGauge: b.dataset.value }) }

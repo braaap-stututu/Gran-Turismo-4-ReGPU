@@ -90,6 +90,9 @@ struct Settings
     bool ultrawide = true;
     // Texture packs made for PCSX2, from the textures folder beside the exe (src/hal/texpack.h)
     bool texturePacks = true;
+    // car_detail = original | high | ultra: how far away race cars keep their detailed models, GT4's own distances,
+    // three times them, or ten (src/game/runtime/car_detail.c); GT4_CAR_DETAIL overrides it
+    uint32_t carDetail = 0;
     float renderScale = 1.0f; // internal resolution relative to the output (GS targets scale with it)
     // Clarity: GT4's full-screen passes (the field copy, the colour curves) read every sample of the
     // upscaled targets instead of one per GS pixel, and the picture reaches the window filtered
@@ -142,5 +145,8 @@ extern const char* const kHudKeys[]; // gt4.ini's keys for Settings::hud (null-t
 bool SaveSettings(const std::vector<std::pair<std::string, std::string>>& want, const char* header);
 // ui_upscale's value (off, 1080p, 1440p, or 2-4) as the factor: 1 off
 uint32_t ParseUiUpscale(std::string v);
+// car_detail's value: 0 original, 1 high, 2 ultra
+uint32_t ParseCarDetail(std::string v);
+
 // race_gauge's value: 0 original, 1 console, 2 sweep, 3 heritage
 uint32_t ParseRaceGauge(std::string v);

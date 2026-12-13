@@ -37,8 +37,8 @@ Ultrawide (21:9) at Special Stage Route 5:
 
 ## Status
 
-A playable beta. This page describes the next version: PlayStation controllers, the DualSense's trigger effects and
-the career lap multiplier aren't in 0.5.2. The
+A playable beta. This page describes the next version: PlayStation controllers, the DualSense's trigger effects, the
+career lap multiplier and the car detail option aren't in 0.5.2. The
 [release notes](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases) say what changed in each
 version. Parts of the game that haven't been played through yet will have bugs: please send them from the
 launcher's Report tab, or open an [issue](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues).
@@ -66,6 +66,9 @@ What works:
 - **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
   between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
   in-between pictures too, and the game still runs at its own speed.
+- **Car detail:** GT4 swaps rival cars for simpler models from about 8 metres away. High keeps the detailed ones three
+  times as far, Ultra ten times (it costs speed with a big grid). Original by default; on the in-game ReGPU Graphics
+  screen or in the launcher. Not in Spec II yet.
 - **Texture packs made for PCSX2:** put a pack's folder (`SCUS-97328`, or its `replacements` folder) in a folder named
   `textures` beside `gt4pc.exe`. PNG, JPG and DDS pictures are read. **Texture packs** on the in-game ReGPU Graphics
   screen or in the launcher turns them off.
@@ -269,6 +272,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | Key | Values | |
 |---|---|---|
 | `render_scale` | 1 to 6 | internal resolution, times the PS2's 640x448 |
+| `car_detail` | `original` (default), `high`, `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
 | `physics_hz` | 60 to 960, a multiple of 60 (default 360) | car physics steps a second; above 60, races run uncapped |
 | `ultrawide` | `true`, `false` | races fill a screen wider than 16:9 |
 | `race_gauge` | `original`, `console`, `sweep`, `heritage` | the chase view's revs, gear and speed: GT4's digital readout or an analogue gauge |

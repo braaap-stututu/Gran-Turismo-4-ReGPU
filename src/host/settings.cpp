@@ -103,6 +103,12 @@ uint32_t ParseUiUpscale(std::string v)
     return n >= 2 && n <= 4 ? uint32_t(n) : 1;
 }
 
+uint32_t ParseCarDetail(std::string v)
+{
+    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return v == "high" ? 1 : v == "ultra" ? 2 : 0;
+}
+
 uint32_t ParseRaceGauge(std::string v)
 {
     std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -167,6 +173,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "sharp_ui") s.sharpHud = ParseBool(value);
         else if (key == "race_gauge") s.raceGauge = ParseRaceGauge(value);
         else if (key == "render_scale") s.renderScale = std::clamp(float(std::atof(value.c_str())), 0.25f, 8.0f);
+        else if (key == "car_detail") s.carDetail = ParseCarDetail(value);
         else if (key == "texture_packs") s.texturePacks = ParseBool(value);
         else if (key == "clarity") s.clarity = ParseBool(value);
         else if (key == "deflicker") s.deflicker = ParseBool(value);
