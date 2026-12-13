@@ -22,6 +22,7 @@
 #include "host/gs_renderer.h"
 #include "hal/dmac.h"
 #include "hal/gs.h"
+#include "hal/music_pack.h"
 #include "hal/texpack.h"
 #include "hal/iop.h"
 #include "hal/kernel.h"
@@ -1242,6 +1243,10 @@ int wmain(int argc, wchar_t** argv)
     {
         const char* e = getenv("GT4_PACK_DIR"); // test runs: another folder of texture packs
         hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
+    }
+    {
+        const char* e = getenv("GT4_MUSIC_DIR"); // test runs: another folder of extra menu songs
+        hal::MusicPackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "music");
     }
     if (const char* e = getenv("GT4_RENDER_SCALE")) // test runs: a scale without editing gt4.ini
         GetSettings().renderScale = std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
