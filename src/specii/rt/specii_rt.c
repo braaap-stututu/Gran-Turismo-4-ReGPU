@@ -146,6 +146,25 @@ void gt4s_bad_jump(EeCtx *c, uint32_t pc, uint32_t target)
     gt4s_fatal("jump through a register to an address with no translation", pc, target);
 }
 
+/* The main thread's stack is the last 32 KB of the PS2's RAM and the game heap ends under it
+   (0x00681970: 0x01FF8000). When another program owns a block up there (gt4_guest_hole), both move down
+   below the lowest one. crt0 asks for the stack before the heap is set up. */
+extern int gt4_guest_hole(int n, unsigned *lo, unsigned *hi); /* hal/memory.cpp */
+static uint32_t g_main_top = 0x02000000u;
+static uint32_t main_stack_top(void)
+{
+    uint32_t *heap_end = (uint32_t *)(uintptr_t)0x00681970u;
+    unsigned lo, hi;
+    if (!gt4_guest_hole(0, &lo, &hi) || lo >= 0x02000000u)
+        return 0x02000000u;
+    if (*heap_end != 0x01FF8000u)
+        gt4s_fatal("the game heap's end is not where it was expected", (uint32_t)(uintptr_t)heap_end, *heap_end);
+    *heap_end = lo - 0x8000u;
+    gt4_dbg("specii: the main stack and the game heap end at %08X, below another program's memory", lo);
+    g_main_top = lo;
+    return lo;
+}
+
 void gt4s_syscall(EeCtx *c, uint32_t code)
 {
     (void)code;
@@ -166,7 +185,9 @@ void gt4s_syscall(EeCtx *c, uint32_t code)
     switch (n) {
     case 0x3C: { /* SetupThread(gp, stack, size, args, root): the main thread's stack top */
         const uint32_t stack = G32(5), size = G32(6);
-        r = (int)(stack == 0xFFFFFFFFu ? 0x02000000u - 0x40u : stack + size);
+        r = (int)(stack == 0xFFFFFFFFu ? main_stack_top() - 0x40u : stack + size);
+        if (stack != 0xFFFFFFFFu && stack + size == 0x02000000u)
+            r = (int)main_stack_top(); /* what Spec II's crt0 asks for: 0x01FF8000, 32 KB */
         break;
     }
     /* the SDK's alarms (libkernl's alarm patch): crt0 copies a kernel routine to 0x80076000 (0x5A) and
@@ -257,7 +278,9 @@ void gt4s_describe_host(uint32_t tid)
         char line[400];
         int n = 0;
         const uint32_t sp = rs->sys_sp;
-        for (uint32_t a = sp; a && a < sp + 0x1000 && n < 360; a += 4) {
+        /* nothing above the main thread's stack may be read */
+        const uint32_t end = sp < g_main_top && sp + 0x1000 > g_main_top ? g_main_top : sp + 0x1000;
+        for (uint32_t a = sp; a && a < end && n < 360; a += 4) {
             const uint32_t v = *(const uint32_t *)E_PTR(a);
             if ((v & 3) || v < 0x00100008u || v >= 0x0065D5E0u)
                 continue;
