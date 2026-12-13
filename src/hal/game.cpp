@@ -536,6 +536,16 @@ extern "C" int gt4_grid_cars_host(void)
     return int(GetSettings().gridCars);
 }
 
+// Extended Grid's lap multiplier for career races (gt4_career_laps), in hundredths: gt4.ini lap_multiplier or the
+// game's own Options screen, read as each race is set up; GT4_LAP_MULTIPLIER for test runs.
+extern "C" int gt4_lap_percent_host(void)
+{
+    char num[16];
+    DWORD n = GetEnvironmentVariableA("GT4_LAP_MULTIPLIER", num, sizeof num);
+    const float m = n > 0 && n < sizeof num ? float(atof(num)) : GetSettings().lapMultiplier;
+    return int(std::clamp(m, 1.0f, 10.0f) * 100.0f + 0.5f);
+}
+
 // Debug switches for game code (overrides have no getenv): nonzero when the variable is set to
 // anything but "0".
 extern "C" int gt4_envflag(const char* name)

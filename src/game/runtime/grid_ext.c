@@ -2,6 +2,7 @@
 #include "../include/grid_ext.h"
 
 extern int gt4_grid_cars_host(void); /* src/hal/game.cpp: gt4.ini grid_cars / GT4_GRID_CARS */
+extern int gt4_lap_percent_host(void); /* src/hal/game.cpp: gt4.ini lap_multiplier / GT4_LAP_MULTIPLIER */
 extern void gt4_dbg(const char *, ...);
 
 int gt4_grid_cars(void)
@@ -17,6 +18,25 @@ int gt4_grid_cars(void)
             gt4_dbg("grid: races hold up to %d cars", n);
     }
     return n;
+}
+
+static int starts(const char *s, const char *with)
+{
+    while (*with)
+        if (*s++ != *with++)
+            return 0;
+    return 1;
+}
+
+int gt4_career_laps(int laps, const char *label)
+{
+    int percent = gt4_lap_percent_host(), n;
+    if (laps <= 0 || percent <= 100 || !label || !label[0] || !label[1])
+        return laps;
+    if (label[2] == 'l' || starts(label, "en_") || starts(label, "mt") || starts(label, "sample_") || starts(label, "preview_"))
+        return laps; /* a licence or mission, an endurance race, a machine test, Arcade's and the preview's rows */
+    n = (laps * percent + 50) / 100; /* to the nearest lap, a half up */
+    return n < GT4_LAPS_MAX ? n : GT4_LAPS_MAX;
 }
 
 int gt4_champ_slots = GT4_GRID_GAME;

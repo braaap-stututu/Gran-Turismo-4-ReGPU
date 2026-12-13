@@ -83,6 +83,8 @@ public sealed class GameSettings
     public bool ChaseCamera { get; set; } = true;
     /// <summary>Enhancements, Extended Grid: the cars on the grid in every race (grid_cars; 6 is GT4's own grid).</summary>
     public int GridCars { get; set; } = 6;
+    /// <summary>Enhancements, Extended Grid: GT Mode events and championships run this many times their laps (lap_multiplier; 1 is GT4's own).</summary>
+    public double LapMultiplier { get; set; } = 1;
     /// <summary>Enhancements, race gauge: the chase view's revs, gear and speed, GT4's own or an analogue gauge (race_gauge).</summary>
     public string RaceGauge { get; set; } = "original";
     /// <summary>Wheel page: the steering wheel (wheel = auto | off | part of its name) and its set-up, wheel_* and ffb_*
@@ -141,6 +143,7 @@ public sealed class GameSettings
                 case "chase_camera": s.ChaseCamera = Bool(v); break;
                 case "race_gauge": s.RaceGauge = Options.RaceGaugeOf(v); break;
                 case "grid_cars": s.GridCars = (int)Num(v, 6, Options.GridCarsMax, 6); break;
+                case "lap_multiplier": s.LapMultiplier = Num(v, 1, Options.LapMultiplierMax, 1); break;
                 case "wheel": s.Wheel = v; break;
                 case "wheel_rotation": s.WheelRotation = Num(v, 90, 2520, 900); break;
                 case "wheel_deadzone": s.WheelDeadzone = Num(v, 0, 20, 0); break;
@@ -199,6 +202,7 @@ public sealed class GameSettings
             ("chase_camera", B(ChaseCamera)),
             ("race_gauge", Options.RaceGaugeOf(RaceGauge)),
             ("grid_cars", Math.Clamp(GridCars, 6, Options.GridCarsMax).ToString(CultureInfo.InvariantCulture)),
+            ("lap_multiplier", N(Math.Clamp(LapMultiplier, 1, Options.LapMultiplierMax))),
             ("wheel", string.IsNullOrWhiteSpace(Wheel) || Wheel.Contains('#') || Wheel.Any(char.IsControl) ? "auto" : Wheel.Trim()),
             ("wheel_rotation", N(Math.Clamp(WheelRotation, 90, 2520))),
             ("wheel_deadzone", N(Math.Clamp(WheelDeadzone, 0, 20))),
@@ -270,6 +274,9 @@ public static class Options
     /// <summary>Race grid sizes offered (Extended Grid): 6 is GT4's own; 16 the most for now.</summary>
     public const int GridCarsMax = 16;
     public static readonly int[] GridCars = Enumerable.Range(6, GridCarsMax - 5).ToArray();
+    /// <summary>Career lap multipliers offered (Extended Grid): 1 is GT4's own lap counts.</summary>
+    public const double LapMultiplierMax = 10;
+    public static readonly double[] LapMultipliers = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, LapMultiplierMax];
     /// <summary>The chase view's gauges (race_gauge); each has a preview, wwwroot/gauge_(value).jpg.</summary>
     public static readonly (string Value, string Name, string About)[] RaceGauges =
         [("original", "Original", "GT4's own digital readout"), ("console", "Console", "A smoked dial with a gear console"),

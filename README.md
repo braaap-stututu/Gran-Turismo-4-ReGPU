@@ -84,6 +84,9 @@ What works:
   they were recorded at. See [docs/PHYSICS-360HZ.md](docs/PHYSICS-360HZ.md).
 - **Extended Grid:** 6 (GT4's own) to 16 cars in Arcade races, GT Mode events and championships. The difficulty
   isn't rebalanced: you still start last, so every extra car is one more to pass.
+- **Career lap multiplier** (part of Extended Grid): GT Mode events and championships can run 1.25x to 10x their laps,
+  for more time to work up from the back. Endurance races, licences and missions keep their length, and prize money
+  doesn't change. Set it in the launcher or on the game's own Options screen.
 - **Steering wheels of any make,** with force feedback: Logitech, Thrustmaster, Fanatec, Simagic, Moza, Simucube
   and others. GT4 sees a Logitech Driving Force Pro, the wheel it was made for. Separate pedals, H-shifters,
   handbrakes and button boxes work alongside it, and every control can be bound in the launcher's Wheel tab.
@@ -267,6 +270,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `race_gauge` | `original`, `console`, `sweep`, `heritage` | the chase view's revs, gear and speed: GT4's digital readout or an analogue gauge |
 | `hud_map`, `hud_position`, `hud_lap`, `hud_clock`, `hud_lap_times`, `hud_speed`, `hud_revs`, `hud_gear`, `hud_g_meter`, `hud_tyres`, `hud_fuel`, `hud_aids`, `hud_pedals` | `true`, `false` | each part of the race HUD, shown or hidden |
 | `grid_cars` | 6 to 16 (default 6) | Extended Grid: cars in every race |
+| `lap_multiplier` | 1 to 10 (default 1) | Extended Grid: GT Mode events and championships run this many times their laps, to the nearest lap |
 
 Ultracam's keys (its pause-menu page writes them; values outside the ranges are clamped):
 

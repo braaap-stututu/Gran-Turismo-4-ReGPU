@@ -30,6 +30,10 @@ ui_upscale = off
 ui_font = TeX Gyre Adventor
 # the chase view's revs, gear and speed: original (GT4's digital readout), console, sweep or heritage (analogue gauges)
 race_gauge = original
+# Extended Grid: the cars in every race (6 is GT4's own), and how many times their laps GT Mode events and
+# championships run, to the nearest lap (1 to 10; 1 is GT4's own)
+grid_cars = 6
+lap_multiplier = 1
 # the chase camera (an extra race view after GT4's chase view; its page: the race pause menu, Tab / View)
 chase_camera = true
 # the point the camera swings round: rear, middle or front

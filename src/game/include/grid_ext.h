@@ -25,6 +25,14 @@ int gt4_grid_cars(void);
 /* nonzero when a race may hold more than the game's six cars */
 static inline int gt4_grid_on(void) { return gt4_grid_cars() > GT4_GRID_GAME; }
 
+/* Extended Grid's lap multiplier: the laps a race runs, given its own count and its label in the race table
+   (RaceSpec__getRaceLabel). Only career races grow (GT Mode events and championships): endurance races (en_...),
+   licences and missions (..l..: usl0m0001) and one-car rows keep theirs, and a race against the clock has 0 laps.
+   The career runners (func_00113B48, func_00118EF0) apply it to the course they build, which everything in the race
+   and on its own page reads; MRaceData__getNumberOfLaps applies it for the event pages before it. */
+#define GT4_LAPS_MAX 255 /* the race table's own limit (a byte); GT4's longest race is 228 */
+int gt4_career_laps(int laps, const char *label);
+
 /* The race screens' per-car tables (names, records, ranks: the runner HUD / results object in
    startup/unit_00101400) have six rows. Row of car or rank k, given the player's: the first six as the
    game has them; a player past the sixth takes the last row after the first five. -1: no row. */
