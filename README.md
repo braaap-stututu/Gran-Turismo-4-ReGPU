@@ -6,7 +6,7 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.4.9 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.4.9-beta)**
+**Latest release: [0.5.0 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.5.0-beta)**
 (13 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
@@ -37,7 +37,7 @@ Ultrawide (21:9) at Special Stage Route 5:
 
 ## Status
 
-A playable beta. This page describes 0.4.9; the
+A playable beta. This page describes 0.5.0; the
 [release notes](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases) say what changed in each
 version. Parts of the game that haven't been played through yet will have bugs: please send them from the
 launcher's Report tab, or open an [issue](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues).
@@ -65,6 +65,9 @@ What works:
 - **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
   between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
   in-between pictures too, and the game still runs at its own speed.
+- **Sharp UI:** the race HUD redrawn by hand to match GT4's, so it's sharp at any resolution. It's a
+  remake, not an upscale. On by default; the launcher's Enhancements tab turns it off. Menus keep their original
+  lettering.
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
 - Shaders are compiled once and cached, so races don't hitch on new effects.
 
@@ -136,7 +139,6 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - **Wheels:** not every brand has been tried. If yours pulls the wrong way, turn on **Invert force feedback** in the
   Wheel tab; if a pedal, button or shifter is wrong, please send a report and say which devices you have.
 - **Ultrawide:** split screen and photo mode stay 16:9.
-- **Sharp UI,** the redrawn menus and fonts, is unfinished and hidden from the launcher.
 - **Picture:** the brightest highlights are a few levels darker than on PCSX2, and some very minor graphical glitches
   remain.
 - **Speed:** the fly-by before a race can drop frames on slower CPUs.
