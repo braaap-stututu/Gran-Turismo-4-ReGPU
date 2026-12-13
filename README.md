@@ -19,7 +19,7 @@ Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with C
 
 ## Screenshots
 
-Captured from 0.4.4 on 10 Dec 2026 at render scale 4 (internal 2560x1792), AI driving.
+Captured from 0.5.2 on 13 Dec 2026 at render scale 4, with GT4's own 16:9 option on and the AI driving.
 
 ![Nürburgring Nordschleife](docs/screenshots/nurburgring.jpg)
 
