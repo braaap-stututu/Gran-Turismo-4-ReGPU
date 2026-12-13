@@ -20,6 +20,8 @@ void GsImage(const uint8_t* data, uint32_t qwc);   // IMAGE-mode data (HWREG)
 struct GsReadbackRect
 {
     uint32_t bp, bw, psm, x, y, w, h;
+    // one of GT4's small pictures of a car (results, split times, entry lists): drawn, read back once and used as a texture
+    bool Car() const { return psm == 2 && ((w == 96 && h == 64) || (w == 64 && h == 32)); }
     bool operator==(const GsReadbackRect& o) const { return bp == o.bp && bw == o.bw && psm == o.psm && x == o.x && y == o.y && w == o.w && h == o.h; }
 };
 std::vector<GsReadbackRect> GsReadbackRects();                      // the rectangles read back (PSMCT32/24/16), GT4's capture ones first
@@ -75,6 +77,7 @@ struct GsFrame
     uint64_t smode2 = 0;     // SMODE2: INT (bit 0), FFMD (bit 1)
     uint64_t number = 0;
     uint64_t sync = 0;       // not 0: closed early for a readback of what it drew (GsSyncDone once copied out)
+    GsReadbackRect syncRect{}; // (that readback's)
     int64_t presentAt = 0;   // not 0: show it no earlier than this (steady_clock ns; the high frame rate loop's half-frame picture)
     int64_t vblankAt = 0;    // closed by a VBLANK: when that VBLANK was due (steady_clock ns)
     uint8_t why = 0;         // what closed it (GsClose)

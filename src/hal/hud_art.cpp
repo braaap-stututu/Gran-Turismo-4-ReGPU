@@ -632,8 +632,9 @@ void SmallLettering(GsTexture& t, const Sheet& sheet, bool edged, float swell = 
         const std::vector<float> edge = edged ? Widen(ink, w, pen) : ink;
         if (swell > 0)
             ink = Widen(ink, w, OvalPen(swell, swell, 2));
-        for (int y = 0; y < h * N; y++)
-            for (int x = 0; x < w * N; x++)
+        constexpr int kOut = N / 2; // (no further past its part than half way to the next letter's, which would show it)
+        for (int y = N - kOut; y < (h - 1) * N + kOut; y++)
+            for (int x = N - kOut; x < (w - 1) * N + kOut; x++)
             {
                 const size_t i = size_t(y) * w * N + x;
                 const int tx = (g.x - 1) * N + x, ty = (g.y - 1) * N + y;

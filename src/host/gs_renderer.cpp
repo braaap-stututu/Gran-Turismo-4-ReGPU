@@ -218,7 +218,7 @@ float4 Sampled(float2 uv, float q) {
     }
     float2 size = m1.xy;
     if (frac(m6.x) > 0.1 && m0.x < 0.5) { // a race HUD picture redrawn m6.x times larger (hud_art.h): averaged over the pixel, MMAG or no
-        const float2 dim = size * floor(m6.x);
+        const float2 up = float2(floor(m6.x), m6.y), dim = size * up;
         float2 whole; // (a tall picture has no rows past the part drawn)
         tex.GetDimensions(whole.x, whole.y);
         const float2 d = clamp((abs(g_dx) + abs(g_dy)) * dim, 1.0, 12.0);
@@ -228,7 +228,7 @@ float4 Sampled(float2 uv, float q) {
             const uint2 cut = uint2(g_cut + 0.5);
             lo = max(lo, float2(cut & 2047) * 0.5 - 1.0), hi = min(hi, float2(cut >> 11) * 0.5 - 1.0);
         }
-        lo = lo * floor(m6.x) + 0.5, hi = hi * floor(m6.x) - 0.5;
+        lo = lo * up + 0.5, hi = hi * up - 0.5;
         const bool live = frac(m6.x) > 0.4 && frac(m6.x) < 0.6; // its colours are in t1: hud_art.h
         float2 lanes = 1;
         if (live)
@@ -557,8 +557,11 @@ struct Renderer
         ComPtr<ID3D12Resource> picked; // the GS pixels (StartReadbacks' pick at a render scale above 1)
         UINT pickedRtv = 0;
         std::vector<uint32_t> px; // the GS back end's last buffer for this rectangle, filled again next time
+        ComPtr<ID3D12Resource> car; // a car's picture as it was drawn, at the render scale (KeepCar)
     };
     std::vector<Readback> readbacks[kFrames];
+    struct CarPicture { ComPtr<ID3D12Resource> tex; UINT srv = 0; uint32_t s = 1, sy = 1, bytes = 0; uint64_t lastUse = 0; };
+    std::unordered_map<uint64_t, CarPicture> cars; // by CarKey
     std::vector<uint32_t> drawn; // the FBPs drawn this frame
     struct FlickerCopy { int32_t from = -1, to = -1; uint64_t number = 0; float s = 0, t = 0; } flickerCopy; // the last unblended target copy (deflicker)
     // An in-between picture (InBetween) draws into copies of the targets and Z buffers it uses,
@@ -3193,13 +3196,76 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
 std::vector<VertexRun> g_vertexRuns;
 std::vector<VertexJob> g_vertexJobs;
 
+// ---- The small pictures of the cars (hal::GsReadbackRect::Car), sharp
+// GT4 draws each car's when a race or a menu page loads, reads it back and draws it as a texture from then on: 96x64
+// or 64x32 texels, whatever the render scale. With the race HUD redrawn (SharpHud) the picture is also kept as it was
+// drawn, at the render scale, and stands in for that texture, known by its texels (the colours the game read back).
+// `at`: texel i's, as a 5:5:5 colour
+template <class At>
+uint64_t CarKey(uint32_t w, uint32_t h, At&& at)
+{
+    uint64_t v = 0xCBF29CE484222325ull ^ (w << 16 | h);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+            v = (v ^ at(x, y)) * 0x100000001B3ull;
+    return v;
+}
+
+// a readback's, once its texels are here
+void KeepCar(Renderer::Readback& rb)
+{
+    const uint32_t w = rb.r.w, h = rb.r.h;
+    const uint64_t key = CarKey(w, h, [&](uint32_t x, uint32_t y) { return rb.px[size_t(y) * w + x] & 0x7FFF; });
+    const D3D12_RESOURCE_DESC d = rb.car->GetDesc();
+    const auto let = [](Renderer::CarPicture& c) { g_r.uploads[g_r.frame].push_back(std::move(c.tex)), g_r.deadSrv[g_r.frame].push_back(c.srv); };
+    static uint64_t bytes = 0; // what they hold in all: the longest unused go past 128 MB (a big grid's at render scale 6: 75 MB)
+    Renderer::CarPicture& c = g_r.cars[key];
+    if (c.tex)
+        let(c), bytes -= c.bytes;
+    c.tex = std::move(rb.car), rb.car.Reset();
+    c.s = uint32_t(d.Width) / w, c.sy = d.Height / h, c.bytes = uint32_t(d.Width) * d.Height * 4, c.lastUse = g_r.number;
+    c.srv = AllocSrv();
+    MakeSrv(c.tex.Get(), c.srv);
+    bytes += c.bytes;
+    while (bytes > 128u << 20)
+    {
+        auto old = g_r.cars.end();
+        for (auto it = g_r.cars.begin(); it != g_r.cars.end(); ++it)
+            if (it->first != key && (old == g_r.cars.end() || it->second.lastUse < old->second.lastUse))
+                old = it;
+        if (old == g_r.cars.end())
+            break;
+        let(old->second), bytes -= old->second.bytes;
+        g_r.cars.erase(old);
+    }
+    if (static int told = 0; told < 40)
+        told++, Log("gs renderer: a car's picture kept, %ux%u for %ux%u (%zu kept, %llu MB)", unsigned(d.Width), unsigned(d.Height), w, h, g_r.cars.size(), (unsigned long long)(bytes >> 20));
+}
+
+// the one that stands in for this texture, or null
+Renderer::CarPicture* CarFor(const hal::GsTexture& tx, uint64_t tex0)
+{
+    const bool half = tx.w == 64 && tx.h == 32;
+    if (g_r.cars.empty() || ((tex0 >> 20) & 0x3F) != 2 || !(half || (tx.w == 128 && tx.h == 64)))
+        return nullptr;
+    const auto c = g_r.cars.find(CarKey(half ? 64 : 96, half ? 32 : 64, [&](uint32_t x, uint32_t y) {
+        const uint32_t p = tx.pixels[size_t(y) * tx.w + x];
+        return ((p >> 3) & 0x1F) | ((p >> 6) & 0x3E0) | ((p >> 9) & 0x7C00);
+    }));
+    if (c == g_r.cars.end())
+        return nullptr;
+    c->second.lastUse = g_r.number;
+    return &c->second;
+}
+
 // The readback rectangles in targets drawn this frame: copied out of the target (one sample per GS
 // pixel is used later), into a readback buffer of this frame's slot
 // A frame closed for a readback (sync) copies its targets whether or not it drew them: a buffer
 // drawn a frame before its first readback had no copy yet (GT4's race-load car thumbnails: one
 // car's came back as stale bytes, a clipped car in the results table).
-void StartReadbacks(ID3D12GraphicsCommandList* list, bool sync)
+void StartReadbacks(ID3D12GraphicsCommandList* list, const hal::GsFrame& f)
 {
+    const bool sync = f.sync != 0;
     const UINT s = Scale(), sy = ScaleY();
     for (const hal::GsReadbackRect& r : hal::GsReadbackRects())
     {
@@ -3288,6 +3354,20 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, bool sync)
             const D3D12_BOX box{ r.x * s, r.y * sy, 0, r.x * s + w, r.y * sy + h, 1 };
             g_cnt.worked = true, g_cnt.copies++, list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
         }
+        if (sync && r == f.syncRect && r.Car() && SharpHud())
+            if (ComPtr<ID3D12Resource> car = Texture2D(r.w * s, r.h * sy, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nullptr))
+            {
+                Transition(list, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                D3D12_TEXTURE_COPY_LOCATION dst{ car.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, src{ t.tex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                dst.SubresourceIndex = src.SubresourceIndex = 0;
+                const D3D12_BOX box{ r.x * s, r.y * sy, 0, (r.x + r.w) * s, (r.y + r.h) * sy, 1 };
+                g_cnt.worked = true, g_cnt.copies++, list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                D3D12_RESOURCE_BARRIER b{};
+                b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b.Transition = { car.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+                NoteBarrier(), list->ResourceBarrier(1, &b);
+                rb->car = std::move(car);
+            }
         Transition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
         rb->pending = true;
     }
@@ -3336,6 +3416,8 @@ void FinishReadbacks()
                 }
         const D3D12_RANGE none{ 0, 0 };
         rb.buf->Unmap(0, &none);
+        if (rb.car)
+            KeepCar(rb);
         hal::GsReadbackDrawn(rb.r, px);
     }
 }
@@ -4078,12 +4160,15 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     if (p.type != 6 || p.count < 2 || !hal::HudArtHas(hudSome, at(p.v[0], false), at(p.v[0], true), at(p.v[1], false), at(p.v[1], true)))
                         hud = nullptr, hudRoom = 0;
                 }
+            const Renderer::CarPicture* car = !hud && srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? CarFor(*f.textures[p0.tex], p0.tex0) : nullptr;
             if (hud)
             {
                 srv = TextureFor(*hud, list), uiScale = float(hal::kHudArtScale) + (hudRoom > 0 ? 0.75f : 0.25f);
                 if (hudLive)
                     uiBase = TextureFor(*hudLive, list), uiScale = float(hal::kHudArtScale) + 0.5f;
             }
+            else if (car) // a car's small picture as it was drawn, at the render scale
+                srv = car->srv, uiScale = float(car->s) + 0.25f;
             else if (const UINT up = UiUpscale(); up > 1 && srv && !mem && !fb && textured && p0.tex >= 0 && UiArt(p0) && ((p0.tex0 >> 20) & 0x3F) != 0x3F) // (a race gauge's picture, dial_art.h, is sharp already)
                 if (const UINT hs = UpscaledFor(*f.textures[p0.tex], p0.tex0, srv, list, up))
                     uiBase = srv, srv = hs, uiScale = float(up);
@@ -4316,13 +4401,16 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               float((p0.tex0 >> 14) & 0x3F), float(p0.memIdxFbw),
                                               mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
                                               float(s), float(sy), float(p0.clamp & 15), (f.smode2 & 3) == 3 ? (float((p0.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f,
-                                              float((p0.clamp >> 4) & 0x3FF), float((p0.clamp >> 14) & 0x3FF), float((p0.clamp >> 24) & 0x3FF), float((p0.clamp >> 34) & 0x3FF),
+                                              // m4: CLAMP's region (a car's picture: all of it)
+                                              car ? 0.0f : float((p0.clamp >> 4) & 0x3FF), car ? (f.textures[p0.tex]->w == 64 ? 63.0f : 95.0f) : float((p0.clamp >> 14) & 0x3FF),
+                                              car ? 0.0f : float((p0.clamp >> 24) & 0x3FF), car ? float(f.textures[p0.tex]->h - 1) : float((p0.clamp >> 34) & 0x3FF),
                                               // m5: TEX1 MMAG linear, MMIN linear (LINEAR, LINEAR_MIPMAP_*: the base level filtered), LCM, K (signed 7.4)
                                               float((p0.tex1 >> 5) & 1), (((p0.tex1 >> 6) & 7) == 1 || ((p0.tex1 >> 6) & 7) >= 4) ? 1.0f : 0.0f,
                                               float(p0.tex1 & 1), float(int32_t(uint32_t(p0.tex1 >> 32) << 20) >> 20) / 16.0f,
                                               // m6: a render target bound whole: its GS size (the UVs' unit), on; TEST.DATE (1 + DATM). Else
-                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter, three with room round the sprites, or a half with live colours)
-                                              fb ? float(fb->w) : uiScale, float(fb ? fb->h : kTargetH), fb ? (fbAb ? 2.0f : 1.0f) : 0.0f, date ? 1.0f + float((p0.test >> 15) & 1) : 0.0f,
+                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter, three with room round the sprites, or a half with live colours;
+                                              // a car's picture's and a quarter); y: those two's scale down
+                                              fb ? float(fb->w) : uiScale, float(fb ? fb->h : car ? car->sy : hal::kHudArtScale), fb ? (fbAb ? 2.0f : 1.0f) : 0.0f, date ? 1.0f + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
                                               GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (((p0.alpha >> 32) & 0xFF) << 9)) : FloorBias(eq, p0.alpha) };
                     list->SetGraphicsRoot32BitConstants(0, kConsts, consts, 0);
@@ -4378,7 +4466,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 
     GpuMark(0);
     if (have && !shadow)
-        StartReadbacks(list, f.sync != 0);
+        StartReadbacks(list, f);
     GpuMark(0);
 
     // the displayed buffer into the window's picture rectangle

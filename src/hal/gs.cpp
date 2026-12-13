@@ -1048,7 +1048,7 @@ void GsPacked(int reg, uint64_t lo, uint64_t hi)
 // in its pixel format. Frame buffers are drawn by the renderer, not into this memory: for a
 // rectangle the renderer has drawn, what it drew there last (a few frames late) is read instead
 // of the bytes last uploaded (the sun's visibility test in a race, read back every frame).
-bool SyncReadback(std::unique_lock<std::mutex>& lock, uint32_t sbp);
+bool SyncReadback(std::unique_lock<std::mutex>& lock, const hal::GsReadbackRect& rect);
 
 // GT4's light flares: each frame every lamp (and the sun) draws a 10 x 10 test patch at its own depth
 // into the scene (an untextured sprite writing alpha alone, Z test GEQUAL), its share that passed goes
@@ -1166,7 +1166,8 @@ void GsReadback(uint8_t* dst, uint32_t qwc)
     // the frame so far goes to the renderer now, and this waits for what it drew there. Rectangles
     // read again (the sun's test, every frame) keep the copy from a few frames back: waiting for
     // the renderer every frame halved the race's frame rate.
-    if (fresh && bytes != 1 && SyncReadback(lock, sbp))
+    // (a car's picture is always a new one, the rectangle's place in memory or not)
+    if ((fresh || rect.Car()) && bytes != 1 && SyncReadback(lock, rect))
         if (static int told = 0; told < 20) // (every frame in a race: the sun's test)
             told++, Log("gs readback: drawn this frame, waited for the renderer");
     const RbDrawn* drawn = nullptr;
@@ -1232,8 +1233,9 @@ std::vector<std::vector<hal::GsPrim>> g_primPool;
 // A readback of a frame buffer the frame being built draws into: that frame goes to the renderer
 // early (shown with the last VBLANK's display registers) and this waits until it has been drawn
 // and its readbacks handed over (GsSyncDone). false: nothing drawn there, or no renderer running.
-bool SyncReadback(std::unique_lock<std::mutex>& lock, uint32_t sbp)
+bool SyncReadback(std::unique_lock<std::mutex>& lock, const hal::GsReadbackRect& rect)
 {
+    const uint32_t sbp = rect.bp;
     if (std::chrono::steady_clock::now() - g_lastTake > std::chrono::seconds(1))
         return false;
     // drawn in the frame being built, or in an earlier one with no upload there since (a sync
@@ -1249,6 +1251,7 @@ bool SyncReadback(std::unique_lock<std::mutex>& lock, uint32_t sbp)
     g_building.display = g_lastPriv[3];
     g_building.number = g_frameNumber++;
     const uint64_t want = g_building.sync = ++g_syncWant;
+    g_building.syncRect = rect;
     hal::WaitLog waited("readback sync", true);
     FinishBuilding(lock);
     GsBusyPause();
@@ -1496,8 +1499,8 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     // with nothing drawn (a car thumbnail drawn the frame before its readback) was replaced here
     // unseen, its readback waited the full second, past the game's own DMA timeout, and the race
     // load hung with ch 1 and ch 2 timeouts (Speed 4 route, since 11468d2).
-    if (g_haveDone)
-        g_building.sync = std::max(g_building.sync, g_done.sync);
+    if (g_haveDone && g_done.sync > g_building.sync)
+        g_building.sync = g_done.sync, g_building.syncRect = g_done.syncRect;
     if (merge)
     {
         const int base = int(g_done.textures.size());
