@@ -37,7 +37,8 @@ Ultrawide (21:9) at Special Stage Route 5:
 
 ## Status
 
-A playable beta. This page describes 0.5.2; the
+A playable beta. This page describes the next version: PlayStation controllers, the DualSense's trigger effects and
+the career lap multiplier aren't in 0.5.2. The
 [release notes](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases) say what changed in each
 version. Parts of the game that haven't been played through yet will have bugs: please send them from the
 launcher's Report tab, or open an [issue](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues).
