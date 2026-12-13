@@ -171,6 +171,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "clarity") s.clarity = ParseBool(value);
         else if (key == "deflicker") s.deflicker = ParseBool(value);
         else if (key == "sound_filter") s.clearSound = value == "clear";
+        else if (key == "trigger_effects") s.triggerEffects = ParseBool(value);
         else if (key == "look_camera") s.lookCamera = ParseBool(value);
         else if (key == "ui_upscale") s.uiUpscale = ParseUiUpscale(value);
         else if (key == "ui_font") s.uiFont = value;

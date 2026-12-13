@@ -91,14 +91,17 @@ What works:
   and others. GT4 sees a Logitech Driving Force Pro, the wheel it was made for. Separate pedals, H-shifters,
   handbrakes and button boxes work alongside it, and every control can be bound in the launcher's Wheel tab.
   See [docs/WHEELS.md](docs/WHEELS.md).
-- **Controllers, keyboard and mouse:** XInput controllers with analogue triggers, keyboard driving, and the mouse
-  in the menus and the pause menu.
+- **Controllers, keyboard and mouse:** Xbox-style (XInput) controllers, the DualShock 4 and the DualSense, all
+  with analogue triggers; keyboard driving, and the mouse in the menus and the pause menu.
 - **Ultracam:** an extra chase view in the style of Forza Motorsport's, after GT4's own in the change-view cycle.
   Its settings page opens from the race pause menu and changes the view live.
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off
   by default, on the launcher's Enhancements tab. Not in Spec II yet.
 - **Look around** in races with the right stick.
-- **Rumble** on Xbox-style controllers, from GT4's own DualShock 2 vibration (Options > Vibration turns it off).
+- **Rumble**, from GT4's own DualShock 2 vibration (Options > Vibration turns it off).
+- **DualSense triggers:** the brake trigger stiffens with speed and throbs as the ABS works, and the throttle buzzes
+  as the driven wheels slip. They work on L2 and R2 when GT4's controller options have the brake and the throttle
+  there. Trigger effects on the launcher's Enhancements tab turns them off. Not in Spec II yet.
 - **Settings in the game:** the game's own Options screen has a ReGPU section: graphics, enhancements and the wheel,
   most of it changing at once. Not in Spec II yet.
 - **A race HUD of your own:** Race HUD and Race meters on that screen show or hide each part of it: course map,
@@ -168,7 +171,7 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   ([third_party/regpu](third_party/regpu)).
 - **[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)** (MIT), the engine of
   [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design,
-  and how PCSX2 names the pictures of a texture pack
+  how PCSX2 names the pictures of a texture pack, and what the DualSense's triggers do
   ([third_party/gt3-revisited](third_party/gt3-revisited)).
 - [PCSX2](https://pcsx2.net/): the reference the picture and sound were checked against. No PCSX2 code is
   used.
@@ -314,7 +317,9 @@ Wheel, pedal, shifter and handbrake bindings are in `wheel_bindings.ini`, beside
 | Pause | Esc, P or Pause; then the mouse picks an option | Start |
 | Ultracam page | In the pause menu: Tab opens it; Up/Down choose, Left/Right change, F resets a row, Esc or X goes back | View opens it; d-pad or left stick, X (Square) resets a row, B or Y goes back |
 
-Any XInput controller works as a DualShock 2. A steering wheel drives as a Driving Force Pro: plug it in
+Any XInput controller, a DualShock 4 or a DualSense works as a DualShock 2. The PlayStation ones need no other
+program, by USB or Bluetooth; with Steam or DS4Windows running they work through it as before, without the trigger
+effects if that program hides the controller. With two controllers connected, the one you last used counts. A steering wheel drives as a Driving Force Pro: plug it in
 before starting the game, and set it up on the launcher's Wheel tab. F9 saves the last pictures shown (a capture aid).
 
 ### Linux

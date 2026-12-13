@@ -101,6 +101,9 @@ struct Settings
     // sound_filter = ps2 | clear: how the sound chip's voices are smoothed (src/hal/spu2_filter.h). ps2:
     // the SPU2's own soft filter. clear: a sharper one, with more of the highs than a PS2 plays.
     bool clearSound = false;
+    // a DualSense's adaptive triggers in races: the brake's resistance and ABS, the throttle's wheelspin
+    // (src/hal/iop_pad.cpp); GT4's own Vibration option turns them off too
+    bool triggerEffects = true;
     // the right stick (or J/L/I/K) turns the race camera: in-car about the eye, the chase views
     // round the car (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp); off for GT4's
     // right-stick throttle option

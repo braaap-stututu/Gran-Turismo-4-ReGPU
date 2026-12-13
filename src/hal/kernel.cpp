@@ -694,6 +694,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
             }
             Log("kernel: Exit stack%s", trace);
         }
+        PadStop();
         LogFlush();
         ExitProcess(a0);
     case 0x10: return AddHandler(g_intc, a0, uint32_t(a1), a2, uint32_t(a3)); // AddIntcHandler

@@ -70,6 +70,8 @@ public sealed class GameSettings
     public bool TexturePacks { get; set; } = true;
     public bool Ultrawide { get; set; } = true;
     public bool Deflicker { get; set; }
+    /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
+    public bool TriggerEffects { get; set; } = true;
     /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
     public bool ClearSound { get; set; }
     /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
@@ -136,6 +138,7 @@ public sealed class GameSettings
                 case "texture_packs": s.TexturePacks = Bool(v); break;
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
+                case "trigger_effects": s.TriggerEffects = Bool(v); break;
                 case "sound_filter": s.ClearSound = v == "clear"; break;
                 case "sharp_ui": s.SharpUi = Bool(v); break;
                 case "ui_upscale": s.UiUpscale = Options.UiUpscaleOf(v); break;
@@ -194,6 +197,7 @@ public sealed class GameSettings
             ("texture_packs", B(TexturePacks)),
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
+            ("trigger_effects", B(TriggerEffects)),
             ("sound_filter", ClearSound ? "clear" : "ps2"),
             ("sharp_ui", B(SharpUi)),
             ("ui_upscale", Options.UiUpscaleOf(UiUpscale)),

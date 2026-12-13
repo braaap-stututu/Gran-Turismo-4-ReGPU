@@ -14,7 +14,7 @@ s8 func_0043C5E0(void *, int) throw();
 s8 func_0043C8C8(void *, int) throw();
 s8 func_0043CBD8(void *, int) throw();
 static inline bool active(Dst *d) { return func_0043C148(d->p18, 0) != 0; }
-void gt4_pad_rumble(int small, int big);
+void gt4_pad_rumble(int on, int small, int big);
 void *func_0043D520(Dst *d, Src *s) {
     int ok;
     d->h8 = 0xE;
@@ -30,7 +30,7 @@ void *func_0043D520(Dst *d, Src *s) {
         d->bB = 0;
     }
     if ((d->flags & 0xF) == 0) /* port: a DualShock 2's motors to the PC controller (src/hal/iop_pad.cpp) */
-        gt4_pad_rumble(d->bA, d->bB);
+        gt4_pad_rumble(active(d), d->bA, d->bB);
     ok = 0;
     switch (d->flags & 0xF) {
     case 1:

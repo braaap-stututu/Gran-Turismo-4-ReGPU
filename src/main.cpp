@@ -23,6 +23,7 @@
 #include "hal/dmac.h"
 #include "hal/gs.h"
 #include "hal/texpack.h"
+#include "hal/iop.h"
 #include "hal/kernel.h"
 #include "hal/vu0.h"
 #include "hal/memory.h"
@@ -1298,6 +1299,7 @@ int wmain(int argc, wchar_t** argv)
                     hal::KernelDescribe();
                     Log("boot: stopping after GT4_RUN_SECONDS");
                     AudioStop(); // closes GT4_AUDIO_WAV
+                    hal::PadStop();
                     LogFlush();
                     TerminateProcess(GetCurrentProcess(), 0);
                 }
@@ -1313,6 +1315,7 @@ int wmain(int argc, wchar_t** argv)
                     GsRendererFrame();
                 }
             }
+            hal::PadStop();
             AudioStop();
             Log("boot: game thread ended, %u stub calls", hal::StubCalls());
             LogFlush();
