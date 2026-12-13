@@ -83,7 +83,7 @@ public sealed class GameSettings
     public double StickDeadzoneLeft { get; set; } = -1;
     public double StickDeadzoneRight { get; set; } = -1;
     /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
-    public bool ClearSound { get; set; }
+    public bool ClearSound { get; set; } = true;
     /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
     public bool SharpUi { get; set; } = true;
     /// <summary>The older upscaler, not on any page now (kept as the file has it): off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
@@ -183,6 +183,7 @@ public sealed class GameSettings
             if (s.PhysicsHz == 60) s.PhysicsHz = 360;
             s.FrameInterpolation = false;
         }
+        if (version < 3) s.ClearSound = true; // before 3 the PS2's filter was the default, written out the same way
         s.Resolution = $"{(int.TryParse(w, out var wi) ? Math.Max(320, wi) : 1920)}x{(int.TryParse(h, out var hi) ? Math.Max(240, hi) : 1080)}";
         return s;
     }
@@ -197,7 +198,7 @@ public sealed class GameSettings
         var disc = Disc.Contains('#') || Disc.Any(char.IsControl) ? null : Disc.Trim();
         var values = new List<(string Key, string Value)>
         {
-            ("settings_version", "2"),
+            ("settings_version", "3"),
             ("width", w.ToString(CultureInfo.InvariantCulture)),
             ("height", h.ToString(CultureInfo.InvariantCulture)),
             ("fullscreen", B(Fullscreen)),

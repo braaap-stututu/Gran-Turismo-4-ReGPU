@@ -232,21 +232,23 @@ void LoadSettings(const std::filesystem::path& ini)
             Log("settings: unknown key '%s'", key.c_str());
     }
     // Before settings_version 2 the defaults were 60 Hz physics with frame interpolation, and the launcher
-    // wrote them out: such a file takes the new defaults (360 Hz, uncapped races). A version-2 file is
-    // as the player set it.
+    // wrote them out: such a file takes the new defaults (360 Hz, uncapped races). Before version 3 the
+    // same went for the PS2's sound filter; now it's the clear one. A version-3 file is as the player set it.
     if (version < 2)
     {
         if (s.physicsHz == 60)
             s.physicsHz = 360;
         s.frameInterpolation = false;
     }
+    if (version < 3)
+        s.clearSound = true;
     Log("settings: chase camera %s, orbit %d (0 rear, 1 middle, 2 front), fov %.0f, distance %.1f m, height %.1f m, tilt %.1f, swing %.0f %%, smoothing %.0f %%, look ahead %.2f m, speed fov %.0f, speed pull-back %.1f m, shake %.0f %%",
         s.chase.inCycle ? "in the view cycle" : "off", s.chase.orbit, s.chase.fov, s.chase.distance, s.chase.height, s.chase.tilt, s.chase.swing, s.chase.smoothing, s.chase.lookAhead, s.chase.speedFov,
         s.chase.speedDistance, s.chase.shake);
     s.width = std::max<uint32_t>(s.width, 320);
     s.height = std::max<uint32_t>(s.height, 240);
-    Log("settings: %ux%u%s, aspect %s, vsync %d, max fps %u (0: none), frame interpolation %d, physics %u Hz, scale %.2f, sharp ui %d, ui upscale %ux, ui font '%s'", s.width, s.height, s.fullscreen ? " fullscreen" : "",
-        s.aspect == AspectMode::Native ? "native" : s.aspect == AspectMode::Wide ? "16:9" : "4:3", s.vsync, s.maxFps, s.frameInterpolation, s.physicsHz, s.renderScale, s.sharpHud, s.uiUpscale, s.uiFont.c_str());
+    Log("settings: %ux%u%s, aspect %s, vsync %d, max fps %u (0: none), frame interpolation %d, physics %u Hz, scale %.2f, sharp ui %d, clear sound %d, ui upscale %ux, ui font '%s'", s.width, s.height, s.fullscreen ? " fullscreen" : "",
+        s.aspect == AspectMode::Native ? "native" : s.aspect == AspectMode::Wide ? "16:9" : "4:3", s.vsync, s.maxFps, s.frameInterpolation, s.physicsHz, s.renderScale, s.sharpHud, s.clearSound, s.uiUpscale, s.uiFont.c_str());
 }
 
 // whether a race HUD element is shown (src/game/include/hud_show.h's ids)

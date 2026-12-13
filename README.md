@@ -78,8 +78,8 @@ What works:
 
 ### Sound
 
-- **The PS2's own sound filter**, so effects and engines have the console's tone. Sound filter on the in-game
-  Enhancements screen (`sound_filter` in `gt4.ini`) switches to a clearer one.
+- **Clear sound:** effects and engines keep more of their high notes than on a PS2. On by default; Sound filter on
+  the in-game Enhancements screen, or Clear sound in the launcher, switches to the PS2's own softer filter.
 
 ### Driving
 

@@ -1,6 +1,7 @@
 # Copy to gt4.ini beside gt4pc.exe.
 # 2: the defaults below are 360 Hz physics without frame_interpolation (an older file without it is moved to them)
-settings_version = 2
+# 3: the clear sound filter is the default (an older file is moved to it once)
+settings_version = 3
 width = 2560
 height = 1080
 fullscreen = false
@@ -33,8 +34,8 @@ showroom_rotate = true
 # (about 25 for an Xbox-style one, 10 for a DualShock 4 or DualSense)
 stick_deadzone_left = auto
 stick_deadzone_right = auto
-# the sound effects' and engines' filter: ps2 (the PS2's own, soft) or clear (sharper highs than a PS2 plays)
-sound_filter = ps2
+# the sound effects' and engines' filter: clear (the default: sharper highs than a PS2 plays) or ps2 (the PS2's own, soft)
+sound_filter = clear
 # the older upscaler, unfinished: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
 ui_upscale = off
 # with ui_upscale on: the game's text from this font (TeX Gyre Adventor comes with the port; an installed

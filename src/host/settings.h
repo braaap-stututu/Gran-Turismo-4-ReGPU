@@ -103,7 +103,7 @@ struct Settings
     bool deflicker = false;
     // sound_filter = ps2 | clear: how the sound chip's voices are smoothed (src/hal/spu2_filter.h). ps2:
     // the SPU2's own soft filter. clear: a sharper one, with more of the highs than a PS2 plays.
-    bool clearSound = false;
+    bool clearSound = true;
     // a DualSense's adaptive triggers in races: the brake's resistance and ABS, the throttle's wheelspin
     // (src/hal/iop_pad.cpp); GT4's own Vibration option turns them off too
     bool triggerEffects = true;
