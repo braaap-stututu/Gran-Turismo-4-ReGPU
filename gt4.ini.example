@@ -16,7 +16,9 @@ max_fps = 60
 # Above 60, races run uncapped (any frame rate, not a multiple of 60) and frame_interpolation is not used
 physics_hz = 360
 render_scale = 1.0
-# sharp UI: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
+# Sharp UI: the race HUD redrawn by hand, sharp at any resolution (not an upscale); false: GT4's original
+sharp_ui = true
+# the older upscaler, unfinished: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
 ui_upscale = off
 # with ui_upscale on: the game's text from this font (TeX Gyre Adventor comes with the port; an installed
 # family, or a .ttf/.otf file); empty: the PS2's lettering, upscaled

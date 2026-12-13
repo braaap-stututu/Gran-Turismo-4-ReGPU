@@ -80,8 +80,9 @@ const std::vector<Page>& Pages()
               { "Max FPS", "A cap on pictures a second.", "max_fps", [] { return double(S().maxFps); }, [](double v) { S().maxFps = uint32_t(v); },
                 { { "No limit", 0, "0" }, { "60", 60, "60" }, { "120", 120, "120" }, { "144", 144, "144" }, { "165", 165, "165" }, { "240", 240, "240" } } },
           } },
-        { "RegpuEnhance", "Enhancements", "Race gauges, Ultracam, bigger grids and smoother physics.", "Race",
+        { "RegpuEnhance", "Enhancements", "Sharp UI, race gauges, Ultracam, bigger grids and physics.", "Race",
           {
+              { "Sharp UI", "The race HUD redrawn by hand, sharp at any resolution.", "sharp_ui", [] { return double(S().sharpHud); }, [](double v) { S().sharpHud = v != 0; }, kOnOff },
               { "Race gauge", "The chase view's revs, gear and speed.", "race_gauge", [] { return double(S().raceGauge); }, [](double v) { S().raceGauge = uint32_t(v); },
                 { { "Original", 0, "original" }, { "Console", 1, "console" }, { "Sweep", 2, "sweep" }, { "Heritage", 3, "heritage" } } },
               { "Ultracam", "A close chase view, after GT4's own when you change view.", "chase_camera", [] { return double(S().chase.inCycle); },

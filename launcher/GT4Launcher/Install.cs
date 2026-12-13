@@ -67,9 +67,11 @@ public sealed class GameSettings
     public bool Clarity { get; set; } = true;
     public bool Ultrawide { get; set; } = true;
     public bool Deflicker { get; set; }
-    /// <summary>Enhancements, sharp UI: off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
+    /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
+    public bool SharpUi { get; set; } = true;
+    /// <summary>The older upscaler, not on any page now (kept as the file has it): off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
     public string UiUpscale { get; set; } = "off";
-    /// <summary>Enhancements, PC font: an installed font family or a font file; empty: the game's own lettering (uiFont).</summary>
+    /// <summary>The upscaler's PC font, not on any page now: an installed font family or a font file; empty: the game's own lettering (uiFont).</summary>
     public string UiFont { get; set; } = Options.BundledFont;
     /// <summary>Enhancements, Ultracam: the chase camera in the change-view cycle (chase_camera; its own settings,
     /// chase_*, are set in the game's race pause menu and kept as they are here).</summary>
@@ -126,6 +128,7 @@ public sealed class GameSettings
                 case "clarity": s.Clarity = Bool(v); break;
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
+                case "sharp_ui": s.SharpUi = Bool(v); break;
                 case "ui_upscale": s.UiUpscale = Options.UiUpscaleOf(v); break;
                 case "ui_font": s.UiFont = v; break;
                 case "chase_camera": s.ChaseCamera = Bool(v); break;
@@ -180,6 +183,7 @@ public sealed class GameSettings
             ("clarity", B(Clarity)),
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
+            ("sharp_ui", B(SharpUi)),
             ("ui_upscale", Options.UiUpscaleOf(UiUpscale)),
             // (the game cuts a line at '#')
             ("ui_font", UiFont.Contains('#') || UiFont.Any(char.IsControl) ? "" : UiFont.Trim()),

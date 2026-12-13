@@ -2595,7 +2595,7 @@ UINT TextureFor(const hal::GsTexture& tx, ID3D12GraphicsCommandList* list)
     return t.srv;
 }
 
-// Enhancements, sharp UI: gt4.ini ui_upscale, or GT4_UI_UPSCALE (off, 1080p, 1440p, 2-4) over it
+// The older upscaler: gt4.ini ui_upscale, or GT4_UI_UPSCALE (off, 1080p, 1440p, 2-4) over it
 UINT UiUpscale()
 {
     static const UINT s = [] {
@@ -2610,7 +2610,7 @@ UINT UiUpscale()
     return s;
 }
 
-// gt4.ini sharp_hud_preview, or GT4_SHARP_HUD=0|1 over it
+// Enhancements, Sharp UI: gt4.ini sharp_ui, or GT4_SHARP_HUD=0|1 over it
 bool SharpHud()
 {
     static const char* const e = getenv("GT4_SHARP_HUD");

@@ -171,35 +171,16 @@
 
   <!-- ENHANCEMENTS -->
   <main class="page grid2 flow" id="page-enhancements" hidden>
-    <!-- Sharp UI is hidden for now (app.js SHARP_UI): its panels stay here so the page code keeps working -->
-    <section class="panel" hidden>
+    <section class="panel wide">
       <div class="panel-head"><h2>Sharp UI</h2></div>
-      <div class="field" data-tip="Redraws the menus, fonts, buttons, icons and race HUD with sharp edges at the size your display shows them, instead of stretching the PS2's small art. Off draws them as the PS2 does.">
-        <span>Target display</span>
-        <div class="segmented three" id="uiUpscale"></div>
+      <div class="toggle-row" data-tip="Draws the race HUD from new, hand-made artwork instead of the PS2's small pictures, so it stays sharp at any resolution. Off: GT4's original HUD. Works in GT4 and Spec II. Takes effect the next time the game starts; in GT4 you can also switch it at any time on the game's own Options screen (ReGPU, Enhancements).">
+        <div><div class="toggle-title">Sharp UI</div><div class="toggle-sub">The race HUD, redrawn by hand</div></div>
+        <button class="switch" id="sharpUi" role="switch"></button>
       </div>
-      <p class="hint" id="ui-note"></p>
-      <div class="buttons-col">
-        <button class="ghost" id="ui-match" hidden data-tip="Sets the internal resolution (Graphics page) to the one that suits this display.">Match internal resolution</button>
-      </div>
-      <label class="field" data-tip="Draws the game's text from a font on this PC, as sharp as Windows' own text, fitted to where the PS2's lettering sat so nothing moves. GT4's lettering is close to Avant Garde Gothic: TeX Gyre Adventor, which comes with the port, is a free font in that style; Century Gothic, Futura or Avenir suit it too. Needs Sharp UI.">
-        <span>Text font</span>
-        <select id="uiFont"></select>
-      </label>
-      <p class="hint" id="font-note"></p>
-      <div class="buttons-col">
-        <button class="ghost" id="font-pick" data-tip="Use a .ttf or .otf font file of your own.">Choose font file…</button>
-      </div>
-    </section>
-    <section class="panel" hidden>
-      <div class="panel-head"><h2>How it works</h2></div>
-      <p class="hint">Each piece of 2D art is redrawn 3 times (1080p) or 4 times (1440p) larger on your graphics card the
-        first time the game draws it, from the textures it reads off your own disc. Edges and lettering are kept
-        sharp and gradients smooth; the layout and colours stay as they are.</p>
-      <p class="hint">Nothing is downloaded or saved: no game files come with this port, and the larger art lives only
-        in video memory while the game runs.</p>
-      <p class="hint">Text font draws each letter the game writes from the font you pick, at the size and place of the
-        PS2's letter. Characters the font draws too differently (and the HUD's own numerals) keep the redrawn art.</p>
+      <p class="hint">This is a remake, not an upscale. The race HUD has been redrawn by hand to match GT4's original: the
+        gauges, position, laps and times, tyres, fuel and more, with the course maps retraced in clean lines. The
+        layout, colours and animations are the game's own; only the artwork is new.</p>
+      <p class="hint">Menus keep GT4's original lettering for now.</p>
     </section>
     <section class="panel">
       <div class="panel-head"><h2>Ultracam</h2></div>

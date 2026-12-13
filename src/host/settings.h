@@ -77,9 +77,10 @@ struct Settings
     // race_gauge = original | console | sweep | heritage: the chase view's revs, gear and speed, the game's own digital
     // readout or one of the analogue gauges (src/game/runtime/dial_hud.c); GT4_RACE_GAUGE overrides it
     uint32_t raceGauge = 0;
-    // sharp_hud_preview = true | false: unfinished, so off and in no menu (0.4.7 had it on as sharp_hud, which is no longer read): the race HUD's own pictures redrawn as shapes, sharp at any render scale (src/hal/hud_art.h:
-    // the original digital gauge, the cockpit dials, the G meter, the pedals, the fuel gauges, the warning lamps, the tyres, the position, the lap, the timer, the lap times, the course map and the banners so far); GT4_SHARP_HUD overrides it
-    bool sharpHud = false;
+    // Enhancements, Sharp UI (sharp_ui = true | false): the race HUD's own pictures redrawn by hand as shapes, sharp at any
+    // render scale (src/hal/hud_art.h), not upscaled; GT4_SHARP_HUD overrides it. (0.4.7's sharp_hud and 0.4.8's
+    // sharp_hud_preview, from before it was finished, are no longer read.)
+    bool sharpHud = true;
     AspectMode aspect = AspectMode::Native;
     // ultrawide: on a window wider than 16:9 (aspect native), races widen the 3D view to the window and keep
     // the HUD in the middle 16:9 (src/hal/ultrawide.cpp); off: pillarboxed to 16:9 like the other screens
@@ -96,12 +97,12 @@ struct Settings
     // round the car (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp); off for GT4's
     // right-stick throttle option
     bool lookCamera = true;
-    // Enhancements, sharp UI (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
+    // The older upscaler, in no menu (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
     // redrawn this many times larger on the GPU when first drawn (gs_renderer.cpp, UpscaledFor), from
     // the textures the game reads off the disc: 1 off, 3 for 1080p, 4 for 1440p
     uint32_t uiUpscale = 1;
-    // Enhancements, PC font (ui_font = a font family, bundled in fonts beside the exe or installed, or a
-    // .ttf/.otf file): with the sharp UI on, the game's text drawn from this font in place of the
+    // Its PC font (ui_font = a font family, bundled in fonts beside the exe or installed, or a
+    // .ttf/.otf file): with ui_upscale on, the game's text drawn from this font in place of the
     // upscaled glyphs (ui_font.cpp). Empty: off. TeX Gyre Adventor comes with the port.
     std::string uiFont = "TeX Gyre Adventor";
     // hud_<name> = true | false: each race HUD element shown or hidden (the Race HUD pages of the game's own

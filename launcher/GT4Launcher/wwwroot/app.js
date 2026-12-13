@@ -152,8 +152,6 @@ function fill(select, items, value) {
   select.value = String(value)
   if (select.selectedIndex < 0 && select.options.length) select.selectedIndex = select.options.length - 1
 }
-// Sharp UI (the Enhancements page's redrawn menus and PC font) is hidden from the launcher for now
-const SHARP_UI = false
 const fpsName = (f) => f ? f + " fps" : "Unlimited"
 const res = (r) => r.replace("x", " × ")
 
@@ -183,8 +181,7 @@ function render() {
   const free = set.physicsHz > 60 // races run uncapped then, and the high frame rate option is off (gt4_race_free)
   line("Frame rate", `${fpsName(set.maxFps)}, VSync ${set.vsync ? "on" : "off"}${free ? ", uncapped races" : set.frameInterpolation ? ", high frame rate races" : ""}`)
   line("Physics", set.physicsHz === 60 ? "60 Hz (PS2)" : `${set.physicsHz} Hz`)
-  const ui = o.uiUpscale.find((u) => u.value === set.uiUpscale) || o.uiUpscale[0]
-  if (SHARP_UI) line("Sharp UI", ui.value === "off" ? "Off" : `For ${ui.name}${set.uiFont ? ", PC font" : ""}`)
+  line("Sharp UI", set.sharpUi ? "On" : "Off")
   line("Ultracam", set.chaseCamera ? "On" : "Off")
   line("Race gauge", (o.raceGauges.find((g) => g.value === set.raceGauge) || o.raceGauges[0]).name)
 
@@ -208,7 +205,7 @@ function render() {
   fill($("physicsHz"), hz.map((h) => ({ value: h, name: hzName(h) })), set.physicsHz)
   fill($("gridCars"), o.gridCars.map((n) => ({ value: n, name: n === 6 ? "6 cars (GT4's own)" : n + " cars" })), set.gridCars)
   if (!o.fps.includes(set.maxFps)) { const x = el("option", "", fpsName(set.maxFps)); x.value = String(set.maxFps); $("maxFps").append(x); $("maxFps").value = String(set.maxFps) }
-  for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).classList.toggle("on", !!set[k])
+  for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "sharpUi", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).classList.toggle("on", !!set[k])
   $("frameInterpolation").disabled = free
   if (free) $("frameInterpolation").classList.remove("on")
   $("hfr-sub").textContent = free ? `Off: races run uncapped at ${set.physicsHz} Hz physics` : "Pictures between the game's steps"
@@ -232,27 +229,6 @@ function render() {
     b.classList.toggle("on", on)
     b.setAttribute("aria-checked", String(on))
   }
-  const seg = $("uiUpscale")
-  if (seg.children.length !== o.uiUpscale.length) {
-    seg.replaceChildren()
-    for (const u of o.uiUpscale) { const b = el("button", "", u.name); b.dataset.value = u.value; seg.append(b) }
-  }
-  for (const b of seg.children) b.classList.toggle("on", b.dataset.value === ui.value)
-  const low = ui.value !== "off" && set.renderScale < ui.scale
-  $("ui-note").textContent = ui.value === "off" ? "Off: the menus and HUD are drawn from the PS2's own art, as on the PS2."
-    : low ? `The internal resolution (${set.renderScale}x) is below what ${ui.name} needs (${ui.scale}x): the sharper art is drawn smaller than it could be.`
-    : `Menus, fonts and the race HUD are drawn ${ui.scale}x larger, for a ${ui.name} display.`
-  const fontFile = /\.(ttf|otf|ttc)$/i.test(set.uiFont || "")
-  const fontName = fontFile ? set.uiFont.split(/[\\/]/).pop() : set.uiFont
-  fill($("uiFont"), [{ value: o.bundledFont, name: `${o.bundledFont} (comes with the port)` }, { value: "", name: "The game's own lettering" }]
-    .concat(set.uiFont && set.uiFont !== o.bundledFont && !o.fonts.includes(set.uiFont) ? [{ value: set.uiFont, name: fontFile ? `File: ${fontName}` : set.uiFont }] : [])
-    .concat(o.fonts.map((f) => ({ value: f, name: f }))), set.uiFont || "")
-  $("uiFont").disabled = ui.value === "off"
-  $("font-pick").disabled = ui.value === "off"
-  $("font-note").textContent = ui.value === "off" ? "Text font needs Sharp UI (1080p or 1440p)."
-    : set.uiFont ? `The game's text is drawn from ${fontName}.` : "Text is the PS2's lettering, redrawn larger."
-  $("ui-match").hidden = !low
-  $("ui-match").textContent = low ? `Match internal resolution (${ui.scale}x)` : "Match internal resolution"
 
   // settings page
   const kv = (box, rows) => { box.replaceChildren(); for (const [k, v] of rows) box.append(el("div", "k", k), el("div", "v", v)) }
@@ -323,9 +299,7 @@ $("physicsHz").onchange = (e) => change({ physicsHz: +e.target.value })
 $("raceGauge").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ raceGauge: b.dataset.value }) }
 $("gridCars").onchange = (e) => change({ gridCars: +e.target.value })
 $("display").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ fullscreen: b.dataset.full === "1" }) }
-for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
-$("uiUpscale").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ uiUpscale: b.dataset.value }) }
-$("uiFont").onchange = (e) => change({ uiFont: e.target.value })
+for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "sharpUi", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
 
 // ---- wheel page
 
@@ -354,11 +328,6 @@ function renderWheel() {
 }
 $("wheel").onchange = (e) => change({ wheel: e.target.value })
 for (const k of ["wheelRotation", "wheelDeadzone", "ffbGain", "ffbConstant", "ffbDamper", "ffbSpring"]) $(k).oninput = (e) => change({ [k]: +e.target.value })
-$("font-pick").onclick = () => guarded(async () => { clearTimeout(saveTimer); await call("save", state.settings); state = await call("font.pick"); render() })
-$("ui-match").onclick = () => {
-  const ui = state.options.uiUpscale.find((u) => u.value === state.settings.uiUpscale)
-  if (ui) change({ renderScale: Math.max(state.settings.renderScale, ui.scale) })
-}
 
 // ---- actions
 
