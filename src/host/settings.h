@@ -107,6 +107,9 @@ struct Settings
     // a DualSense's adaptive triggers in races: the brake's resistance and ABS, the throttle's wheelspin
     // (src/hal/iop_pad.cpp); GT4's own Vibration option turns them off too
     bool triggerEffects = true;
+    // stick_deadzone_left / _right = auto | 0..50: a controller stick's round deadzone, % of its travel. auto (-1):
+    // the controller's usual one (src/hal/iop_pad.cpp, StickDeadzone)
+    float stickDeadzoneLeft = -1.0f, stickDeadzoneRight = -1.0f;
     // the right stick (or J/L/I/K) turns the race camera: in-car about the eye, the chase views
     // round the car (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp); off for GT4's
     // right-stick throttle option

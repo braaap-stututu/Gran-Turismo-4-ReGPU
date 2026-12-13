@@ -480,7 +480,8 @@ uint16_t KeyboardButtons(int& steer)
 // A Cross, B Circle, X Square, Y Triangle (the face buttons by position), LB L1, RB R1, LT L2,
 // RT R2 (analog: their pressure as the DualShock 2's pressure-sensitive L2/R2, the button itself
 // pressed past a small deadzone), View/Back Select, Menu/Start Start, the stick
-// clicks L3/R3, the d-pad, both sticks (analog, a round deadzone at XInput's recommended sizes).
+// clicks L3/R3, the d-pad, both sticks (analog, a round deadzone: gt4.ini's stick_deadzone_*, else XInput's
+// recommended sizes).
 // GT4's own controller options then work as on the PS2 (the right stick for throttle/brake, say).
 // The first connected controller, while the game window has focus; never in hidden runs, and
 // GT4_XINPUT=0 turns it off. xinput1_4.dll (Windows 8 and later) or xinput9_1_0.dll, loaded when
@@ -519,6 +520,12 @@ void StickBytes(SHORT x, SHORT y, int deadzone, uint8_t& bx, uint8_t& by)
     bx = byte(std::clamp(fx * scale, -1.0, 1.0)), by = byte(std::clamp(fy * scale, -1.0, 1.0));
 }
 
+// A stick's deadzone: gt4.ini's (% of the travel), or with auto the controller's usual one
+int StickDeadzone(float percent, int usual)
+{
+    return percent < 0.0f ? usual : int(std::lround(percent * 327.67f));
+}
+
 XPad FromXInput(const XINPUT_GAMEPAD& g)
 {
     static const struct { WORD x; int bit; } kButtons[] = {
@@ -536,8 +543,8 @@ XPad FromXInput(const XINPUT_GAMEPAD& g)
         p.buttons |= 1u << 8; // L2
     if (p.r2)
         p.buttons |= 1u << 9; // R2
-    StickBytes(g.sThumbRX, g.sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, p.sticks[0], p.sticks[1]);
-    StickBytes(g.sThumbLX, g.sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, p.sticks[2], p.sticks[3]);
+    StickBytes(g.sThumbRX, g.sThumbRY, StickDeadzone(GetSettings().stickDeadzoneRight, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE), p.sticks[0], p.sticks[1]);
+    StickBytes(g.sThumbLX, g.sThumbLY, StickDeadzone(GetSettings().stickDeadzoneLeft, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE), p.sticks[2], p.sticks[3]);
     return p;
 }
 
@@ -611,8 +618,15 @@ bool PsPad(XPad& out)
     if (p.r2)
         p.buttons |= 1u << 9;
     const auto axis = [](uint8_t b) { return SHORT((int(b) - 128) * 32767 / (b < 128 ? 128 : 127)); };
-    StickBytes(axis(in.rx), SHORT(-axis(in.ry)), kPsDeadzone, p.sticks[0], p.sticks[1]);
-    StickBytes(axis(in.lx), SHORT(-axis(in.ly)), kPsDeadzone, p.sticks[2], p.sticks[3]);
+    StickBytes(axis(in.rx), SHORT(-axis(in.ry)), StickDeadzone(GetSettings().stickDeadzoneRight, kPsDeadzone), p.sticks[0], p.sticks[1]);
+    StickBytes(axis(in.lx), SHORT(-axis(in.ly)), StickDeadzone(GetSettings().stickDeadzoneLeft, kPsDeadzone), p.sticks[2], p.sticks[3]);
+    static const bool logged = getenv("GT4_PSPAD_LOG") != nullptr; // test runs
+    static uint8_t last[4] = {};
+    if (logged && memcmp(last, p.sticks, 4))
+    {
+        memcpy(last, p.sticks, 4);
+        Log("pad: sticks left %d,%d -> %d,%d, right %d,%d -> %d,%d", in.lx, in.ly, p.sticks[2], p.sticks[3], in.rx, in.ry, p.sticks[0], p.sticks[1]);
+    }
     out = p;
     return true;
 }

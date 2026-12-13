@@ -38,7 +38,7 @@ Ultrawide (21:9) at Special Stage Route 5:
 ## Status
 
 A playable beta. This page describes the next version: PlayStation controllers, the DualSense's trigger effects, the
-career lap multiplier and the car detail option aren't in 0.5.2. The
+career lap multiplier, and the car detail and stick deadzone options aren't in 0.5.2. The
 [release notes](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases) say what changed in each
 version. Parts of the game that haven't been played through yet will have bugs: please send them from the
 launcher's Report tab, or open an [issue](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues).
@@ -96,7 +96,8 @@ What works:
   handbrakes and button boxes work alongside it, and every control can be bound in the launcher's Wheel tab.
   See [docs/WHEELS.md](docs/WHEELS.md).
 - **Controllers, keyboard and mouse:** Xbox-style (XInput) controllers, the DualShock 4 and the DualSense, all
-  with analogue triggers; keyboard driving, and the mouse in the menus and the pause menu.
+  with analogue triggers; keyboard driving, and the mouse in the menus and the pause menu. The sticks' deadzones can
+  be set under Controller on the launcher's Enhancements tab.
 - **Ultracam:** an extra chase view in the style of Forza Motorsport's, after GT4's own in the change-view cycle.
   Its settings page opens from the race pause menu and changes the view live.
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off
@@ -279,6 +280,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `hud_map`, `hud_position`, `hud_lap`, `hud_clock`, `hud_lap_times`, `hud_speed`, `hud_revs`, `hud_gear`, `hud_g_meter`, `hud_tyres`, `hud_fuel`, `hud_aids`, `hud_pedals` | `true`, `false` | each part of the race HUD, shown or hidden |
 | `grid_cars` | 6 to 16 (default 6) | Extended Grid: cars in every race |
 | `lap_multiplier` | 1 to 10 (default 1) | Extended Grid: GT Mode events and championships run this many times their laps, to the nearest lap |
+| `stick_deadzone_left`, `stick_deadzone_right` | `auto` (default), or 0 to 50 | a controller stick's deadzone, in % of its travel; `auto` is about 25 for Xbox-style controllers and 10 for PlayStation ones |
 
 Ultracam's keys (its pause-menu page writes them; values outside the ranges are clamped):
 

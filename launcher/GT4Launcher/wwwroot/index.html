@@ -239,6 +239,18 @@
         <div><div class="toggle-title">Trigger effects</div><div class="toggle-sub">A DualSense's brake and throttle, in races</div></div>
         <button class="switch" id="triggerEffects" role="switch"></button>
       </div>
+      <div class="toggle-row" data-tip="How far a stick moves from its centre before the game sees it. Off: the usual size for your controller, about 25 % of the travel for an Xbox-style one and 10 % for a DualShock 4 or DualSense. Past the deadzone, the rest of the travel still gives the full range. Works in GT4 and Spec II; takes effect the next time the game starts.">
+        <div><div class="toggle-title">Custom stick deadzones</div><div class="toggle-sub" id="stickDeadzones-sub"></div></div>
+        <button class="switch" id="stickDeadzones" role="switch"></button>
+      </div>
+      <label class="field range-field" data-tip="The left stick steers. Lower it if the car is slow to react to small movements; raise it if the car drifts to one side with the stick let go.">
+        <span>Left stick <b id="stickDeadzoneLeft-v"></b></span>
+        <input type="range" id="stickDeadzoneLeft" min="0" max="50" step="1">
+      </label>
+      <label class="field range-field" data-tip="The right stick looks around in races. Raise it if the camera moves by itself.">
+        <span>Right stick <b id="stickDeadzoneRight-v"></b></span>
+        <input type="range" id="stickDeadzoneRight" min="0" max="50" step="1">
+      </label>
     </section>
   </main>
 

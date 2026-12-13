@@ -216,6 +216,16 @@ function render() {
   renderWheel()
 
   // enhancements page
+  const custom = set.stickDeadzoneLeft >= 0 || set.stickDeadzoneRight >= 0 // (one left at auto by hand: shown at the start size)
+  $("stickDeadzones").classList.toggle("on", custom)
+  $("stickDeadzones-sub").textContent = custom ? "Set below, in percent of the stick's travel" : "Off: the usual size for your controller"
+  for (const k of ["stickDeadzoneLeft", "stickDeadzoneRight"]) {
+    const v = set[k] >= 0 ? set[k] : stickDeadzoneStart
+    $(k).disabled = !custom
+    $(k).closest("label").hidden = !custom
+    if (document.activeElement !== $(k)) $(k).value = v
+    $(k + "-v").textContent = set[k] >= 0 ? v + " %" : "auto"
+  }
   const gauges = $("raceGauge")
   if (gauges.children.length !== o.raceGauges.length)
     gauges.replaceChildren(...o.raceGauges.map((g) => {
@@ -288,6 +298,7 @@ function markdown(text) {
 // ---- settings changes
 
 let saveTimer = 0
+const stickDeadzoneStart = 15 // where the sliders start when the custom deadzones are turned on
 function change(patch) {
   Object.assign(state.settings, patch)
   render()
@@ -303,6 +314,11 @@ $("physicsHz").onchange = (e) => change({ physicsHz: +e.target.value })
 $("raceGauge").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ raceGauge: b.dataset.value }) }
 $("gridCars").onchange = (e) => change({ gridCars: +e.target.value })
 $("lapMultiplier").onchange = (e) => change({ lapMultiplier: +e.target.value })
+$("stickDeadzones").onclick = () => {
+  const s = state.settings, v = s.stickDeadzoneLeft >= 0 || s.stickDeadzoneRight >= 0 ? -1 : stickDeadzoneStart
+  change({ stickDeadzoneLeft: v, stickDeadzoneRight: v })
+}
+for (const k of ["stickDeadzoneLeft", "stickDeadzoneRight"]) $(k).oninput = (e) => change({ [k]: +e.target.value })
 $("display").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ fullscreen: b.dataset.full === "1" }) }
 for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
 

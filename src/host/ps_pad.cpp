@@ -301,6 +301,9 @@ bool Find(Device& d)
         // only Sony's are opened: vid_054c by USB, vid&0002054c by Bluetooth
         std::wstring path = detail->DevicePath;
         std::transform(path.begin(), path.end(), path.begin(), [](wchar_t c) { return c >= L'A' && c <= L'Z' ? wchar_t(c + 32) : c; });
+        static const std::wstring only = [] { const char* e = getenv("GT4_PSPAD_PID"); return e ? L"pid_" + std::wstring(e, e + strlen(e)) : std::wstring(); }();
+        if (!only.empty() && path.find(only) == std::wstring::npos)
+            continue; // (GT4_PSPAD_PID=05c4: test runs with a virtual controller beside a real one)
         if (path.find(L"vid_054c") != std::wstring::npos || path.find(L"vid&0002054c") != std::wstring::npos)
             found = Open(detail->DevicePath, d);
     }

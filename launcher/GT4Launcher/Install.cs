@@ -74,6 +74,10 @@ public sealed class GameSettings
     public bool Deflicker { get; set; }
     /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
     public bool TriggerEffects { get; set; } = true;
+    /// <summary>Enhancements, Controller: the sticks' deadzones, % of their travel; -1 is each controller's usual one
+    /// (stick_deadzone_left / _right = auto | 0..50).</summary>
+    public double StickDeadzoneLeft { get; set; } = -1;
+    public double StickDeadzoneRight { get; set; } = -1;
     /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
     public bool ClearSound { get; set; }
     /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
@@ -142,6 +146,8 @@ public sealed class GameSettings
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
                 case "trigger_effects": s.TriggerEffects = Bool(v); break;
+                case "stick_deadzone_left": s.StickDeadzoneLeft = Num(v, 0, 50, -1); break;
+                case "stick_deadzone_right": s.StickDeadzoneRight = Num(v, 0, 50, -1); break;
                 case "sound_filter": s.ClearSound = v == "clear"; break;
                 case "sharp_ui": s.SharpUi = Bool(v); break;
                 case "ui_upscale": s.UiUpscale = Options.UiUpscaleOf(v); break;
@@ -202,6 +208,8 @@ public sealed class GameSettings
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
             ("trigger_effects", B(TriggerEffects)),
+            ("stick_deadzone_left", StickDeadzoneLeft < 0 ? "auto" : N(Math.Clamp(StickDeadzoneLeft, 0, 50))),
+            ("stick_deadzone_right", StickDeadzoneRight < 0 ? "auto" : N(Math.Clamp(StickDeadzoneRight, 0, 50))),
             ("sound_filter", ClearSound ? "clear" : "ps2"),
             ("sharp_ui", B(SharpUi)),
             ("ui_upscale", Options.UiUpscaleOf(UiUpscale)),

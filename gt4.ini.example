@@ -26,6 +26,10 @@ texture_packs = true
 sharp_ui = true
 # a DualSense's triggers in races: brake resistance, ABS and wheelspin
 trigger_effects = true
+# the controller sticks' deadzones, in % of their travel (0 to 50); auto: the usual size for the controller
+# (about 25 for an Xbox-style one, 10 for a DualShock 4 or DualSense)
+stick_deadzone_left = auto
+stick_deadzone_right = auto
 # the sound effects' and engines' filter: ps2 (the PS2's own, soft) or clear (sharper highs than a PS2 plays)
 sound_filter = ps2
 # the older upscaler, unfinished: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
