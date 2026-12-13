@@ -47,11 +47,14 @@ extern "C" void GTSOUNDINSTRUMENTJAM__structor_0(int idx)
     func_005A5A30(buf2, 0x70, musicSuffixFormat, buf, sequenceSuffix);
     func_004AE6B0(&r, buf2);
     func_004AE268(&r2, buf2, D_008468D0.f10, r.w[2], 1);
-    /* GT4 port: with extra songs for this page, every other opening plays one of those. The game's
-       song just played stepped t->c on; the extra song takes the same place in its own list. */
+    /* GT4 port: with extra songs for this page, some openings play one of those. t->c is the page's
+       next song, stepped on by whatever played last: the game's list and the extra one each keep
+       their own place in it. */
+    static int place[10][2], played[10];
     int extra = gt4_music_extra(t->name, (void *)D_008468D0.f10);
-    if (extra && t->c > 0)
-        t->c--;
+    place[idx][played[idx]] = t->c;
+    t->c = place[idx][extra];
+    played[idx] = extra;
     func_004627B0(D_008468D0.fC, 0x2800);
     func_00462798(0xAC000);
     GTSOUNDINSTRUMENTJAM__structor_1(&jam);

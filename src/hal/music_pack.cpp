@@ -1,12 +1,14 @@
 // Extra songs for the menu pages. The game loads one .sqt (songs) and one .ins (instruments) per
 // page and steps to the page's next song each time the page opens. A second pair in the "music"
-// folder takes every other opening: the game's song, the extra one, the game's next song ...
+// folder shares the openings. Several extra songs take turns with the game's: the game's song, the
+// extra one, the game's next song ... A single extra song (Home) or the game's is picked at random.
 // The page loader (src/game/override/engine/unit_00457510/GTSOUNDINSTRUMENTJAM__structor_0.cpp)
 // asks here; the two banks are never in sound RAM together, so each can be as big as the page allows.
 #include "hal/music_pack.h"
 
 #include <cstdint>
 #include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -28,6 +30,8 @@ struct Pack
     std::string page;
     std::vector<uint8_t> sqt, ins;
     bool next = false; // the page's next opening plays the extra song
+    bool last = false; // what the last opening played, and how many times running
+    int run = 0;
 };
 std::vector<Pack> g_packs;
 
@@ -100,7 +104,7 @@ void hal::MusicPackStart(const std::filesystem::path& dir)
         if (const char* why = Problem(p))
             Log("music: %s skipped: %s", p.page.c_str(), why);
         else
-            Log("music: %u extra songs for the %s page", U32(p.sqt, 4) + 1, p.page.c_str()), g_packs.push_back(std::move(p));
+            Log("music: %u extra song(s) for the %s page", U32(p.sqt, 4) + 1, p.page.c_str()), g_packs.push_back(std::move(p));
     }
 }
 
@@ -109,9 +113,21 @@ extern "C" int gt4_music_extra(const char* page, void* sqt)
 {
     Pack* p = Find(page);
     if (!p)
+    {
+        Log("music: %s page", page);
         return 0;
-    const bool extra = p->next;
+    }
+    bool extra = p->next;
     p->next = !extra;
+    if (U32(p->sqt, 4) == 0)
+    {
+        // a coin toss, but never the same song more than three times running
+        static std::minstd_rand rng{ uint32_t(GetTickCount64()) };
+        extra = p->run >= 3 ? !p->last : (rng() >> 8 & 1) != 0;
+        p->run = extra == p->last ? p->run + 1 : 1;
+        p->last = extra;
+    }
+    Log("music: %s page: %s", page, extra ? "extra song" : "the game's song");
     if (extra)
         memcpy(sqt, p->sqt.data(), p->sqt.size());
     return extra;
