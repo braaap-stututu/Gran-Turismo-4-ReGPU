@@ -106,7 +106,7 @@ uint32_t ParseUiUpscale(std::string v)
 uint32_t ParseCarDetail(std::string v)
 {
     std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    return v == "high" ? 1 : v == "ultra" ? 2 : 0;
+    return v == "original" ? 0 : v == "ultra" ? 2 : 1;
 }
 
 uint32_t ParseRaceGauge(std::string v)

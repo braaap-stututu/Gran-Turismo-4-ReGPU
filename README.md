@@ -67,8 +67,8 @@ What works:
   between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
   in-between pictures too, and the game still runs at its own speed.
 - **Car detail:** GT4 swaps rival cars for simpler models from about 8 metres away. High keeps the detailed ones three
-  times as far, Ultra ten times (it costs speed with a big grid). Original by default; on the in-game ReGPU Graphics
-  screen or in the launcher. Not in Spec II yet.
+  times as far, Ultra ten times (it costs speed with a big grid). High by default; change it on the in-game ReGPU
+  Graphics screen or in the launcher. Not in Spec II yet.
 - **Texture packs made for PCSX2:** put a pack's folder (`SCUS-97328`, or its `replacements` folder) in a folder named
   `textures` beside `gt4pc.exe`. PNG, JPG and DDS pictures are read. **Texture packs** on the in-game ReGPU Graphics
   screen or in the launcher turns them off.
@@ -272,7 +272,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | Key | Values | |
 |---|---|---|
 | `render_scale` | 1 to 6 | internal resolution, times the PS2's 640x448 |
-| `car_detail` | `original` (default), `high`, `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
+| `car_detail` | `original`, `high` (default), `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
 | `physics_hz` | 60 to 960, a multiple of 60 (default 360) | car physics steps a second; above 60, races run uncapped |
 | `ultrawide` | `true`, `false` | races fill a screen wider than 16:9 |
 | `race_gauge` | `original`, `console`, `sweep`, `heritage` | the chase view's revs, gear and speed: GT4's digital readout or an analogue gauge |

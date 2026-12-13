@@ -69,7 +69,7 @@ public sealed class GameSettings
     public bool Clarity { get; set; } = true;
     public bool TexturePacks { get; set; } = true;
     /// <summary>Graphics, Car detail: how far away race cars keep their detailed models (car_detail; src/host/settings.h).</summary>
-    public string CarDetail { get; set; } = "original";
+    public string CarDetail { get; set; } = "high";
     public bool Ultrawide { get; set; } = true;
     public bool Deflicker { get; set; }
     /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
@@ -288,7 +288,7 @@ public static class Options
     /// <summary>How far away race cars keep their detailed models (car_detail).</summary>
     public static readonly (string Value, string Name)[] CarDetails = [("original", "Original (PS2)"), ("high", "High"), ("ultra", "Ultra")];
     public static string CarDetailOf(string v) =>
-        CarDetails.Select(d => d.Value).FirstOrDefault(d => d == v.Trim().ToLowerInvariant()) ?? "original";
+        CarDetails.Select(d => d.Value).FirstOrDefault(d => d == v.Trim().ToLowerInvariant()) ?? "high";
     /// <summary>The chase view's gauges (race_gauge); each has a preview, wwwroot/gauge_(value).jpg.</summary>
     public static readonly (string Value, string Name, string About)[] RaceGauges =
         [("original", "Original", "GT4's own digital readout"), ("console", "Console", "A smoked dial with a gear console"),

@@ -18,7 +18,7 @@ physics_hz = 360
 render_scale = 1.0
 # how far away race cars keep their detailed models: original (GT4's own distances), high (3 times them) or
 # ultra (10 times; costs speed with a big grid)
-car_detail = original
+car_detail = high
 # texture packs made for PCSX2: put the pack's folder (SCUS-97328, or its replacements folder) in a folder
 # named textures beside gt4pc.exe
 texture_packs = true

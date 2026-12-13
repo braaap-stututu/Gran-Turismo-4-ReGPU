@@ -91,8 +91,8 @@ struct Settings
     // Texture packs made for PCSX2, from the textures folder beside the exe (src/hal/texpack.h)
     bool texturePacks = true;
     // car_detail = original | high | ultra: how far away race cars keep their detailed models, GT4's own distances,
-    // three times them, or ten (src/game/runtime/car_detail.c); GT4_CAR_DETAIL overrides it
-    uint32_t carDetail = 0;
+    // three times them (the default: no measurable cost), or ten (src/game/runtime/car_detail.c); GT4_CAR_DETAIL overrides it
+    uint32_t carDetail = 1;
     float renderScale = 1.0f; // internal resolution relative to the output (GS targets scale with it)
     // Clarity: GT4's full-screen passes (the field copy, the colour curves) read every sample of the
     // upscaled targets instead of one per GS pixel, and the picture reaches the window filtered
