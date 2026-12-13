@@ -64,6 +64,11 @@ Trace g_trace;
 
 // The conductor is RaceBase+0x70 (func_0034DB30's self); frame is the port's simulation frame count.
 extern "C" void gt4_watch_set(unsigned addr); // main.cpp
+#if GT4_SPECII // (races of six)
+static void* gt4_grid_slot(void* base, unsigned off, unsigned stride, int i) { return static_cast<uint8_t*>(base) + off + unsigned(i) * stride; }
+#else
+extern "C" void* gt4_grid_slot(void* base, unsigned off, unsigned stride, int i); // src/game/runtime/grid_ext.c
+#endif
 
 extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
 {
@@ -120,7 +125,7 @@ extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
     const uint8_t* c = (const uint8_t*)conductor;
     int32_t count;
     memcpy(&count, c + kCountOff, 4);
-    if (count < 0 || count > 8)
+    if (count < 0 || count > 32) // (GT4_GRID_MAX)
         count = 0;
     const uint32_t head[4] = {0x52544850u /* PHTR */, frame, (uint32_t)count, kEntrantSize};
     const size_t rec = sizeof head + kClockSize + (size_t)count * kEntrantSize;
@@ -130,7 +135,9 @@ extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
     t.buf.resize(at + sizeof head + kClockSize + (size_t)count * kEntrantSize);
     memcpy(t.buf.data() + at, head, sizeof head);
     memcpy(t.buf.data() + at + sizeof head, c + kClockBase, kClockSize);
-    memcpy(t.buf.data() + at + sizeof head + kClockSize, c + kEntrantBase, (size_t)count * kEntrantSize);
+    for (int i = 0; i < count; i++) // (cars past the sixth are in the grid's overflow storage)
+        memcpy(t.buf.data() + at + sizeof head + kClockSize + (size_t)i * kEntrantSize,
+               gt4_grid_slot(const_cast<void*>(conductor), kEntrantBase, kEntrantSize, i), kEntrantSize);
     if (++t.frames >= t.limit)
         t.Flush();
     if (t.frames == t.limit)

@@ -25,6 +25,7 @@ void func_0045ECB0(void *,int);
 void func_0045F340(void *);
 void func_0045FAD0(void *,int);
 extern int gt4port_phys_tick, gt4port_phys_last, gt4port_phys_div; /* func_0034DB30 */
+extern int gt4port_phys_ai_div; /* func_0034DB30: the computer cars' ticks this frame (grid > 6 cars: fewer) */
 static float g_impact[GT4_GRID_MAX]; /* the frame's impact so far, per item */
 static int g_contact[GT4_GRID_MAX][2]; /* the frame's last car and wall contact (item+0x43C/+0x440), per item */
 /* GT4 port: grid > 6 cars: item i >= 6 lives in overflow storage (keyed by its conductor offset 0xDA78) */
@@ -40,7 +41,12 @@ void func_0045BB60(Obj *p) {
  float finalTime=1.0f;
  int i,j;
  for(i=0;i<count;i++) {
-  func_0045C488(gt4_item(p,i),func_0045B8A8(p,i)->value);
+  /* port: this pass moves every car, and runs on every tick of the frame, so each car moves a tick's
+     share. A computer car with fewer ticks of its own has a longer step (+0x54C): its full step here moved
+     it that many times too far (three times, at 360 Hz) */
+  float step=func_0045B8A8(p,i)->value;
+  if(i!=0 && gt4port_phys_ai_div!=gt4port_phys_div) step=step*(float)gt4port_phys_ai_div/(float)gt4port_phys_div;
+  func_0045C488(gt4_item(p,i),step);
   func_0045C530(gt4_item(p,i),func_00343BF0(func_0045B8A8(p,i))==0);
  }
  for(int pass=0;pass<2;pass++) {
