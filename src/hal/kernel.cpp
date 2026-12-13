@@ -181,6 +181,17 @@ int PickReady()
 
 void RunHandlers(uint32_t causes);
 
+// The calling game thread has interrupts off (di): nothing may be delivered on it until its ei. The game
+// guards its lists so, and one such lock (Spec II 0x00522A40) counts its nesting in the object: a handler's
+// wake-up that switched threads inside it left a thread's interrupts off for good, after which all its
+// locks and waits did nothing. Retail's native code has no di to ask.
+#if GT4_SPECII
+extern "C" int gt4s_interrupts_off(void); // src/specii/rt/specii_rt.c
+bool InterruptsOff() { return gt4s_interrupts_off() != 0; }
+#else
+constexpr bool InterruptsOff() { return false; }
+#endif
+
 // Give the CPU to the best ready thread and, if that is not `self`, wait until `self` is chosen
 // again. `self` must already be in its new state (ready, waiting, ...). Releases every level of g_k this thread holds while it waits.
 void Reschedule(int self)
@@ -195,7 +206,7 @@ void Reschedule(int self)
     }
     for (;;)
     {
-        if (g_pendingIntc && !g_inHandler)
+        if (g_pendingIntc && !g_inHandler && !(self && g_threads[self].status == kRun && InterruptsOff()))
         {
             const uint32_t c = g_pendingIntc;
             g_pendingIntc = 0;
@@ -1094,16 +1105,17 @@ extern "C" int gt4_syscall(int number, int a0, int a1, int a2, int a3)
     g_syscallCount[number & 0xFF]++;
     g_lastCaller[number & 0xFF] = uint32_t(uintptr_t(_ReturnAddress()));
     KLock lock;
-    if (g_pendingIntc && !g_inHandler)
+    const bool deliver = !g_inHandler && !InterruptsOff();
+    if (g_pendingIntc && deliver)
     {
         const uint32_t c = std::exchange(g_pendingIntc, 0);
         RunHandlers(c & 0x7FFFFFFF);
         if (c & 0x80000000u)
             RunAlarms();
     }
-    if (g_pendingDmac && !g_inHandler)
+    if (g_pendingDmac && deliver)
         RunDmacHandlers(std::exchange(g_pendingDmac, 0));
-    if (!g_sifDone.empty() && !g_inHandler)
+    if (!g_sifDone.empty() && deliver)
         RunSifCallbacks();
     const int r = Dispatch(number, a0, a1, a2, a3);
     if (g_needResched && !g_inHandler && g_current)
@@ -1155,6 +1167,8 @@ void KernelPoll()
     const Thread& me = g_threads[g_current];
     if (!me.host || me.hostTid != GetCurrentThreadId())
         return; // not the running game thread (a device thread, or a thread waiting its turn)
+    if (InterruptsOff())
+        return;
     if (g_pendingIntc)
     {
         const uint32_t c = std::exchange(g_pendingIntc, 0);

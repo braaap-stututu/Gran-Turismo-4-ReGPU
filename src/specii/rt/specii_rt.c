@@ -20,6 +20,7 @@ extern void *gt4s_tls_get(void);
 extern void gt4s_tls_set(void *p);
 extern uint32_t gt4s_alloc_guest(uint32_t bytes); /* zeroed host memory below 4 GB, 16-byte aligned */
 extern uint32_t gt4s_cop0_count(void);
+extern void gt4_kernel_poll(void);
 extern void gt4s_fatal(const char *what, uint32_t a, uint32_t b);
 
 #define GT4S_GP 0x0073C1F0u /* the image's $gp (0x0065FBB8) */
@@ -80,6 +81,7 @@ uint32_t gt4s_host_call(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint
     }
     EeCtx save;
     __builtin_memcpy(&save, c, sizeof save);
+    const uint32_t di = ((RtState *)c->host)->di;
     GP(4) = SX(a0);
     GP(5) = SX(a1);
     GP(6) = SX(a2);
@@ -90,6 +92,7 @@ uint32_t gt4s_host_call(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint
     gt4s_call(c, fn);
     const uint32_t v0 = G32(2);
     __builtin_memcpy(c, &save, sizeof save);
+    ((RtState *)c->host)->di = di; /* handlers end in ei */
     return v0;
 }
 
@@ -227,16 +230,26 @@ uint32_t gt4s_mfc0(EeCtx *c, uint32_t reg)
     }
 }
 
+/* The kernel asks before it runs interrupt handlers on a game thread (kernel.cpp): with the thread's
+   interrupts off they wait, as on the PS2. */
+int gt4s_interrupts_off(void)
+{
+    const EeCtx *c = (const EeCtx *)gt4s_tls_get();
+    return c && ((const RtState *)c->host)->di;
+}
+
 void gt4s_mtc0(EeCtx *c, uint32_t reg, uint32_t value) { (void)c; (void)reg; (void)value; }
-/* ei / di only flip Status.EIE as the game reads it back (interrupts are the kernel's: kernel.cpp runs
-   handlers at kernel entries and on its timer); eret, tlb*: nothing to do natively */
+/* ei / di flip Status.EIE as the game reads it back, and kernel.cpp runs no handler on a thread that has
+   it cleared; eret, tlb*: nothing to do natively */
 void gt4s_cop0(EeCtx *c, uint32_t pc, uint32_t word)
 {
     (void)pc;
     if (word == 0x42000039u)
         ((RtState *)c->host)->di = 1;
-    else if (word == 0x42000038u)
+    else if (word == 0x42000038u && ((RtState *)c->host)->di) {
         ((RtState *)c->host)->di = 0;
+        gt4_kernel_poll(); /* what waited meanwhile comes now */
+    }
 }
 
 /* VU0 micro mode on the shared register file: the macro-mode registers live in the context, the
@@ -313,7 +326,6 @@ void gt4s_describe_host(uint32_t tid)
 
 /* E_SPIN: a thread polling memory or a device register. Interrupts run at kernel calls here, so a poll
    without one would hold off the VBLANK and every other handler it may be waiting on. */
-extern void gt4_kernel_poll(void);
 void gt4s_spin(EeCtx *c)
 {
     (void)c;
