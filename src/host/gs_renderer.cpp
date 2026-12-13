@@ -3287,7 +3287,13 @@ void PrepareTextures(const hal::GsFrame& f, ID3D12GraphicsCommandList* list)
 
 // A primitive's vertices (DrawPicture's): its run's state, then each built where the run's draw
 // reads them, once the runs are all recorded (across the workers)
-struct VertexRun { float fbW, fbH, zmax, s, sy; bool textured, memAligned; float room; }; // room: texels more to draw round a sprite (HudArt)
+// A 3D layer drawn over a surface already there (GEQUAL, no depth write) is tested this many units of
+// the 24-bit Z nearer. The game transforms the road twice, its picture and then the detail that
+// brightens it, and the two depths come out up to 3 units apart at Laguna Seca, 9 at Seattle: where
+// the second fell behind, the far road showed dark streaks, others each picture. (12 units are
+// under 0.1% of the distance at Z 15000, where they showed.)
+constexpr float kLayerNear = 12.0f;
+struct VertexRun { float fbW, fbH, zmax, s, sy; bool textured, memAligned; float room, zNear; }; // room: texels more to draw round a sprite (HudArt); zNear: depth units nearer (kLayerNear)
 struct VertexJob { uint32_t prim, at, run; };
 void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& r, Vertex* vb)
 {
@@ -3395,7 +3401,7 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             }
             const ByteF& bf = g_byteF;
             Vertex* o = vb + k;
-            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, U32ToFloat(v.z) * iz, 1.0f));
+            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, (U32ToFloat(v.z) + r.zNear) * iz, 1.0f));
             _mm_storeu_ps(&o->r, _mm_setr_ps(bf.c[c.rgba & 0xFF], bf.c[(c.rgba >> 8) & 0xFF], bf.c[(c.rgba >> 16) & 0xFF], bf.a[c.rgba >> 24]));
             _mm_storeu_ps(&o->u, _mm_setr_ps(u * su, t * sv, w, tx));
             o->fog = fge ? float(v.fog) / 255.0f : -1.0f;
@@ -3421,7 +3427,7 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             }
             const ByteF& bf = g_byteF;
             Vertex* o = vb + k;
-            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, U32ToFloat(v.z) * iz, 1.0f));
+            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, (U32ToFloat(v.z) + r.zNear) * iz, 1.0f));
             _mm_storeu_ps(&o->r, _mm_setr_ps(bf.c[c.rgba & 0xFF], bf.c[(c.rgba >> 8) & 0xFF], bf.c[(c.rgba >> 16) & 0xFF], bf.a[c.rgba >> 24]));
             _mm_storeu_ps(&o->u, _mm_setr_ps(u * su, t * sv, q, tx));
             o->fog = fge ? float(v.fog) / 255.0f : -1.0f;
@@ -4466,7 +4472,9 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 PresenterGpuMark((uint32_t(textured) | uint32_t(blend) << 1 | uint32_t(shaderBlend) << 2 | uint32_t(dc || dcBox) << 3 | uint32_t(mem) << 4 |
                                   uint32_t(fb != nullptr) << 5 | uint32_t(p0.type & 7) << 6 | uint32_t(date) << 9 | uint32_t(zte) << 10 | uint32_t(selfTex) << 11) << 16 | (fbp & 0xFFFF));
             const uint32_t run = uint32_t(g_vertexRuns.size());
-            g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned, hudRoom });
+            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : kLayerNear; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
+            const bool layer = p0.batch && p0.type >= 3 && p0.type <= 5 && ztst == 2 && !zwrite && zpsm == 1;
+            g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned, hudRoom, layer ? layerNear : 0.0f });
             // the last 6 vertices are the present quad's (a merged frame filled the buffer to the end and
             // the quad was written past it)
             for (; j < f.prims.size() && used + 12 <= kMaxVertices; j++)
@@ -4531,8 +4539,9 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     WritePng(nm, tx.w, tx.h, px);
                 }
                 // GT4_PRIMLOG_VERTS=tbp: every vertex of the runs textured from that base (x, y, z, s, t, q, colour, fog, PRIM)
-                static const int vertsTbp = getenv("GT4_PRIMLOG_VERTS") ? atoi(getenv("GT4_PRIMLOG_VERTS")) : -1;
-                if ((textured && int(p0.tex0 & 0x3FFF) == vertsTbp) || pix[0] >= 0 || vertsAlpha >= 0)
+                static const int vertsTbp = getenv("GT4_PRIMLOG_VERTS") ? atoi(getenv("GT4_PRIMLOG_VERTS")) : -1; // (tbp,tbp: a second one, to compare two passes; -2: every 3D run)
+                static const int vertsTbp2 = getenv("GT4_PRIMLOG_VERTS") && strchr(getenv("GT4_PRIMLOG_VERTS"), ',') ? atoi(strchr(getenv("GT4_PRIMLOG_VERTS"), ',') + 1) : -1;
+                if ((vertsTbp == -2 && p0.batch) || (textured && (int(p0.tex0 & 0x3FFF) == vertsTbp || int(p0.tex0 & 0x3FFF) == vertsTbp2)) || pix[0] >= 0 || vertsAlpha >= 0)
                     for (size_t k = i; k < j; k++)
                         for (int n = 0; n < f.prims[k].count && (pix[0] < 0 || covers(f.prims[k])); n++)
                         {
