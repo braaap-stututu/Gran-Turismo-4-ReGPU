@@ -229,11 +229,17 @@ float4 Sampled(float2 uv, float q) {
             lo = max(lo, float2(cut & 2047) * 0.5 - 1.0), hi = min(hi, float2(cut >> 11) * 0.5 - 1.0);
         }
         lo = lo * floor(m6.x) + 0.5, hi = hi * floor(m6.x) - 0.5;
+        const bool live = frac(m6.x) > 0.4 && frac(m6.x) < 0.6; // its colours are in t1: hud_art.h
+        float2 lanes = 1;
+        if (live)
+            pal.GetDimensions(lanes.x, lanes.y);
         float4 acc = 0;
         float3 clear = 0; // (the tyres go into a picture of the game's own first, smoothed on the screen: a clear texel's colour counts)
         for (int ty = 0; ty < n.y; ty++)
             for (int tx = 0; tx < n.x; tx++) {
-                const float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / whole, 0);
+                float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / whole, 0);
+                if (live)
+                    c.rgb = pal.SampleLevel(sampL, (float2(c.g * 40.0, c.b * (255.0 / 32.0)) + 0.5) / lanes, 0).rgb * c.r;
                 acc += float4(c.rgb * c.a, c.a), clear += c.rgb;
             }
         return acc.a > 0.0 ? float4(acc.rgb / acc.a, acc.a / float(n.x * n.y)) : float4(clear / float(n.x * n.y), 0.0);
@@ -4060,7 +4066,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // the race HUD's pictures redrawn as shapes (hud_art.h; the fraction marks them for the shader)
             float hudRoom = 0;
             int hudSome = 0;
-            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, p0.type == 6, hudRoom, hudSome) : nullptr;
+            const hal::GsTexture* hudLive = nullptr;
+            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, p0.type == 6, hudRoom, hudSome, hudLive) : nullptr;
             // (text with any character that is not redrawn keeps the game's own throughout: the two do not mix in a line)
             if (hud && hudSome)
                 for (size_t k = i; hud && k < f.prims.size() && f.prims[k].tex == p0.tex && f.prims[k].tex0 == p0.tex0 && ((f.prims[k].prim >> 4) & 1); k++)
@@ -4072,7 +4079,11 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         hud = nullptr, hudRoom = 0;
                 }
             if (hud)
+            {
                 srv = TextureFor(*hud, list), uiScale = float(hal::kHudArtScale) + (hudRoom > 0 ? 0.75f : 0.25f);
+                if (hudLive)
+                    uiBase = TextureFor(*hudLive, list), uiScale = float(hal::kHudArtScale) + 0.5f;
+            }
             else if (const UINT up = UiUpscale(); up > 1 && srv && !mem && !fb && textured && p0.tex >= 0 && UiArt(p0) && ((p0.tex0 >> 20) & 0x3F) != 0x3F) // (a race gauge's picture, dial_art.h, is sharp already)
                 if (const UINT hs = UpscaledFor(*f.textures[p0.tex], p0.tex0, srv, list, up))
                     uiBase = srv, srv = hs, uiScale = float(up);
@@ -4310,7 +4321,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               float((p0.tex1 >> 5) & 1), (((p0.tex1 >> 6) & 7) == 1 || ((p0.tex1 >> 6) & 7) >= 4) ? 1.0f : 0.0f,
                                               float(p0.tex1 & 1), float(int32_t(uint32_t(p0.tex1 >> 32) << 20) >> 20) / 16.0f,
                                               // m6: a render target bound whole: its GS size (the UVs' unit), on; TEST.DATE (1 + DATM). Else
-                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter, or three with room round the sprites)
+                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter, three with room round the sprites, or a half with live colours)
                                               fb ? float(fb->w) : uiScale, float(fb ? fb->h : kTargetH), fb ? (fbAb ? 2.0f : 1.0f) : 0.0f, date ? 1.0f + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
                                               GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (((p0.alpha >> 32) & 0xFF) << 9)) : FloorBias(eq, p0.alpha) };

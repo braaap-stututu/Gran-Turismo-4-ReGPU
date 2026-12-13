@@ -1458,11 +1458,230 @@ void CourseMap(const std::vector<uint32_t>& px, int tw, int w, int h, GsTexture&
         }
 }
 
+// ---- the hybrid's panel (the Prius has it in place of the gauges): a bar with the speed's and the fuel's units, two
+// warning lamps, and the monitor, which shows where the power goes
+
+// a box's distance, round its corners outside it (negative inside); with corners of radius r
+float BoxAway(const Box& b, float x, float y, float r = 0)
+{
+    const float dx = std::fabs(x - (b.x0 + b.x1) / 2) - (b.x1 - b.x0) / 2 + r, dy = std::fabs(y - (b.y0 + b.y1) / 2) - (b.y1 - b.y0) / 2 + r;
+    return Length(std::max(dx, 0.0f), std::max(dy, 0.0f)) + std::min(std::max(dx, dy), 0.0f) - r;
+}
+// a line's, `wide` across, its ends round
+float LineAway(const Point& a, const Point& b, float wide, float x, float y)
+{
+    const float lx = b.x - a.x, ly = b.y - a.y, k = std::clamp(((x - a.x) * lx + (y - a.y) * ly) / (lx * lx + ly * ly), 0.0f, 1.0f);
+    return Length(x - a.x - k * lx, y - a.y - k * ly) - wide / 2;
+}
+// a triangle's that points along x: its flat side at x0, its point at x1, `half` high to each side of y = middle
+float ArrowAway(float x0, float x1, float middle, float half, float x, float y)
+{
+    const float long_ = std::fabs(x1 - x0), u = x1 > x0 ? x - x0 : x0 - x, v = std::fabs(y - middle), side = Length(long_, half);
+    const float slope = (half * u + long_ * v - half * long_) / side; // from its slanting side's line
+    if (u <= long_ && slope <= 0 && u >= 0)
+        return std::max(-u, slope);
+    return std::min(LineAway({ 0, half }, { long_, 0 }, 0, u, v), LineAway({ 0, 0 }, { 0, half }, 0, u, v));
+}
+
+// the bar: the unit of each number on it, a fuel pump, and the dark behind them, which fades out downwards
+const std::vector<Stroke> kPriusMph{
+    { { { 112.5f, 30.76f }, { 112.5f, 23.5f, 1.3f }, { 120.5f, 23.5f, 1.3f }, { 120.5f, 30.76f } }, kAnywhere }, // m
+    { { { 116.62f, 23.5f }, { 116.62f, 30.76f } }, kAnywhere },
+    { { { 123.75f, 33.1f }, { 123.75f, 23.5f, 1.3f }, { 129.25f, 23.5f, 1.3f }, { 129.25f, 30, 1.3f }, { 123.75f, 30 } }, kAnywhere }, // p
+    { { { 132.5f, 20 }, { 132.5f, 30.76f } }, kAnywhere }, // h
+    { { { 132.5f, 23.5f }, { 138, 23.5f, 1.3f }, { 138, 30.76f } }, kAnywhere },
+    { { { 265.5f, 30.76f }, { 265.5f, 23.5f, 1.3f }, { 273.5f, 23.5f, 1.3f }, { 273.5f, 30.76f } }, kAnywhere }, // m
+    { { { 269.5f, 23.5f }, { 269.5f, 30.76f } }, kAnywhere },
+    { { { 276.75f, 33.1f }, { 276.75f, 23.5f, 1.3f }, { 282.25f, 23.5f, 1.3f }, { 282.25f, 30, 1.3f }, { 276.75f, 30 } }, kAnywhere }, // p
+    { { { 290.9f, 30 }, { 285.5f, 30, 1.3f }, { 285.5f, 23.5f, 1.3f }, { 290.9f, 23.5f, 1.3f }, { 290.9f, 32.5f, 1.3f }, { 284.76f, 32.5f } }, kAnywhere }, // g
+    { { { 379.62f, 30 }, { 374.25f, 30, 1.3f }, { 374.25f, 23.5f, 1.3f }, { 379.62f, 23.5f, 1.3f }, { 379.62f, 32.5f, 1.3f }, { 373.5f, 32.5f } }, kAnywhere }, // g
+    { { { 381.5f, 23.5f }, { 387.62f, 23.5f, 1.3f }, { 387.62f, 30, 1.1f }, { 382.25f, 30, 1.3f }, { 382.25f, 25.75f, 1.3f }, { 387.62f, 25.75f } }, kAnywhere }, // a
+    { { { 390.4f, 20 }, { 390.4f, 30.76f } }, kAnywhere }, // l
+    { { { 392.5f, 30 }, { 394.1f, 30 } }, kAnywhere }, // .
+};
+const std::vector<Stroke> kPriusKmh{
+    { { { 112.5f, 20 }, { 112.5f, 30.78f } }, kAnywhere }, // k
+    { { { 118.8f, 22 }, { 113.3f, 27.5f } }, { 112.5f, 22.68f, 130, 30.78f } },
+    { { { 113.6f, 26 }, { 119, 31.4f } }, { 112.5f, 22.68f, 130, 30.78f } },
+    { { { 120.66f, 30.78f }, { 120.66f, 23.5f, 0.9f }, { 128.66f, 23.5f, 0.9f }, { 128.66f, 30.78f } }, kAnywhere }, // m
+    { { { 124.66f, 23.5f }, { 124.66f, 30.78f } }, kAnywhere },
+    { { { 138.5f, 19 }, { 131, 31.8f } }, { 0, 20, 406, 30.78f } }, // the stroke
+    { { { 140.66f, 20 }, { 140.66f, 30.78f } }, kAnywhere }, // h
+    { { { 140.66f, 23.5f }, { 146.34f, 23.5f, 1.3f }, { 146.34f, 30.78f } }, kAnywhere },
+    { { { 380.78f, 21.1f }, { 374.5f, 21.1f, 1.6f }, { 374.5f, 30.1f, 1.6f }, { 380.78f, 30.1f } }, kAnywhere }, // CC
+    { { { 389.32f, 21.1f }, { 383.1f, 21.1f, 1.6f }, { 383.1f, 30.1f, 1.6f }, { 389.32f, 30.1f } }, kAnywhere },
+};
+const std::vector<Stroke> kPriusKml{ // (dimmer than the others)
+    { { { 276.5f, 20 }, { 276.5f, 31 } }, kAnywhere }, // k
+    { { { 282.8f, 22 }, { 277.3f, 27.5f } }, { 276.5f, 22.6f, 290, 31 } },
+    { { { 277.6f, 26 }, { 283.4f, 31.8f } }, { 276.5f, 22.6f, 290, 31 } },
+    { { { 284.5f, 31 }, { 284.5f, 23.5f, 0.9f }, { 292.5f, 23.5f, 0.9f }, { 292.5f, 31 } }, kAnywhere }, // m
+    { { { 288.5f, 23.5f }, { 288.5f, 31 } }, kAnywhere },
+    { { { 302, 19 }, { 294.6f, 31.9f } }, { 0, 20, 406, 31 } }, // the stroke
+    { { { 304.5f, 20 }, { 304.5f, 31 } }, kAnywhere }, // l
+};
+void PriusBar(GsTexture& t, bool miles)
+{
+    constexpr int kWide = 406, kHigh = 42;
+    static const float kShade[] = { 96, 94.2f, 89.5f, 85, 79.5f, 74.5f, 68.5f, 61.5f, 55, 47, 39, 30, 22, 15, 9, 5, 3.4f, 2.8f }; // rows 3, 5...
+    const float pump = miles ? 195.0f : 199.0f; // its left
+    const std::vector<float> units = Draw(miles ? kPriusMph : kPriusKmh, miles ? 1.5f : 1.64f, miles ? 1.5f : 1.64f, kWide, kHigh),
+                             dim = miles ? std::vector<float>(units.size(), 0.0f) : Draw(kPriusKml, 1.7f, 1.7f, kWide, kHigh);
+    std::vector<float> ink(units.size());
+    for (int y = 0; y < kHigh * N; y++)
+        for (int x = 0; x < kWide * N; x++)
+        {
+            const size_t i = size_t(y) * kWide * N + x;
+            ink[i] = std::max(units[i], dim[i]);
+            const float px = (float(x) + 0.5f) / N - pump, py = (float(y) + 0.5f) / N;
+            if (px < -2 || px > 22)
+                continue;
+            const float body = std::max(Outside({ 0, 13.22f, 11.3f, 31 }, px, py), -Outside({ 2.3f, 15.32f, 8.7f, 20.22f }, px, py));
+            const float nozzle = BoxAway({ 12.7f, 17, 17.3f, 25 }, px, py, 0.8f);
+            const float lever = std::max(LineAway({ 15.9f, 12.5f }, { 13.5f, 15.7f }, 1.5f, px, py), 13 - py), stem = LineAway({ 13.45f, 15.7f }, { 13.45f, 18 }, 1.5f, px, py);
+            const float hose = std::min(LineAway({ 14.7f, 24.5f }, { 14.3f, 26.6f }, 1.6f, px, py), std::max(LineAway({ 14.3f, 26.6f }, { 10.8f, 29.3f }, 1.6f, px, py), -px));
+            ink[i] = std::max(ink[i], Coverage(std::min({ body, nozzle, lever, stem, hose })));
+        }
+    const std::vector<float> edge = Widen(ink, kWide, OvalPen(1.1f, 1.1f, 4));
+    const float light = miles ? 144.0f : 143.0f;
+    Fill(t, kWide, kHigh, [&](float x, float y) {
+        const size_t i = size_t(y * N) * kWide * N + size_t(x * N);
+        Paint p;
+        p.Over(kBlack, Fade(kShade, 3, 2, y) / 128 * Coverage(BoxAway({ 3, 3, 403, 39 }, x, y, 18)));
+        p.Over(kBlack, edge[i]);
+        const float grey = dim[i] > units[i] ? 112 : light;
+        p.Over({ grey, grey, grey }, ink[i]);
+        return p.Out();
+    });
+}
+
+// the brakes' lamp: an exclamation mark in a circle, between two arcs, on a disc
+void PriusBrake(GsTexture& t)
+{
+    Fill(t, 46, 42, [](float x, float y) {
+        const float side = std::fabs(x - 27.75f), high = y - 21;
+        Paint p;
+        p.Over(kBlack, Coverage(Length(side, high) - 13.06f));
+        const float ring = std::fabs(Length(side, high) - 6.5f) - 1, arc = std::max(std::fabs(Length(side + 1.1f, high) - 11.05f) - 1.03f, std::fabs(high) - 7.4f);
+        const float mark = std::max({ side - 1.4f + std::max(high + 0.5f, 0.0f) * 0.2f, -4.24f - high, high - 1.75f }), dot = Outside({ 0, 2.5f, 1.2f, 4.5f }, side, high);
+        p.Over({ 255, 255, 255 }, Coverage(std::min({ ring, arc, mark, dot })));
+        return p.Out();
+    });
+}
+// the stability control's: a car from behind and the tracks of its skid, on a box
+void PriusSkid(GsTexture& t)
+{
+    const std::vector<float> car = Cover({ { { 14.6f, 9 }, { 23.9f, 9 }, { 25.5f, 9, true }, { 26, 10.4f }, { 27.25f, 14, true }, { 27.25f, 16.5f }, { 27.25f, 20.75f, true }, { 25.75f, 20.75f }, { 25.75f, 22.25f }, { 23.5f, 22.25f }, { 23.5f, 20.75f },
+                                             { 15, 20.75f }, { 15, 22.25f }, { 12.75f, 22.25f }, { 12.75f, 20.75f }, { 11.25f, 20.75f, true }, { 11.25f, 16.5f }, { 11.25f, 14, true }, { 12.5f, 10.4f }, { 13, 9, true } },
+                                           { { 14.1f, 10.25f }, { 13.25f, 13.5f }, { 25.25f, 13.5f }, { 24.4f, 10.25f } } }, 46, 42);
+    std::vector<Stroke> tracks;
+    for (const float dx : { 0.0f, 10.93f })
+        tracks.push_back({ { { 14.65f + dx, 22 }, { 10.35f + dx, 27.35f }, { 20.1f + dx, 28.6f }, { 15.65f + dx, 34 } }, { 0, 22.95f, 46, 33 } });
+    const std::vector<float> track = Draw(tracks, 1.9f, 1.9f, 46, 42);
+    Fill(t, 46, 42, [&](float x, float y) {
+        const size_t i = size_t(y * N) * 46 * N + size_t(x * N);
+        Paint p;
+        p.Over(kBlack, Coverage(Outside({ 5, 8, 35.25f, 34 }, x, y)));
+        p.Over({ 255, 255, 255 }, std::max(car[i], track[i]));
+        return p.Out();
+    });
+}
+
+// The monitor: the car from above, with the engine (a pump), the generator (a lamp), the battery and its charge, and the
+// power's ways between them and to the wheels. The game moves colours along those ways, and shows the charge, through the
+// palette, so the picture has no colours of its own: every place on it is black or one colour of kLanes, and holds how
+// much of it (red), how far along the lane (green, kLaneLong entries in all) and which one (blue, in 32nds). The renderer
+// takes the colours from MonitorColours' picture of the lanes, made anew from each of the game's. Lanes that touch are
+// next to each other there, so what lies between two of them is a mix of both
+enum { kToWheels, kEngine, kToGenerator, kGenerator, kMotor, kCharge, kArrows, kBattery, kLanes };
+constexpr int kLaneLong = int(hal::kHudLaneLong), kLaneWide = 64;
+
+void Monitor(GsTexture& t)
+{
+    constexpr int kWide = 172, kHigh = 80;
+    const std::vector<float> body = Cover({ { { 20.6f, 1 }, { 161.3f, 1 }, { 166.3f, 3.2f, true }, { 169.5f, 8.5f }, { 171, 11, true }, { 171, 16.5f }, { 171, 63.5f }, { 171, 69, true }, { 169.5f, 71.5f }, { 166.3f, 76.8f, true }, { 161.3f, 79 }, { 20.6f, 79 },
+                                              { 12.6f, 76.45f, true }, { 9.7f, 71 }, { 6.5f, 65, true }, { 4.4f, 58 }, { 1, 46.7f, true }, { 1, 40 }, { 1, 33.3f, true }, { 4.4f, 22 }, { 6.5f, 15, true }, { 9.7f, 9 }, { 12.6f, 3.55f, true } } }, kWide, kHigh);
+    Fill(t, kWide, kHigh, [&](float x, float y) {
+        const size_t i = size_t(y * N) * kWide * N + size_t(x * N);
+        const float end = std::min(y, 80 - y); // (its outline and wheels are the same above and below)
+        const auto well = [&](float x0, float x1) { return std::min(Coverage(BoxAway({ x0, -9, x1, 11.5f }, x, end, 2.3f)), 1 - Coverage(BoxAway({ x0 + 3, -9, x1 - 2.87f, 8.5f }, x, end, 0.6f))); };
+        const float car = 0.75f * body[i] * (1 - std::max(well(21.5f, 48.3f), well(134.5f, 161.4f)));
+
+        // the nearest lane, how far from here it and its outside (its holes filled) are, and where along it this is
+        struct { int lane; float away, along; } at{ 0, 1e9f, 0 };
+        float outside = 1e9f;
+        const auto lane = [&](int which, float out, float hole, float along) {
+            outside = std::min(outside, out);
+            if (const float away = std::max(out, -hole); away < at.away)
+                at = { which, away, along };
+        };
+        const auto round = [](float turn) { return std::clamp(turn / 1.5707963f, 0.0f, 1.0f); };
+
+        // from the engine down, to the left, and to both wheels; the arrows' notches show its way
+        const float far = std::fabs(y - 37.5f), column = BoxAway({ 27, 11, 32, 68 }, x, y);
+        lane(kToWheels, BoxAway({ 66, 25, 71, 35 }, x, y), 1e9f, (y - 26) / 2);
+        lane(kToWheels, x >= 66 && y >= 35 ? Length(x - 66, y - 35) - 5 : 1e9f, 1e9f, 4.5f + round(std::atan2(y - 35, x - 66)));
+        lane(kToWheels, BoxAway({ 31, 35, 66, 40 }, x, y), (x - 32 + 1.3f * far) / 1.64f, 6 + (65 - x) / 2);
+        lane(kToWheels, column, (x - 32 + 1.3f * far) / 1.64f, std::max(22.75f, 24 + (far - 5.5f) / 2));
+        // from the generator up, to the left, and to both wheels
+        const float near = std::fabs(y - 45.5f), notch = (x - 43 + 1.79f * near) / 2.05f;
+        lane(kMotor, BoxAway({ 66, 48, 71, 55 }, x, y), 1e9f, (54 - y) / 2);
+        lane(kMotor, x >= 66 && y <= 48 ? Length(x - 66, y - 48) - 5 : 1e9f, 1e9f, 3 + round(std::atan2(48 - y, x - 66)) / 2);
+        lane(kMotor, BoxAway({ 42, 43, 66, 48 }, x, y), notch, 4 + (65 - x) / 2);
+        lane(kMotor, BoxAway({ 38, 42, 43, 68 }, x, y), notch, std::max(15.25f, 16 + (near - 3.5f) / 2));
+        lane(kMotor, BoxAway({ 38, 11, 43, 33 }, x, y), 1e9f, 17 + (32 - y) / 2);
+        lane(kToGenerator, BoxAway({ 76, 25, 81, 55 }, x, y), 1e9f, (y - 26) / 2);
+
+        // the engine, with a pump on it
+        const float pump = std::max(BoxAway({ 65, 5, 77, 24 }, x, y), -BoxAway({ 67, 8, 75, 12 }, x, y));
+        const float hose = std::min({ BoxAway({ 78, 9, 84, 18 }, x, y, 0.5f), std::max(LineAway({ 81.6f, 4 }, { 79.4f, 9 }, 2.3f, x, y), 5 - y), LineAway({ 80.5f, 17 }, { 80, 19 }, 2.6f, x, y), LineAway({ 80, 19 }, { 76.5f, 21.8f }, 2.6f, x, y) });
+        lane(kEngine, std::min(BoxAway({ 62, 4, 86, 25 }, x, y), BoxAway({ 58, 8, 87, 24 }, x, y, 1)), std::min(pump, hose), 0);
+        // the generator, with a lamp on it, upright and lit by the same colour
+        const float wire = std::min({ BoxAway({ 69, 61, 79, 63 }, x, y), BoxAway({ 71, 62, 73, 66 }, x, y), BoxAway({ 75, 62, 77, 66 }, x, y), BoxAway({ 71, 68, 77, 69 }, x, y), BoxAway({ 70, 70, 78, 71 }, x, y), BoxAway({ 71, 72, 77, 73 }, x, y) });
+        const float lamp = std::min({ Length(x - 74, y - 63) - 7, BoxAway({ 69, 66, 79, 73 }, x, y, 0.6f), BoxAway({ 70, 70, 78, 75 }, x, y, 0.4f) });
+        lane(kGenerator, std::min(BoxAway({ 62, 55, 86, 74 }, x, y), BoxAway({ 66, 72, 82, 76 }, x, y)), std::max(lamp, -wire), x > 73.5f ? 14.5f : 0.0f);
+        // to the battery, and from it
+        lane(kArrows, ArrowAway(98, 87.7f, 61, 5.15f, x, y), 1e9f, 0);
+        lane(kArrows, ArrowAway(88, 98.3f, 70, 5.15f, x, y), 1e9f, 4);
+        // the battery, with its charge and its ends, + and -
+        const float sign = std::fabs(y - 40) - 10, ring = std::fabs(Length(x - 142, sign) - 8) - 1, bar = Outside({ 136, -1, 148, 1 }, x, sign), up = y < 40 ? Outside({ 141, -6, 143, 6 }, x, sign) : 1e9f;
+        lane(kBattery, std::min(BoxAway({ 100, 4, 131, 76 }, x, y), BoxAway({ 130, 18, 154, 62 }, x, y)), std::min({ BoxAway({ 103, 7, 128, 73 }, x, y), ring, bar, up }), 0);
+        const float cell = std::clamp(std::floor((y - 8) / 8), 0.0f, 7.0f);
+        lane(kCharge, BoxAway({ 105, 9 + 8 * cell, 126, 15 + 8 * cell }, x, y), 1e9f, 7 - cell);
+
+        // two texels of black round it all, but not past the wheels' ends of the two ways there
+        float black = Coverage(outside - 2);
+        if (x < 47)
+            black = std::min(black, Coverage(std::max(11 - y, y - 68)));
+        const float share = Coverage(at.away), cover = std::max(share, black + car * (1 - black));
+        // (a position falls between two levels: which of them, by turns, so that it comes out right over a few texels)
+        const float turn = (float(int(x * N) & 1) * 2 + float((int(x * N) ^ int(y * N)) & 1)) / 4 - 0.375f;
+        return Texel(255 * share / std::max(cover, 0.001f), std::max(at.along, 0.0f) * 255 / kLaneLong + turn, float(at.lane * 32), 255 * cover);
+    });
+}
+// the lanes' colours in one of the game's pictures of it: a row for each, an entry every two texels of the way
+void MonitorColours(const GsTexture& tx, GsTexture& t)
+{
+    t.w = kLaneWide, t.h = kLanes;
+    t.pixels.resize(size_t(t.w) * t.h);
+    const auto at = [&](int x, int y) { return tx.pixels[size_t(y) * tx.w + x] | 0xFF000000u; };
+    for (int k = 0; k < kLaneWide; k++)
+    {
+        const int in = k % 8; // (a wave is eight entries long, and then repeats)
+        const uint32_t colours[kLanes] = { at(29, 42 + 2 * in), at(60, 15), at(78, 25 + 2 * in), at(64, 60), at(40, 48 + 2 * in), at(115, 67 - 8 * std::min(k, 7)), k < 2 ? at(96, 60) : at(90, 70), at(101, 40) };
+        for (int lane = 0; lane < kLanes; lane++)
+            t.pixels[size_t(lane) * t.w + k] = colours[lane];
+    }
+    HashTexture(t);
+}
+
 // the pictures: the texture's size, the part of it the game draws from (CLAMP's region, from 0, 0) and that part's hash;
 // room: how many texels more round each sprite to draw, where the new shape needs it (the originals leave that empty);
-// some: only the letters of that one of kSheets (from 1) are redrawn; later: a big one, drawn when the game first draws it (Later) and not with the others
+// some: only the letters of that one of kSheets (from 1) are redrawn;
+// later: a big one, drawn when the game first draws it (Later) and not with the others; live: the game changes its
+// colours all the time: known by its alpha alone, its colours looked up (Monitor)
 const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name; void (*draw)(GsTexture&);
-    float room = 0; int some = 0; bool later = false; } kKnown[] = {
+    float room = 0; int some = 0; bool later = false, live = false; } kKnown[] = {
     { 128, 64, 128, 39, 0x823E2C8721357B82ull, "numerals", Numerals },
     { 128, 32, 82, 26, 0xDAEA05C8840D2115ull, "speed panel, mph", [](GsTexture& t) { SpeedPanel(t, kMph, 1.09f); } },
     { 128, 32, 82, 26, 0x94EFDF02245966FDull, "speed panel, km/h", [](GsTexture& t) { SpeedPanel(t, kKmh, 1.05f); } },
@@ -1482,6 +1701,7 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 128, 1024, 128, 795, 0x28D62FD0C7B38A5Dull, "bold lettering, edged", [](GsTexture& t) { SmallLettering(t, kSheets[1], true, 0.25f, 1.2f); }, 0.5f, 2, true },
     { 128, 1024, 128, 576, 0x5547485DBF338165ull, "medium lettering", [](GsTexture& t) { SmallLettering(t, kSheets[2], false); }, 0, 3, true },
     { 128, 1024, 128, 605, 0x219698EAA14012F8ull, "condensed lettering", [](GsTexture& t) { SmallLettering(t, kSheets[3], false); }, 0, 4, true },
+    { 128, 1024, 128, 605, 0x043DE4149C85F5DCull, "condensed lettering, edged", [](GsTexture& t) { SmallLettering(t, kSheets[3], true, 0.22f, 1.1f); }, 0.5f, 4, true },
     { 128, 512, 128, 453, 0xB69C3E81A8937060ull, "smallest lettering", [](GsTexture& t) { SmallLettering(t, kSheets[4], false); }, 0, 5, true },
     { 32, 32, 22, 22, 0x9133BE8B6AF0A513ull, "course map, own car", OwnDot },
     { 16, 16, 10, 10, 0xB4FFB3F470966AD3ull, "course map, other cars", RivalDot },
@@ -1517,7 +1737,12 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 32, 32, 24, 24, 0xFF12172CFAA2D08Dull, "brakes' lamp", BrakeLamp },
     { 32, 32, 24, 24, 0x7214E24FC7BED4E2ull, "oil lamp", OilLamp },
     { 64, 128, 40, 68, 0x00405CC3B158FCD5ull, "tyres", TyreCar },
-    // (last: it takes a third of the time, and the others need not wait for it)
+    { 512, 64, 406, 42, 0x70BAC2541785491Dull, "hybrid's bar, km/h", [](GsTexture& t) { PriusBar(t, false); }, 0, 0, true },
+    { 512, 64, 406, 42, 0xAF07E6AF25DF6D21ull, "hybrid's bar, mph", [](GsTexture& t) { PriusBar(t, true); }, 0, 0, true },
+    { 256, 128, 172, 80, 0xA86D8D9406CCA675ull, "hybrid's monitor", Monitor, 0, 0, true, true },
+    { 512, 64, 260, 42, 0x93E0CCD91287082Cull, "hybrid's stability lamp", PriusSkid, 0, 0, true },
+    { 64, 64, 46, 42, 0x4D0B6464BEA0CC61ull, "hybrid's brakes' lamp", PriusBrake },
+    // (last: it takes a third of the time, and the others need not wait for it, which takes a row before it that is not `later`)
     { 128, 1024, 128, 695, 0x2D1C75EEDDD8D28Cull, "banner lettering", BannerLettering, 0.5f },
 };
 
@@ -1546,12 +1771,12 @@ void DrawAll()
     Log("hud art: %zu pictures drawn in %.0f ms", std::size(kKnown), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
-uint64_t HashPart(const GsTexture& tx, int w, int h)
+uint64_t HashPart(const GsTexture& tx, int w, int h, uint32_t mask = ~0u)
 {
     uint64_t v = 0xCBF29CE484222325ull ^ uint64_t(w << 16 | h);
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
-            v = (v ^ tx.pixels[size_t(y) * tx.w + x]) * 0x100000001B3ull;
+            v = (v ^ (tx.pixels[size_t(y) * tx.w + x] & mask)) * 0x100000001B3ull;
     return v;
 }
 
@@ -1603,7 +1828,7 @@ template <class Get> const GsTexture* Later(uint64_t hash, uint32_t tw, uint32_t
 }
 }
 
-const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, bool sprites, float& room, int& some)
+const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, bool sprites, float& room, int& some, const GsTexture*& live)
 {
     static const bool started = [] { std::thread(DrawAll).detach(); return true; }();
     if (!started || !g_ready.load(std::memory_order_acquire))
@@ -1630,7 +1855,7 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, bool sprites, 
     {
         const uint64_t hash = it->second.hash = HashPart(tx, w, h);
         for (int i = 0; i < int(std::size(kKnown)); i++)
-            if (kKnown[i].w == w && kKnown[i].h == h && kKnown[i].hash == hash)
+            if (kKnown[i].w == w && kKnown[i].h == h && kKnown[i].hash == (kKnown[i].live ? HashPart(tx, w, h, 0xFF000000u) : hash))
                 what = i;
         if (map && what < 0 && IsMap(tx.pixels, int(tx.w), w, h))
             what = kMap;
@@ -1647,6 +1872,14 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, bool sprites, 
     if (known.some && !sprites) // (the menus' text, the same fonts in triangles: not worth a sheet that would not be used)
         return nullptr;
     room = known.room, some = known.some;
+    if (known.live)
+    {
+        static GsTexture colours;
+        static uint64_t of = 0;
+        if (colours.pixels.empty() || of != tx.hash)
+            MonitorColours(tx, colours), of = tx.hash;
+        live = &colours;
+    }
     return known.later ? Later(known.hash, known.tw, Rows(known), known.name, [&] { return known.draw; }) : &g_made[what];
 }
 
