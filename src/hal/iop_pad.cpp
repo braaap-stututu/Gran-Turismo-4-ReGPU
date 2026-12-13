@@ -723,6 +723,11 @@ extern "C" int gt4_pad_pressure_linear(void)
 // you look back; look_camera = false in gt4.ini gives it back to the game.
 extern "C" int gt4_look_camera(void); // host/settings.cpp
 std::atomic<uint32_t> g_look{ 0 }; // x and y in 1/32767 (int16 each), y towards the player
+std::atomic<unsigned> g_lookClicks{ 0 }; // port 0's right stick, clicked in (R3) this many times
+extern "C" unsigned gt4_pad_look_clicks(void)
+{
+    return g_lookClicks.load(std::memory_order_relaxed);
+}
 void NoteLook(uint8_t rx, uint8_t ry)
 {
     const auto axis = [](uint8_t b) { return b == 0x80 ? 0.0 : std::clamp((double(b) - 127.5) / 127.5, -1.0, 1.0); };
@@ -833,6 +838,11 @@ void WriteReport(uint32_t socket)
     const uint16_t buttons = uint16_t(~pressed); // (the report's bits are set when released)
     if (socket == 0)
     {
+        static bool r3 = false;
+        const bool r3Now = (pressed >> 2) & 1;
+        if (r3Now && !r3)
+            g_lookClicks.fetch_add(1, std::memory_order_relaxed);
+        r3 = r3Now;
         NoteLook(sticks[0], sticks[1]);
         if (gt4_look_camera() && Driving())
             sticks[0] = sticks[1] = 0x80; // the look's alone (not GT4's right-stick throttle as well)

@@ -92,7 +92,7 @@ const std::vector<Page>& Pages()
               { "Ultracam", "A close chase view, after GT4's own when you change view.", "chase_camera", [] { return double(S().chase.inCycle); },
                 [](double v) { S().chase.inCycle = v != 0; }, kOnOff },
               { "Look around", "Turns the race camera with the right stick.", "look_camera", [] { return double(S().lookCamera); }, [](double v) { S().lookCamera = v != 0; }, kOnOff },
-              { "Showroom cars", "The right stick turns the car in showrooms, the garage and Arcade.", "showroom_rotate", [] { return double(S().showroomRotate); },
+              { "Showroom cars", "The right stick turns showroom and garage cars; click it to zoom.", "showroom_rotate", [] { return double(S().showroomRotate); },
                 [](double v) { S().showroomRotate = v != 0; }, kOnOff },
               { "Trigger effects", "A DualSense's triggers: brake resistance, ABS and wheelspin.", "trigger_effects", [] { return double(S().triggerEffects); },
                 [](double v) { S().triggerEffects = v != 0; }, kOnOff },

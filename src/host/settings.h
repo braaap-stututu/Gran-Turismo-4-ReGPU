@@ -115,7 +115,7 @@ struct Settings
     // right-stick throttle option
     bool lookCamera = true;
     // showroom_rotate: the right stick turns the car on GT4's showroom turntable, which starts turning by
-    // itself again a few seconds after the stick is let go (src/hal/look_camera.cpp, gt4_showroom_stick)
+    // itself again two seconds after the stick is let go; clicking the stick zooms (src/hal/look_camera.cpp)
     bool showroomRotate = true;
     // The older upscaler, in no menu (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
     // redrawn this many times larger on the GPU when first drawn (gs_renderer.cpp, UpscaledFor), from
