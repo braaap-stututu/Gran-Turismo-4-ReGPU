@@ -23,7 +23,6 @@ struct S00659988 {
 extern s32 D_006184F0;
 extern char PDISTD__UNIT_MANAGER[];
 extern "C" void func_004A0BE0(s32, s32);
-extern "C" s32 func_004390D0(void *);
 extern "C" void func_00472528(void *, s32);
 extern "C" void func_00439888(void *);
 extern "C" void func_00460AF8(s32);
@@ -43,17 +42,24 @@ struct func_004365B8_v_s1 {
     s32 unk8;
 };
 
-/* port: GT4_GAME_WIDE=0/1 (src/hal/ultrawide.cpp gt4_game_wide, a test hook) overrides the widescreen
-   option the block sets, for runs whose memory card has it the other way */
-extern "C" s32 gt4_game_wide(s32 wide);
+/* port: the widescreen option follows the picture's shape (src/hal/ultrawide.cpp gt4_game_wide), whatever
+   the block, a new game's or a memory card's, says: it starts off, for a 4:3 TV. Both halves are set: the
+   block's monitor record (func_00437110; the 3D view) and D_006184F0 (the HUD's layout). Applied with the
+   options, as the menus start (func_0010B290) and as the ReGPU options are (regpu_options.c). */
+extern "C" s32 gt4_game_wide(void);
+extern "C" void func_00437110(char *config, s32 wide);
+
+extern "C" void gt4_wide_apply(s32 *config) {
+    const s32 wide = gt4_game_wide();
+    func_00437110((char *)config, wide);
+    D_006184F0 = wide;
+}
 
 extern "C" void func_004365B8(s32 *config) {
     char *unitManager;
-    s32 handle;
     unitManager = (char *)&PDISTD__UNIT_MANAGER;
     func_004A0BE0((((struct func_004365B8_arg0 *)config)->unk18 << 1), (((struct func_004365B8_arg0 *)config)->unk1C << 1));
-    handle = func_004390D0((char *)config + 0x24);
-    D_006184F0 = gt4_game_wide(handle);
+    gt4_wide_apply(config);
     func_00472528(unitManager, ((struct func_004365B8_arg0 *)config)->unkC);
     *(s32 *)(char *)unitManager = (s32)*(u8 *)((char *)config + 0x10);
     ((struct func_004365B8_v_s1 *)unitManager)->unk4 = (s32)*(u8 *)((char *)config + 0x11);

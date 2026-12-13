@@ -50,12 +50,21 @@ bool UltrawideFrame(float& squeeze)
     return squeeze < 1.0f && Now() - g_at.load(std::memory_order_relaxed) < 100'000'000;
 }
 
-// GT4's options applied (func_004365B8's override): the widescreen option as they set it, or as
-// GT4_GAME_WIDE=0/1 says (a test hook for memory cards set the other way).
-extern "C" int gt4_game_wide(int wide)
+// GT4's widescreen option (gt4_wide_apply in func_004365B8's override): by the shape of the picture, not
+// the memory card. GT4 starts with it off, and its 4:3 view was then stretched over a 16:9 window. On
+// unless the picture is 4:3 (gt4.ini's aspect, or the window itself). GT4_GAME_WIDE=0/1: a test hook.
+extern "C" int gt4_game_wide(void)
 {
     static const char* force = getenv("GT4_GAME_WIDE");
-    return force ? (atoi(force) != 0) : wide;
+    if (force)
+        return atoi(force) != 0;
+    uint32_t ow = 0, oh = 0, x, y, w, h;
+    PresenterOutputSize(ow, oh);
+    const Settings& s = GetSettings();
+    if (!ow || !oh)
+        ow = s.width, oh = s.height; // (no window yet)
+    s.PictureRect(ow, oh, x, y, w, h);
+    return float(w) / float(h) >= 1.5f; // (where GT4 itself tells the two apart: func_004390D0)
 }
 
 // The race draw, once a picture: p the projection (the matrix stack's top; PS2 row vectors, so x on

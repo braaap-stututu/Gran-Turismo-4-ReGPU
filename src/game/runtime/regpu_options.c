@@ -5,8 +5,8 @@
    (gt4_regpu_init, from mRootWindow__virtual_89) a ReGPU group goes in after the General one, made as the
    script makes its own. The pages they open have no script: their tiles, OK and Cancel are activated here
    (mWidget__onActivate), the cancel button comes here (mWidget__onCancel), and their pull-downs are set
-   as they open. OK applies and saves the settings. Some of GT4's own tiles, and the Screen page's
-   480p / 1080i row, are left out: they do nothing on a PC. */
+   as they open. OK applies and saves the settings. Some of GT4's own tiles and rows are left
+   out: they do nothing on a PC. */
 typedef struct { int len, cap, ref, sel; } Rep;
 typedef struct { const char *name; } Alloc;
 typedef struct { short delta, index; void (*fn)(); } VEntry;
@@ -47,6 +47,8 @@ extern const char *gt4_regpu_tile(int page);
 extern int gt4_regpu_get(int page, int row);
 extern void gt4_regpu_apply(int page, const int *index, int n);
 extern void gt4_dbg(const char *, ...);
+extern char *g_ro_game __asm__("_D_00622F4C");
+extern void gt4_wide_apply(int *config); /* func_004365B8's override */
 
 #define ROWS 10      /* at most, a page */
 #define PER_ROW 5    /* tiles */
@@ -217,9 +219,6 @@ static void push(char *cls, char *list, const char *title, char *page, const cha
 
 /* Rows of GT4's own pages left out: they do nothing on a PC */
 static const char *const hidden_rows[][2] = {
-    { "ScreenRoot", "HiVision" },   /* 480p / 1080i: run as normal (func_00436640) */
-    { "ScreenRoot", "Vertical" },   /* the picture's place on a TV: the renderer has no use for it */
-    { "ScreenRoot", "Horizontal" },
     { "ReplayRoot", "McSlot" },     /* memory card slot: there is one card (func_004365B8 keeps it at 1) */
     { "AlbumRoot", "McSlot" },
     { "AlbumRoot", "UsbQuality" },  /* photos to a USB flash drive: none here */
@@ -230,10 +229,11 @@ static const char *const hidden_rows[][2] = {
 };
 
 /* GT4's groups and the tiles kept in them, by their place in the script's list (0: the end). Left out, as
-   they do nothing on a PC: LAN Settings (9), Network (10) and Course Registration (11, LAN Battle's courses); the GT Force (25, 26) and Driving Force (27, 28)
+   they do nothing on a PC: Screen (3: widescreen follows the picture's shape, func_004365B8; 480p / 1080i
+   run as normal, func_00436640; the picture's place on a TV), LAN Settings (9), Network (10) and Course Registration (11, LAN Battle's courses); the GT Force (25, 26) and Driving Force (27, 28)
    and the player 2 Driving Force Pro (24): the port has one wheel, a Driving Force Pro. */
 static const signed char gt_groups[GT_GROUPS][12] = {
-    { 0, 1, 2, 3, 4, 5, 0 },                         /* General: Race, Replay, Screen, Picture Quality, Sound */
+    { 0, 1, 2, 4, 5, 0 },                            /* General: Race, Replay, Picture Quality, Sound */
     { 6, 7, 8, 0 },                                  /* Arcade Mode: Arcade, 2 Player Battle */
     { 12, 13, 0 },                                   /* Photo Mode: Photo Lab */
     { 18, 19, 20, 21, 22, 23, 0 },                   /* Controllers: Vibration, DUALSHOCK 2 1P and 2P, Steering,
@@ -353,6 +353,7 @@ int gt4_regpu_activate(char *widget, char *context)
             index[r] = menu ? *(int *)(menu + 0xD8) : -1;
         }
         gt4_regpu_apply(p, index, r);
+        gt4_wide_apply((int *)(g_ro_game + 0x38CB0)); /* (the aspect ratio may have changed) */
     }
     start_page(context, root, "OptionRoot");
     return 1;
