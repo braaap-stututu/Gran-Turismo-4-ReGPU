@@ -114,6 +114,9 @@ struct Settings
     // round the car (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp); off for GT4's
     // right-stick throttle option
     bool lookCamera = true;
+    // showroom_rotate: the right stick turns the car on GT4's showroom turntable, which starts turning by
+    // itself again a few seconds after the stick is let go (src/hal/look_camera.cpp, gt4_showroom_stick)
+    bool showroomRotate = true;
     // The older upscaler, in no menu (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
     // redrawn this many times larger on the GPU when first drawn (gs_renderer.cpp, UpscaledFor), from
     // the textures the game reads off the disc: 1 off, 3 for 1080p, 4 for 1440p

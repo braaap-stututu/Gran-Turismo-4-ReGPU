@@ -26,6 +26,9 @@ texture_packs = true
 sharp_ui = true
 # a DualSense's triggers in races: brake resistance, ABS and wheelspin
 trigger_effects = true
+# the right stick turns the car on show in the dealerships, the garage and Arcade's car selection (it turns by
+# itself again a few seconds after you let go)
+showroom_rotate = true
 # the controller sticks' deadzones, in % of their travel (0 to 50); auto: the usual size for the controller
 # (about 25 for an Xbox-style one, 10 for a DualShock 4 or DualSense)
 stick_deadzone_left = auto

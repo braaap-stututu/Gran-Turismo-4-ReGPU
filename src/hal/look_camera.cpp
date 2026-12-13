@@ -10,7 +10,9 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include "hal/kernel.h"
 #include "host/log.h"
+#include "host/settings.h"
 
 extern "C" void gt4_pad_look(float* x, float* y); // iop_pad.cpp
 extern "C" int gt4_look_camera(void);             // host/settings.cpp
@@ -163,4 +165,27 @@ extern "C" void gt4_look_view(float* m, int kind, const float* pivot, unsigned s
 extern "C" int gt4_look_hides_mirror(void)
 {
     return gt4_look_camera() && std::fabs(g_look.turn) > kLookMirror;
+}
+
+// The showroom turntable (func_00153BB8 asks each frame a car turns on it): whether the right stick has it,
+// with the stick's push left (-1) to right (1) in *x. It keeps the car for a few seconds after it is let go,
+// with a push of 0, and then GT4's own turning takes over again.
+extern "C" int gt4_showroom_stick(float* x)
+{
+    constexpr double kFrom = 0.1;  // the stick's reach: below this it is at rest (a worn stick, no deadzone set)
+    constexpr double kWait = 3.0;  // seconds from letting go to turning by itself
+    static double until = -1;
+    *x = 0;
+    if (!GetSettings().showroomRotate)
+        return 0;
+    float sx = 0, sy = 0;
+    gt4_pad_look(&sx, &sy);
+    const double now = hal::GameSeconds(), m = std::fabs(double(sx));
+    if (m > kFrom)
+    {
+        const double push = std::min((m - kFrom) / (1 - kFrom), 1.0);
+        *x = float(std::copysign(push, double(sx)));
+        until = now + kWait;
+    }
+    return now < until;
 }

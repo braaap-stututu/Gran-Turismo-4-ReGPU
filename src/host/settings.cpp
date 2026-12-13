@@ -182,6 +182,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "stick_deadzone_right") s.stickDeadzoneRight = value == "auto" ? -1.0f : ParseFloat(value, 0.0f, 50.0f, -1.0f);
         else if (key == "trigger_effects") s.triggerEffects = ParseBool(value);
         else if (key == "look_camera") s.lookCamera = ParseBool(value);
+        else if (key == "showroom_rotate") s.showroomRotate = ParseBool(value);
         else if (key == "ui_upscale") s.uiUpscale = ParseUiUpscale(value);
         else if (key == "ui_font") s.uiFont = value;
         else if (key == "disc") s.disc = value;

@@ -74,6 +74,8 @@ public sealed class GameSettings
     public bool Deflicker { get; set; }
     /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
     public bool TriggerEffects { get; set; } = true;
+    /// <summary>Enhancements, Turn showroom cars: the right stick turns the car on show in the dealerships, the garage and Arcade (showroom_rotate).</summary>
+    public bool ShowroomRotate { get; set; } = true;
     /// <summary>Enhancements, Controller: the sticks' deadzones, % of their travel; -1 is each controller's usual one
     /// (stick_deadzone_left / _right = auto | 0..50).</summary>
     public double StickDeadzoneLeft { get; set; } = -1;
@@ -146,6 +148,7 @@ public sealed class GameSettings
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
                 case "trigger_effects": s.TriggerEffects = Bool(v); break;
+                case "showroom_rotate": s.ShowroomRotate = Bool(v); break;
                 case "stick_deadzone_left": s.StickDeadzoneLeft = Num(v, 0, 50, -1); break;
                 case "stick_deadzone_right": s.StickDeadzoneRight = Num(v, 0, 50, -1); break;
                 case "sound_filter": s.ClearSound = v == "clear"; break;
@@ -208,6 +211,7 @@ public sealed class GameSettings
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
             ("trigger_effects", B(TriggerEffects)),
+            ("showroom_rotate", B(ShowroomRotate)),
             ("stick_deadzone_left", StickDeadzoneLeft < 0 ? "auto" : N(Math.Clamp(StickDeadzoneLeft, 0, 50))),
             ("stick_deadzone_right", StickDeadzoneRight < 0 ? "auto" : N(Math.Clamp(StickDeadzoneRight, 0, 50))),
             ("sound_filter", ClearSound ? "clear" : "ps2"),

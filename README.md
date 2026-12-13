@@ -103,6 +103,8 @@ What works:
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off
   by default, on the launcher's Enhancements tab. Not in Spec II yet.
 - **Look around** in races with the right stick.
+- **Turn the cars in the showrooms**, the garage and Arcade's car selection with the right stick. A few seconds after
+  you let go, the car turns by itself again. Not in Spec II yet.
 - **Rumble**, from GT4's own DualShock 2 vibration (Options > Vibration turns it off).
 - **DualSense triggers:** the brake trigger stiffens with speed and throbs as the ABS works, and the throttle buzzes
   as the driven wheels slip. They work on L2 and R2 when GT4's controller options have the brake and the throttle
@@ -280,6 +282,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `hud_map`, `hud_position`, `hud_lap`, `hud_clock`, `hud_lap_times`, `hud_speed`, `hud_revs`, `hud_gear`, `hud_g_meter`, `hud_tyres`, `hud_fuel`, `hud_aids`, `hud_pedals` | `true`, `false` | each part of the race HUD, shown or hidden |
 | `grid_cars` | 6 to 16 (default 6) | Extended Grid: cars in every race |
 | `lap_multiplier` | 1 to 10 (default 1) | Extended Grid: GT Mode events and championships run this many times their laps, to the nearest lap |
+| `showroom_rotate` | `true` (default), `false` | the right stick turns the car on show in the dealerships, the garage and Arcade's car selection |
 | `stick_deadzone_left`, `stick_deadzone_right` | `auto` (default), or 0 to 50 | a controller stick's deadzone, in % of its travel; `auto` is about 25 for Xbox-style controllers and 10 for PlayStation ones |
 
 Ultracam's keys (its pause-menu page writes them; values outside the ranges are clamped):
@@ -320,7 +323,7 @@ Wheel, pedal, shifter and handbrake bindings are in `wheel_bindings.ini`, beside
 |---|---|---|
 | Menus | Arrows / WASD move, Enter or Space Cross, X Circle, Esc or Backspace Triangle, F Square, Q/E L1/R1, Tab Select, P Start; the mouse points and clicks (a first click switches to it from the keyboard or controller), the wheel scrolls lists | D-pad and buttons |
 | Driving | W / Up accelerate, S / Down brake, A / D or Left / Right steer, Space handbrake, E or Shift shift up, Q or Ctrl shift down, R reverse, C look back, V or Tab change view | Triggers (analogue), left stick |
-| Look around | | Right stick |
+| Look around; turn a showroom car | | Right stick |
 | Pause | Esc, P or Pause; then the mouse picks an option | Start |
 | Ultracam page | In the pause menu: Tab opens it; Up/Down choose, Left/Right change, F resets a row, Esc or X goes back | View opens it; d-pad or left stick, X (Square) resets a row, B or Y goes back |
 
