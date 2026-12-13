@@ -65,9 +65,8 @@ What works:
 - **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
   between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
   in-between pictures too, and the game still runs at its own speed.
-- **Sharp UI:** the race HUD redrawn by hand to match GT4's, so it's sharp at any resolution. It's a
-  remake, not an upscale. On by default; the launcher's Enhancements tab turns it off. Menus keep their original
-  lettering.
+- **Sharp UI:** the race HUD and the menus' lettering redrawn by hand to match GT4's, so they're sharp at any
+  resolution. It's a remake, not an upscale. On by default; the launcher's Enhancements tab turns it off.
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
 - Shaders are compiled once and cached, so races don't hitch on new effects.
 

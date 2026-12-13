@@ -77,7 +77,7 @@ struct Settings
     // race_gauge = original | console | sweep | heritage: the chase view's revs, gear and speed, the game's own digital
     // readout or one of the analogue gauges (src/game/runtime/dial_hud.c); GT4_RACE_GAUGE overrides it
     uint32_t raceGauge = 0;
-    // Enhancements, Sharp UI (sharp_ui = true | false): the race HUD's own pictures redrawn by hand as shapes, sharp at any
+    // Enhancements, Sharp UI (sharp_ui = true | false): the race HUD's own pictures and all lettering redrawn by hand as shapes, sharp at any
     // render scale (src/hal/hud_art.h), not upscaled; GT4_SHARP_HUD overrides it. (0.4.7's sharp_hud and 0.4.8's
     // sharp_hud_preview, from before it was finished, are no longer read.)
     bool sharpHud = true;

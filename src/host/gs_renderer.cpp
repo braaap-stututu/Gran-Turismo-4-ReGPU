@@ -4149,7 +4149,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             float hudRoom = 0;
             int hudSome = 0;
             const hal::GsTexture* hudLive = nullptr;
-            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, p0.type == 6, hudRoom, hudSome, hudLive) : nullptr;
+            const hal::GsTexture* hud = srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, hudRoom, hudSome, hudLive) : nullptr;
             // (text with any character that is not redrawn keeps the game's own throughout: the two do not mix in a line)
             if (hud && hudSome)
                 for (size_t k = i; hud && k < f.prims.size() && f.prims[k].tex == p0.tex && f.prims[k].tex0 == p0.tex0 && ((f.prims[k].prim >> 4) & 1); k++)
@@ -4157,7 +4157,12 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     const hal::GsPrim& p = f.prims[k];
                     const bool fst = (p.prim >> 8) & 1; // (UVs, or S and T over Q)
                     const auto at = [&](const hal::GsVertex& v, bool t) { return fst ? (t ? v.t : v.s) : (t ? v.t : v.s) / (v.q != 0 ? v.q : 1.0f) * float(1u << ((p.tex0 >> (t ? 30 : 26)) & 0xF)); };
-                    if (p.type != 6 || p.count < 2 || !hal::HudArtHas(hudSome, at(p.v[0], false), at(p.v[0], true), at(p.v[1], false), at(p.v[1], true)))
+                    // a letter is a sprite (the race HUD) or two triangles (the menus), each from corner to corner of it
+                    float u0 = 1e9f, v0 = 1e9f, u1 = -1e9f, v1 = -1e9f;
+                    for (int n = 0; n < p.count; n++)
+                        u0 = std::min(u0, at(p.v[n], false)), u1 = std::max(u1, at(p.v[n], false)), v0 = std::min(v0, at(p.v[n], true)), v1 = std::max(v1, at(p.v[n], true));
+                    // (the room is for sprites only: the menus' letters have no edge)
+                    if ((!(p.type == 6 && p.count == 2) && !(hudRoom <= 0 && p.type >= 3 && p.type <= 5 && p.count == 3 && (fst || (p.v[0].q == p.v[1].q && p.v[1].q == p.v[2].q)))) || !hal::HudArtHas(hudSome, u0, v0, u1, v1))
                         hud = nullptr, hudRoom = 0;
                 }
             const Renderer::CarPicture* car = !hud && srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? CarFor(*f.textures[p0.tex], p0.tex0) : nullptr;

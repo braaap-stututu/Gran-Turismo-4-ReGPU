@@ -567,10 +567,12 @@ void ShiftLamp(GsTexture& t)
 }
 
 // white on a black edge that also falls one texel down and to the right. It reaches a little past the parts the game
-// cuts the numerals from, into the texel between them: see Known::room
-void Italics(GsTexture& t)
+// cuts the numerals from, into the texel between them: see Known::room. The menus have them without the edge
+void Italics(GsTexture& t, bool edged)
 {
     const std::vector<float> ink = Cover(kItalics, 128, 95);
+    if (!edged)
+        return Fill(t, 128, 95, [&](float x, float y) { return Texel(255, 255, 255, 255 * ink[size_t(y * N) * 128 * N + size_t(x * N)]); });
     Pen fall;
     for (int k = 0; k <= N; k++)
         fall.push_back({ k, k, 1 });
@@ -586,7 +588,7 @@ void Italics(GsTexture& t)
 // plain (white, the letter in its alpha) and edged (white on a black edge one texel round it)
 struct Sheet { const Letter* letters; size_t count; };
 const Sheet kSheets[] = { { kMediumEdged, std::size(kMediumEdged) }, { kBold, std::size(kBold) }, { kMedium, std::size(kMedium) },
-                          { kCondensed, std::size(kCondensed) }, { kSmall, std::size(kSmall) } };
+                          { kCondensed, std::size(kCondensed) }, { kSmall, std::size(kSmall) }, { kTitle, std::size(kTitle) } };
 
 // a letter's outline (hud_letters.h: points in hundredths of a texel, or other letters moved), added to `out`
 void Outline(const Sheet& sheet, const char* at, float dx, float dy, std::vector<Contour>& out)
@@ -645,6 +647,133 @@ void SmallLettering(GsTexture& t, const Sheet& sheet, bool edged, float swell = 
                 }
             }
     }
+}
+
+// The pad's buttons and the menus' other small signs: one picture of them all
+void PadSigns(GsTexture& t)
+{
+    constexpr int w = 128, h = 134;
+    std::vector<Contour> white, grey, dark; // (dark: cut out of the white)
+    const auto poly = [](std::vector<Contour>& to, std::initializer_list<Node> p) {
+        float area = 0; // (all the same way round, as they lie over each other)
+        const std::vector<Node> v = p;
+        for (size_t i = 0; i < v.size(); i++)
+            area += v[i].x * v[(i + 1) % v.size()].y - v[i].y * v[(i + 1) % v.size()].x;
+        to.push_back(area > 0 ? v : Contour(v.rbegin(), v.rend()));
+    };
+    const auto box = [&](std::vector<Contour>& to, float x0, float y0, float x1, float y1, float r = 0) {
+        if (r <= 0)
+            return poly(to, { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } });
+        poly(to, { { x0 + r, y0 }, { x1 - r, y0 }, { x1, y0, true }, { x1, y0 + r }, { x1, y1 - r }, { x1, y1, true }, { x1 - r, y1 }, { x0 + r, y1 }, { x0, y1, true }, { x0, y1 - r }, { x0, y0 + r }, { x0, y0, true } });
+    };
+    const auto oval = [&](std::vector<Contour>& to, float x, float y, float rx, float ry, bool hole = false) {
+        Contour c;
+        for (int i = 0; i < 48; i++)
+        {
+            const float a = float(hole ? -i : i) * 6.2831853f / 48;
+            c.push_back({ x + rx * std::cos(a), y + ry * std::sin(a) });
+        }
+        to.push_back(c);
+    };
+    const auto line = [&](float x0, float y0, float x1, float y1, float wide) {
+        const float l = std::hypot(x1 - x0, y1 - y0), dx = (y1 - y0) / l * wide / 2, dy = (x0 - x1) / l * wide / 2;
+        poly(dark, { { x0 + dx, y0 + dy }, { x1 + dx, y1 + dy }, { x1 - dx, y1 - dy }, { x0 - dx, y0 - dy } });
+    };
+    // letters of the bold lettering, from x0 to x1 and their top to their foot
+    const auto word = [&](std::vector<Contour>& to, const char* s, float x0, float y0, float x1, float y1) {
+        std::vector<std::vector<Contour>> all;
+        float wide = 0, top = 1e9f, foot = -1e9f;
+        for (const char* c = s; *c; c++)
+        {
+            std::vector<Contour>& letter = all.emplace_back();
+            Outline(kSheets[1], kBold[*c - '!'].shape, 0, 0, letter);
+            float lo = 1e9f, hi = -1e9f;
+            for (const Contour& k : letter)
+                for (const Node& n : k)
+                    lo = std::min(lo, n.x), hi = std::max(hi, n.x);
+            for (Contour& k : letter)
+                for (Node& n : k)
+                    n.x += wide - lo;
+            wide += hi - lo + 2.2f;
+            float y = 1e9f;
+            for (const Contour& k : letter)
+                for (const Node& n : k)
+                    y = std::min(y, n.y);
+            for (Contour& k : letter) // (each from its own top: capitals and figures, all of one height)
+                for (Node& n : k)
+                    n.y -= y, top = std::min(top, n.y), foot = std::max(foot, n.y);
+        }
+        wide -= 2.2f;
+        for (std::vector<Contour>& letter : all)
+            for (Contour& k : letter)
+            {
+                for (Node& n : k)
+                    n.x = x0 + n.x * (x1 - x0) / wide, n.y = y0 + (n.y - top) * (y1 - y0) / (foot - top);
+                to.push_back(std::move(k));
+            }
+    };
+    const auto stick = [&](const char* s, float x, float y) { // L and R, pressed: from the letter's left and top
+        const float m = *s == 'L' ? x + 3.05f : x + 3.6f;
+        word(white, s, x, y, *s == 'L' ? x + 5.8f : x + 6.8f, y + 7.8f);
+        poly(white, { { m - 9.6f, y + 15.4f }, { m - 9.6f, y + 13, true }, { m - 4.8f, y + 10 }, { m, y + 10, true }, { m + 4.8f, y + 10 }, { m + 9.6f, y + 13, true }, { m + 9.6f, y + 15.4f } });
+        box(white, m - 6, y + 15, m + 6, y + 18);
+    };
+    const auto credits = [&](float x, float y) {
+        oval(white, x, y, 9, 9);
+        word(dark, "C", x - 7.9f, y - 5.5f, x - 1.3f, y + 5.1f);
+        box(dark, x + 0.7f, y - 1.9f, x + 2, y + 4.9f);
+        poly(dark, { { x + 1.6f, y + 0.6f }, { x + 1.6f, y - 1.9f, true }, { x + 4.3f, y - 2 }, { x + 4.3f, y - 0.6f }, { x + 2, y - 0.6f, true }, { x + 2, y + 1.6f } });
+        box(dark, x + 5.3f, y + 3.5f, x + 6.7f, y + 4.9f);
+    };
+    const auto shoulder = [&](const char* s, float x, float y) { // L1, R1, L2, R2: from the box's corner
+        box(white, x, y, x + 21.2f, y + 12, 1.3f);
+        const char side[2] = { s[0], 0 };
+        word(dark, side, x + (*s == 'L' ? 5.4f : 4.2f), y + 2.7f, x + (*s == 'L' ? 10.4f : 9.9f), y + 9.5f);
+        word(dark, s + 1, x + (s[1] == '1' ? 13.1f : 11.5f), y + 2.7f, x + (s[1] == '1' ? 16.5f : 17.2f), y + 9.5f);
+    };
+    const auto arrow = [&](float x, float y, float dx, float dy, bool dim = false) { // its point, and which way
+        poly(dim ? grey : white, { { x, y }, { x - 6 * dx - 6 * dy, y - 6 * dy - 6 * dx }, { x - 6 * dx + 6 * dy, y - 6 * dy + 6 * dx } });
+    };
+    for (const float x : { 9.0f, 39.0f })
+        box(white, x, 1.9f, x + 14, 10.2f, 0.7f);
+    word(white, "SELECT", 1.9f, 14.2f, 29.9f, 19.8f), word(white, "SELECT", 33, 13.9f, 58.9f, 18.9f);
+    poly(white, { { 66, 1.8f }, { 82.3f, 6.6f }, { 66, 11.3f } }), poly(white, { { 92, 2.8f }, { 108.3f, 7.6f }, { 92, 12.3f } });
+    word(white, "START", 62, 14.2f, 85.9f, 19.8f), word(white, "START", 89, 14.7f, 110.9f, 19.7f);
+    oval(white, 116.5f, 13.6f, 2.5f, 2.1f); // a note
+    box(white, 118, 2, 119, 13.6f);
+    poly(white, { { 118.5f, 2 }, { 119, 2 }, { 119.6f, 4.4f, true }, { 122, 6, false }, { 124.6f, 7.8f, true }, { 123.2f, 10.3f }, { 122.8f, 7.6f, true }, { 118.5f, 6.8f } });
+    stick("L", 9, 23), stick("L", 40, 22), stick("R", 62, 23), stick("R", 84, 23);
+    credits(109, 32), credits(97, 53);
+    for (const Point& p : { Point{ 11, 53 }, Point{ 11, 74 } }) // the four buttons, twice
+        oval(white, p.x, p.y, 8.8f, 8.8f), line(p.x - 4.8f, p.y - 4.8f, p.x + 4.8f, p.y + 4.8f, 1.6f), line(p.x + 4.8f, p.y - 4.8f, p.x - 4.8f, p.y + 4.8f, 1.6f);
+    for (const Point& p : { Point{ 34, 52 }, Point{ 32, 73 } })
+    {
+        oval(white, p.x, p.y, 8.8f, 8.8f);
+        box(dark, p.x - 5, p.y - 5, p.x + 5, p.y + 5);
+        dark.push_back({ { p.x - 3.4f, p.y - 3.4f }, { p.x - 3.4f, p.y + 3.4f }, { p.x + 3.4f, p.y + 3.4f }, { p.x + 3.4f, p.y - 3.4f } });
+    }
+    for (const Point& p : { Point{ 55, 53 }, Point{ 53, 74 } })
+        oval(white, p.x, p.y, 8.8f, 8.8f), oval(dark, p.x, p.y, 6.1f, 6.1f), oval(dark, p.x, p.y, 4.6f, 4.6f, true);
+    for (const Point& p : { Point{ 76, 53 }, Point{ 74, 74 } })
+    {
+        oval(white, p.x, p.y, 8.8f, 8.8f);
+        poly(dark, { { p.x, p.y - 6.6f }, { p.x + 6.4f, p.y + 4 }, { p.x - 6.4f, p.y + 4 } });
+        dark.push_back({ { p.x, p.y - 3.5f }, { p.x - 3.6f, p.y + 2.5f }, { p.x + 3.6f, p.y + 2.5f } });
+    }
+    shoulder("R2", 86.4f, 65), shoulder("L2", 86.4f, 80), shoulder("R1", 2.4f, 86), shoulder("L1", 27.4f, 86), shoulder("R2", 52.4f, 86);
+    shoulder("L2", 77.4f, 95), shoulder("R1", 102.4f, 95), shoulder("L1", 2.4f, 101);
+    poly(white, { { 27.1f, 100.8f }, { 45.2f, 107.3f }, { 27.1f, 114.2f } });
+    arrow(115, 44.2f, 0, -1), arrow(115, 59.8f, 0, 1), arrow(117, 63.2f, 0, -1, true), arrow(117, 78.8f, 0, 1);
+    arrow(8, 116.2f, 0, -1), arrow(8, 131.8f, 0, 1), arrow(73, 110.2f, 0, -1), arrow(73, 125.8f, 0, 1, true);
+    arrow(48.2f, 107, -1, 0), arrow(63.8f, 107, 1, 0), arrow(48.2f, 122, -1, 0), arrow(63.8f, 122, 1, 0);
+    arrow(82.2f, 116, -1, 0, true), arrow(97.8f, 116, 1, 0), arrow(101.2f, 116, -1, 0), arrow(116.8f, 116, 1, 0, true);
+    for (const float x : { 23.0f, 38.0f })
+        box(white, x - 6, 122.1f, x + 6, 123.9f), box(white, x - 0.9f, 117, x + 0.9f, 129);
+    const std::vector<float> a = Cover(white, w, h), b = Cover(grey, w, h), c = Cover(dark, w, h);
+    Fill(t, w, h, [&](float x, float y) {
+        const size_t i = size_t(y * N) * w * N + size_t(x * N);
+        return Texel(255, 255, 255, 255 * std::max(a[i] * (1 - c[i]), 0.65f * b[i]));
+    });
 }
 
 // the banners' letters: white on a black edge that also falls one texel down and to the right
@@ -1689,7 +1818,8 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 256, 16, 160, 10, 0x65C4CA834B2EE8AFull, "rev bar", RevBar },
     { 32, 32, 24, 26, 0x2A440934CD0D153Full, "gear box", GearBox },
     { 8, 8, 8, 8, 0x9C6F9070F070CADDull, "shift lamp", ShiftLamp },
-    { 128, 128, 128, 95, 0x5B3DD99FE8DE3036ull, "italic numerals", Italics, 0.5f },
+    { 128, 128, 128, 95, 0x5B3DD99FE8DE3036ull, "italic numerals", [](GsTexture& t) { Italics(t, true); }, 0.5f },
+    { 128, 128, 128, 95, 0x05B26E9CC4A5CFFAull, "italic numerals, plain", [](GsTexture& t) { Italics(t, false); }, 0, 0, true },
     { 128, 32, 74, 20, 0xED38B490F7DE2DFEull, "position label", [](GsTexture& t) { Label(t, kPosition, 74, 20, 2, 1.75f); } },
     { 64, 32, 42, 20, 0x10CA2630ACB972A1ull, "lap label", [](GsTexture& t) { Label(t, kLap, 42, 20, 1.75f, 1.75f); } },
     { 64, 64, 42, 42, 0xCEBA0C49BF589DBFull, "position box", PositionBox },
@@ -1704,6 +1834,8 @@ const struct Known { uint32_t tw, th; int w, h; uint64_t hash; const char* name;
     { 128, 1024, 128, 605, 0x219698EAA14012F8ull, "condensed lettering", [](GsTexture& t) { SmallLettering(t, kSheets[3], false); }, 0, 4, true },
     { 128, 1024, 128, 605, 0x043DE4149C85F5DCull, "condensed lettering, edged", [](GsTexture& t) { SmallLettering(t, kSheets[3], true, 0.22f, 1.1f); }, 0.5f, 4, true },
     { 128, 512, 128, 453, 0xB69C3E81A8937060ull, "smallest lettering", [](GsTexture& t) { SmallLettering(t, kSheets[4], false); }, 0, 5, true },
+    { 256, 1024, 256, 622, 0x9724D1925607DB4Bull, "titles' lettering", [](GsTexture& t) { SmallLettering(t, kSheets[5], false); }, 0, 6, true },
+    { 128, 256, 128, 134, 0x973EAB42C57EA4A3ull, "pad's signs", PadSigns, 0, 0, true },
     { 32, 32, 22, 22, 0x9133BE8B6AF0A513ull, "course map, own car", OwnDot },
     { 16, 16, 10, 10, 0xB4FFB3F470966AD3ull, "course map, other cars", RivalDot },
     { 512, 128, 336, 102, 0x0CE59CB5308F4E70ull, "dials' panel", DialPanel, 0, 0, true },
@@ -1782,7 +1914,8 @@ uint64_t HashPart(const GsTexture& tx, int w, int h, uint32_t mask = ~0u)
 }
 
 // The pictures drawn when first needed: the course maps traced and the dials, the newest first. The last ones used are
-// kept, within a budget that a race's own (some 75 MB, the lettering as it ends included) and the results' (80 MB) fit in. Found and dropped on the renderer's thread, filled on one
+// kept, within a budget that a race's own (some 75 MB, the lettering as it ends included), the results' (80 MB) and the
+// menus' (140 MB: all the letterings) fit in. Found and dropped on the renderer's thread, filled on one
 // of their own
 struct LaterOne { uint64_t hash; GsTexture picture; std::atomic<bool> ready{ false }; };
 std::list<LaterOne>& g_later = *new std::list<LaterOne>; // (never freed: a thread may still be at one as the game ends)
@@ -1791,7 +1924,7 @@ std::list<LaterOne>& g_later = *new std::list<LaterOne>; // (never freed: a thre
 // (th: its rows, those past the part drawn left out where it is tall)
 template <class Get> const GsTexture* Later(uint64_t hash, uint32_t tw, uint32_t th, const char* name, Get&& get)
 {
-    constexpr size_t kTexels = 96 << 18; // 96 MB of them
+    constexpr size_t kTexels = 160 << 18; // 160 MB of them
     for (auto it = g_later.begin(); it != g_later.end(); ++it)
         if (it->hash == hash)
         {
@@ -1829,7 +1962,7 @@ template <class Get> const GsTexture* Later(uint64_t hash, uint32_t tw, uint32_t
 }
 }
 
-const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, bool sprites, float& room, int& some, const GsTexture*& live)
+const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, float& room, int& some, const GsTexture*& live)
 {
     static const bool started = [] { std::thread(DrawAll).detach(); return true; }();
     if (!started || !g_ready.load(std::memory_order_acquire))
@@ -1869,8 +2002,6 @@ const GsTexture* hal::HudArt(const GsTexture& tx, uint64_t clamp, bool sprites, 
     if (first && !told[what])
         told[what] = true, Log("hud art: %s found", known.name);
     if (size_t(what) >= g_ready.load(std::memory_order_acquire))
-        return nullptr;
-    if (known.some && !sprites) // (the menus' text, the same fonts in triangles: not worth a sheet that would not be used)
         return nullptr;
     room = known.room, some = known.some;
     if (known.live)
