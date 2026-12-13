@@ -178,84 +178,86 @@
     </section>
   </main>
 
-  <!-- ENHANCEMENTS -->
-  <main class="page grid2 flow" id="page-enhancements" hidden>
-    <section class="panel wide">
-      <div class="panel-head"><h2>Sharp UI</h2></div>
-      <div class="toggle-row" data-tip="Draws the race HUD and the menus' text from new, hand-made artwork instead of the PS2's small pictures, so it stays sharp at any resolution. Off: GT4's original HUD and text. Works in GT4 and Spec II. Takes effect the next time the game starts; in GT4 you can also switch it at any time on the game's own Options screen (ReGPU, Enhancements).">
-        <div><div class="toggle-title">Sharp UI</div><div class="toggle-sub">The race HUD and menu text, redrawn by hand</div></div>
-        <button class="switch" id="sharpUi" role="switch"></button>
-      </div>
-      <p class="hint">This is a remake, not an upscale. The race HUD has been redrawn by hand to match GT4's original: the
-        gauges, position, laps and times, tyres, fuel and more, with the course maps retraced in clean lines. The
-        layout, colours and animations are the game's own; only the artwork is new.</p>
-      <p class="hint">The menus' text is redrawn the same way, letter by letter: page titles, buttons, lists, messages and
-        the controller's button symbols. Logos, icons and photos are still the game's own pictures.</p>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Ultracam</h2></div>
-      <div class="toggle-row" data-tip="A Forza-style chase camera, added as an extra race view after GT4's own chase view: change view (V, Tab or the controller's View button) once more to reach it. It sits close behind the car, aims ahead of it, and swings out as the car turns. Its distance, height, field of view and more are set live from the race pause menu (Tab or View there).">
-        <div><div class="toggle-title">Ultracam</div><div class="toggle-sub">Forza-style chase view in races</div></div>
-        <button class="switch" id="chaseCamera" role="switch"></button>
-      </div>
-      <p class="hint">An extra third-person view after GT4's chase view: close behind the car, swinging round the
-        car as it turns. Press change view once more from the chase view to reach it, and tune it from the race
-        pause menu.</p>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Extended Grid</h2></div>
-      <label class="field" data-tip="How many cars start every race: Arcade, GT Mode events and championships. The extra rivals are picked the way the game picks its own. Each extra car costs CPU time in the physics. You hear the engines of the six cars nearest you, as in a race of six; saved replays keep the first eight cars, and results, pit crews and B-spec show the first six.">
-        <span>Cars on the grid</span>
-        <select id="gridCars"></select>
-      </label>
-      <p class="hint">Sets how many cars start every race, Arcade and GT Mode alike. Takes effect the next time the
-        game starts.</p>
-      <p class="hint">The difficulty is not rebalanced for bigger grids, so expect harder races: as in GT4, you always
-        start from last place, so every extra car is one more to pass.</p>
-      <label class="field" data-tip="GT Mode events and championships run this many times their usual laps, to the nearest whole lap: 5 laps become 8 at 1.5x. A one-lap race needs 1.5x or more to grow. Prize money stays the same. Arcade has its own lap setting; endurance races, licences and missions keep their length. Takes effect the next time the game starts; in the game, the Options screen (ReGPU, Enhancements, Career laps) changes it from the next race.">
-        <span>Career race laps</span>
-        <select id="lapMultiplier"></select>
-      </label>
-      <p class="hint">Gives GT Mode races more laps, so there is more time to work up from the back. The computer drivers
-        race the same number of laps.</p>
-    </section>
-    <section class="panel wide">
-      <div class="panel-head"><h2>Race gauge</h2></div>
-      <div class="gauges" id="raceGauge" role="radiogroup" aria-label="Race gauge"></div>
-      <p class="hint">Replaces the digital revs, gear and speed of GT4's chase view with an analogue gauge. The dial's
-        scale and red zone are each car's own. The bumper view and two-player split screen keep theirs. Takes effect the
-        next time the game starts; not in Spec II yet.</p>
-    </section>
-    <section class="panel wide">
-      <div class="panel-head"><h2>Sound</h2></div>
-      <div class="toggle-row" data-tip="How engines and sound effects are smoothed. Off: the PS2 sound chip's own filter, which is a little soft. On: a sharper filter that keeps more of the high notes. Takes effect the next time the game starts; in GT4 you can also switch it at any time on the game's own Options screen (ReGPU, Enhancements, Sound filter).">
-        <div><div class="toggle-title">Clear sound</div><div class="toggle-sub">Sharper than the PS2's own filter</div></div>
-        <button class="switch" id="clearSound" role="switch"></button>
-      </div>
-    </section>
-    <section class="panel wide">
-      <div class="panel-head"><h2>Controller</h2></div>
-      <div class="toggle-row" data-tip="For a DualSense: the brake trigger stiffens with speed and throbs as the ABS works, and the throttle trigger buzzes as the driven wheels slip. Set the brake and the throttle to L2 and R2 in GT4's own controller options to feel it. GT4's Vibration option turns this off too. Not in Spec II yet.">
-        <div><div class="toggle-title">Trigger effects</div><div class="toggle-sub">A DualSense's brake and throttle, in races</div></div>
-        <button class="switch" id="triggerEffects" role="switch"></button>
-      </div>
-      <div class="toggle-row" data-tip="Push the right stick left or right to turn the car on show in the dealerships, your garage and Arcade's car selection. Click the stick to zoom in, and again to zoom out. Two seconds after you let go, the car starts turning by itself again. Off: the car only turns by itself, as on the PS2. Takes effect the next time the game starts; in GT4 you can also switch it on the game's own Options screen (ReGPU, Enhancements). Not in Spec II yet.">
-        <div><div class="toggle-title">Turn showroom cars</div><div class="toggle-sub">With the right stick; click it to zoom</div></div>
-        <button class="switch" id="showroomRotate" role="switch"></button>
-      </div>
-      <div class="toggle-row" data-tip="How far a stick moves from its centre before the game sees it. Off: the usual size for your controller, about 25 % of the travel for an Xbox-style one and 10 % for a DualShock 4 or DualSense. Past the deadzone, the rest of the travel still gives the full range. Works in GT4 and Spec II; takes effect the next time the game starts.">
-        <div><div class="toggle-title">Custom stick deadzones</div><div class="toggle-sub" id="stickDeadzones-sub"></div></div>
-        <button class="switch" id="stickDeadzones" role="switch"></button>
-      </div>
-      <label class="field range-field" data-tip="The left stick steers. Lower it if the car is slow to react to small movements; raise it if the car drifts to one side with the stick let go.">
-        <span>Left stick <b id="stickDeadzoneLeft-v"></b></span>
-        <input type="range" id="stickDeadzoneLeft" min="0" max="50" step="1">
-      </label>
-      <label class="field range-field" data-tip="The right stick looks around in races and turns showroom cars. Raise it if the camera moves by itself.">
-        <span>Right stick <b id="stickDeadzoneRight-v"></b></span>
-        <input type="range" id="stickDeadzoneRight" min="0" max="50" step="1">
-      </label>
-    </section>
+  <!-- ENHANCEMENTS: a list of sections, one shown at a time -->
+  <main class="page" id="page-enhancements" hidden>
+    <nav class="enh-nav" id="enh-nav">
+      <button class="item pick on" data-enh="display"><span class="main"><span class="title">Race display</span><span class="meta">Sharp UI, race gauge</span></span></button>
+      <button class="item pick" data-enh="racing"><span class="main"><span class="title">Racing</span><span class="meta">Ultracam, grid size, laps</span></span></button>
+      <button class="item pick" data-enh="sound"><span class="main"><span class="title">Sound</span><span class="meta">Clear sound, GT2 music</span></span></button>
+      <button class="item pick" data-enh="controller"><span class="main"><span class="title">Controller</span><span class="meta">Triggers, showroom, deadzones</span></span></button>
+      <p class="hint">Changes take effect the next time the game starts. Point at a setting to read more about it.</p>
+    </nav>
+    <div class="enh-body">
+      <section class="panel" data-enh="display">
+        <div class="panel-head"><h2>Race display</h2></div>
+        <div class="toggle-row" data-tip="Draws the race HUD and the menus' text from new, hand-made artwork instead of the PS2's small pictures, so it stays sharp at any resolution. Off: GT4's original HUD and text. The layout, colours and animations are the game's own; logos, icons and photos are still the game's pictures. Works in GT4 and Spec II. Takes effect the next time the game starts; in GT4 you can also switch it at any time on the game's own Options screen (ReGPU, Enhancements).">
+          <div><div class="toggle-title">Sharp UI</div><div class="toggle-sub">The race HUD and menu text, redrawn by hand to match GT4's originals</div></div>
+          <button class="switch" id="sharpUi" role="switch"></button>
+        </div>
+        <div class="sub-head">Race gauge</div>
+        <div class="gauges" id="raceGauge" role="radiogroup" aria-label="Race gauge"></div>
+        <p class="hint">For GT4's chase view. The dial's scale and red zone are each car's own. Not in split screen, the bumper view or Spec II.</p>
+      </section>
+      <section class="panel" data-enh="racing" hidden>
+        <div class="panel-head"><h2>Racing</h2></div>
+        <div class="toggle-row" data-tip="A Forza-style chase camera, added as an extra race view after GT4's own chase view: change view (V, Tab or the controller's View button) once more to reach it. It sits close behind the car, aims ahead of it, and swings out as the car turns. Its distance, height, field of view and more are set live from the race pause menu (Tab or View there).">
+          <div><div class="toggle-title">Ultracam</div><div class="toggle-sub">An extra chase view, after GT4's own, that swings round the car as it turns</div></div>
+          <button class="switch" id="chaseCamera" role="switch"></button>
+        </div>
+        <div class="sub-head">Extended Grid</div>
+        <div class="toggle-row" data-tip="How many cars start every race: Arcade, GT Mode events and championships. The extra rivals are picked the way the game picks its own. Each extra car costs CPU time in the physics. You hear the engines of the six cars nearest you, as in a race of six; saved replays keep the first eight cars, and results, pit crews and B-spec show the first six.">
+          <div><div class="toggle-title">Cars on the grid</div><div class="toggle-sub">In every race, Arcade and GT Mode alike</div></div>
+          <select id="gridCars" aria-label="Cars on the grid"></select>
+        </div>
+        <div class="toggle-row" data-tip="GT Mode events and championships run this many times their usual laps, to the nearest whole lap: 5 laps become 8 at 1.5x. A one-lap race needs 1.5x or more to grow. Prize money stays the same. Arcade has its own lap setting; endurance races, licences and missions keep their length. Takes effect the next time the game starts; in the game, the Options screen (ReGPU, Enhancements, Career laps) changes it from the next race.">
+          <div><div class="toggle-title">Career race laps</div><div class="toggle-sub">For GT Mode events and championships</div></div>
+          <select id="lapMultiplier" aria-label="Career race laps"></select>
+        </div>
+        <p class="hint">You always start last, so a bigger grid is a harder race. More laps give you more time to work up from the back.</p>
+      </section>
+      <section class="panel" data-enh="sound" hidden>
+        <div class="panel-head"><h2>Sound</h2></div>
+        <div class="toggle-row" data-tip="How engines and sound effects are smoothed. Off: the PS2 sound chip's own filter, which is a little soft. On: a sharper filter that keeps more of the high notes. Takes effect the next time the game starts; in GT4 you can also switch it at any time on the game's own Options screen (ReGPU, Enhancements, Sound filter).">
+          <div><div class="toggle-title">Clear sound</div><div class="toggle-sub">Sharper engines and effects than the PS2's own filter</div></div>
+          <button class="switch" id="clearSound" role="switch"></button>
+        </div>
+        <div class="sub-head">Gran Turismo 2 music<span class="badge-on" id="gt2-on" hidden>Installed</span></div>
+        <p class="hint lead">Adds GT2's nine menu songs to GT4's menus, beside GT4's own.</p>
+        <div class="field" data-tip="The World Map takes turns between the two games' songs; Home, the License Center, the race event lists and GT Auto pick one at random each time you open them. Your own Gran Turismo 2 disc as a .cue, .bin or .iso. GT2 comes on two discs: this needs the GT Mode disc (called Simulation Mode on some), not the Arcade one. The songs are made on this PC from your image, which is only read, never changed.">
+          <span>Your own GT2 disc image: the GT Mode (Simulation) disc, as a .cue, .bin or .iso</span>
+          <div class="file-row">
+            <div class="file-name" id="gt2-disc">Not installed</div>
+            <button class="ghost small" id="gt2-remove" hidden data-tip="Takes the GT2 songs out again; GT4 plays only its own.">Remove</button>
+            <button class="primary small" id="gt2-pick">Choose and install…</button>
+          </div>
+        </div>
+        <div class="status" id="gt2-status"></div>
+        <p class="hint">No GT2 music comes with the port: it's made from the disc you choose. Not in Spec II.</p>
+      </section>
+      <section class="panel" data-enh="controller" hidden>
+        <div class="panel-head"><h2>Controller</h2></div>
+        <div class="toggle-row" data-tip="For a DualSense: the brake trigger stiffens with speed and throbs as the ABS works, and the throttle trigger buzzes as the driven wheels slip. Set the brake and the throttle to L2 and R2 in GT4's own controller options to feel it. GT4's Vibration option turns this off too. Not in Spec II yet.">
+          <div><div class="toggle-title">Trigger effects</div><div class="toggle-sub">A DualSense's brake and throttle, in races</div></div>
+          <button class="switch" id="triggerEffects" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="Push the right stick left or right to turn the car on show in the dealerships, your garage and Arcade's car selection. Click the stick to zoom in, and again to zoom out. Two seconds after you let go, the car starts turning by itself again. Off: the car only turns by itself, as on the PS2. Takes effect the next time the game starts; in GT4 you can also switch it on the game's own Options screen (ReGPU, Enhancements). Not in Spec II yet.">
+          <div><div class="toggle-title">Turn showroom cars</div><div class="toggle-sub">With the right stick; click it to zoom</div></div>
+          <button class="switch" id="showroomRotate" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="How far a stick moves from its centre before the game sees it. Off: the usual size for your controller, about 25 % of the travel for an Xbox-style one and 10 % for a DualShock 4 or DualSense. Past the deadzone, the rest of the travel still gives the full range. Works in GT4 and Spec II; takes effect the next time the game starts.">
+          <div><div class="toggle-title">Custom stick deadzones</div><div class="toggle-sub" id="stickDeadzones-sub"></div></div>
+          <button class="switch" id="stickDeadzones" role="switch"></button>
+        </div>
+        <label class="field range-field" data-tip="The left stick steers. Lower it if the car is slow to react to small movements; raise it if the car drifts to one side with the stick let go.">
+          <span>Left stick <b id="stickDeadzoneLeft-v"></b></span>
+          <input type="range" id="stickDeadzoneLeft" min="0" max="50" step="1">
+        </label>
+        <label class="field range-field" data-tip="The right stick looks around in races and turns showroom cars. Raise it if the camera moves by itself.">
+          <span>Right stick <b id="stickDeadzoneRight-v"></b></span>
+          <input type="range" id="stickDeadzoneRight" min="0" max="50" step="1">
+        </label>
+      </section>
+    </div>
   </main>
 
   <!-- WHEEL -->

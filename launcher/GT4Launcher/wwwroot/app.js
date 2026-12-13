@@ -137,6 +137,7 @@ $("tabs").onclick = (e) => {
   else if (b.dataset.tab === "report") loadReport()
   else if (b.dataset.tab === "wheel") { refresh(); wheelTab(true) }
   else refresh()
+  if (b.dataset.tab === "enhancements") { gt2Status(""); loadGt2() }
   if (b.dataset.tab !== "wheel") wheelTab(false)
 }
 
@@ -596,6 +597,55 @@ $("card-backups-open").onclick = () => guarded(() => call("saves.open", {}))
 $("card-delete").onclick = async () => {
   if (!await confirmBox("Are you sure you want to delete this card?", `${cardSel}: everything on it is deleted. A backup is made first, so you can restore it from the Backups list.`, "Delete")) return
   await savesCall("saves.delete", { name: cardSel }, "Deleted (a backup was kept).")
+}
+
+// ---- the Enhancements page's sections
+
+$("enh-nav").onclick = (e) => {
+  const b = e.target.closest("button")
+  if (!b) return
+  for (const x of $("enh-nav").querySelectorAll("button")) x.classList.toggle("on", x === b)
+  for (const x of document.querySelectorAll(".enh-body > section")) x.hidden = x.dataset.enh !== b.dataset.enh
+}
+
+// ---- the GT2 music pack, on the Enhancements page (Gt2Music.cs)
+
+let gt2Busy = false
+async function loadGt2() {
+  await guarded(async () => renderGt2(await call("gt2.state")))
+}
+function renderGt2(m) {
+  $("gt2-on").hidden = !m.installed
+  $("gt2-disc").textContent = m.installed || m.incomplete ? m.disc : "Not installed"
+  $("gt2-disc").classList.toggle("missing", !m.installed)
+  $("gt2-pick").textContent = m.installed ? "Install again…" : "Choose and install…"
+  $("gt2-remove").hidden = !m.installed && !m.incomplete
+  if (m.incomplete) gt2Status("Some of the songs are missing from the music folder. Install them again.", "error")
+}
+function gt2Status(text, kind) {
+  $("gt2-status").textContent = text
+  $("gt2-status").className = "status" + (kind ? " " + kind : "")
+}
+async function gt2Task(cmd, doing, done) {
+  if (gt2Busy) return
+  gt2Busy = true
+  for (const b of ["gt2-pick", "gt2-remove"]) $(b).disabled = true
+  gt2Status(doing)
+  try {
+    const m = await call(cmd)
+    gt2Status("")
+    if (m) { renderGt2(m); gt2Status(done + (m.running ? " Restart the game to hear the change." : ""), "done") }
+  } catch (e) {
+    gt2Status(e.message, "error")
+  } finally {
+    gt2Busy = false
+    for (const b of ["gt2-pick", "gt2-remove"]) $(b).disabled = false
+  }
+}
+$("gt2-pick").onclick = () => gt2Task("gt2.install", "Choose your GT2 disc image…", "All nine GT2 songs are installed.")
+$("gt2-remove").onclick = async () => {
+  if (await confirmBox("Remove the GT2 music?", "GT4's menus go back to their own songs. You can install the GT2 songs again from your disc image at any time.", "Remove"))
+    gt2Task("gt2.remove", "", "The GT2 songs are removed.")
 }
 
 // ---- Spec II: its own exe and disc image (SpecII.cs)

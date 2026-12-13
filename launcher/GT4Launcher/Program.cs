@@ -21,6 +21,14 @@ internal static class Program
             }
             catch (Exception ex) { File.WriteAllText(log, "error: " + ex.Message); return 1; }
         }
+        // --gt2-music <GT2 image>: make the GT2 music pack (as the Enhancements tab does) and report how it went
+        int music = Array.IndexOf(args, "--gt2-music");
+        if (music >= 0 && music + 1 < args.Length)
+        {
+            var log = Path.Combine(Path.GetTempPath(), "GT4Launcher-gt2-music.log");
+            try { Gt2Music.Install(Path.GetFullPath(args[music + 1])); File.WriteAllText(log, "ok"); return 0; }
+            catch (Exception ex) { File.WriteAllText(log, "error: " + ex.Message + (ex.InnerException is { } why ? "\n" + why : "")); return 1; }
+        }
         // --play: start the game with the saved settings, without the window (shortcuts, tests)
         if (args.Contains("--play"))
         {

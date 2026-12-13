@@ -23,6 +23,8 @@ public static class Paths
     public static string MemoryCard => Path.Combine(GameDir, "memcard");
     /// <summary>Texture packs made for PCSX2 (src/hal/texpack.h).</summary>
     public static string Textures => Path.Combine(GameDir, "textures");
+    /// <summary>Extra menu songs (src/hal/music_pack.h); Gt2Music.cs makes some.</summary>
+    public static string Music => Path.Combine(GameDir, "music");
     public static string Log => Path.Combine(GameDir, "gt4.log");
 
     static string FindExe()

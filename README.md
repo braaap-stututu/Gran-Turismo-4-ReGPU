@@ -118,6 +118,9 @@ What works:
 - Graphics, enhancement, wheel and game settings in one place.
 - **Memory cards** (Saves tab): any number of cards, with backups, export, and copying a save from card to card.
   It imports PCSX2 memory cards and `.psu` saves, so a save from PCSX2 or a real PS2 carries on here.
+- **Gran Turismo 2 music** (Enhancements tab): an optional pack that adds GT2's nine menu songs to GT4's menus,
+  beside GT4's own. Choose your own GT2 disc image, the GT Mode (Simulation) disc, as a `.cue`, `.bin` or `.iso`,
+  and the launcher makes the songs from it. No GT2 music comes with the port. Not in Spec II.
 - **Updates** (Updates tab) and **bug reports** (Report tab).
 
 ## Gran Turismo 4 Spec II
