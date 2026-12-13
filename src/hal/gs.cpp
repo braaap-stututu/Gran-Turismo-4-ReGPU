@@ -1793,6 +1793,7 @@ namespace
 double g_freeLead = 4e6;   // ns from a picture's start to it being shown (smoothed time between pictures)
 int64_t g_freeStart = 0;   // the last picture's start
 double g_freeCost = 3e6, g_freeDev = 1e6; // a later picture's EE time (ns), smoothed, and its spread
+bool g_freeLater = false;  // a later picture was drawn since the last step
 int64_t SteadyNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }
 // a race picture starting now: how far back (t, 0..1 of a step) the world is drawn, so that when it is
@@ -1910,6 +1911,13 @@ extern "C" int gt4_race_free_wait(unsigned vs)
         const auto now = std::chrono::steady_clock::now();
         if (now + cost > next)
         {
+            // The estimate is measured on later pictures alone: left as it is while none is drawn, one
+            // hitch in such a picture (45 ms makes it over a whole step) held every race after it at one
+            // picture a step. A step without one lets it back down, so the loop tries again.
+            static const bool latch = getenv("GT4_FREE_TEST_LATCH") != nullptr; // (test: the old way)
+            if (!g_freeLater && !latch)
+                g_freeCost += (3e6 - g_freeCost) * 0.1, g_freeDev += (1e6 - g_freeDev) * 0.1;
+            g_freeLater = false;
             while (unsigned(hal::VsyncCount()) == vs)
             {
                 if (next - std::chrono::steady_clock::now() > std::chrono::milliseconds(2))
@@ -1935,7 +1943,13 @@ extern "C" void gt4_race_free_shown(int first)
     g_hfrRaceAt.store(now, std::memory_order_relaxed);
     if (!first && g_freeStart && now - g_freeStart < 50000000)
     {
-        const double c = double(now - g_freeStart);
+        double c = double(now - g_freeStart);
+        // GT4_FREE_TEST_HITCH=n (test): the n-th later picture counts as a hitch
+        static const unsigned hitchAt = getenv("GT4_FREE_TEST_HITCH") ? unsigned(atoi(getenv("GT4_FREE_TEST_HITCH"))) : 0u;
+        static unsigned later = 0;
+        if (hitchAt && ++later == hitchAt)
+            c = 49e6;
+        g_freeLater = true;
         g_freeDev += (std::fabs(c - g_freeCost) - g_freeDev) * 0.1;
         g_freeCost += (c - g_freeCost) * 0.1;
     }
