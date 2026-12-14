@@ -122,6 +122,10 @@ What works:
 - **Gran Turismo 2 music** (Enhancements tab): an optional pack that adds GT2's nine menu songs to GT4's menus,
   beside GT4's own. Choose your own GT2 disc image, the GT Mode (Simulation) disc, as a `.cue`, `.bin` or `.iso`,
   and the launcher makes the songs from it. No GT2 music comes with the port. Not in Spec II.
+- **Your own MIDI songs:** put `.mid` files in a folder named `midi` beside `gt4pc.exe` and GT4's menus play them, every
+  other time you open a page. A folder inside it named after a page (`home`, `map`, `arcade`, `hall` for the race event
+  lists, `license`, `gtauto`, `mission`) is for that page only. GT4's own music player plays them, with the standard
+  instruments Windows comes with. Not in races, and not in Spec II.
 - **Updates** (Updates tab) and **bug reports** (Report tab).
 
 ## Gran Turismo 4 Spec II

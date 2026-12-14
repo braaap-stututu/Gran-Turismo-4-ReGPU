@@ -18,7 +18,7 @@ extern "C" void GTSOUNDINSTRUMENT__structor_1(Jam *, int);
 extern "C" void func_00462738(Jam *, char *, int);
 extern "C" void func_00462670(Jam *, void *, int);
 extern "C" void *func_00578CB0(int);
-/* GT4 port: extra songs from the music folder (src/hal/music_pack.cpp) */
+/* GT4 port: extra songs from the music and midi folders (src/hal/music_pack.cpp) */
 extern "C" int gt4_music_extra(const char *page, void *sqt);
 extern "C" int gt4_music_extra_bank(const char *page, void *dst, unsigned spuAddr);
 extern "C" int func_00462798(int);
@@ -48,9 +48,9 @@ extern "C" void GTSOUNDINSTRUMENTJAM__structor_0(int idx)
     func_004AE6B0(&r, buf2);
     func_004AE268(&r2, buf2, D_008468D0.f10, r.w[2], 1);
     /* GT4 port: with extra songs for this page, some openings play one of those. t->c is the page's
-       next song, stepped on by whatever played last: the game's list and the extra one each keep
-       their own place in it. */
-    static int place[10][2], played[10];
+       next song, stepped on by whatever played last: the game's list, the extra one and the MIDI
+       files each keep their own place in it. */
+    static int place[10][3], played[10];
     int extra = gt4_music_extra(t->name, (void *)D_008468D0.f10);
     place[idx][played[idx]] = t->c;
     t->c = place[idx][extra];

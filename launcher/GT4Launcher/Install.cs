@@ -25,6 +25,8 @@ public static class Paths
     public static string Textures => Path.Combine(GameDir, "textures");
     /// <summary>Extra menu songs (src/hal/music_pack.h); Gt2Music.cs makes some.</summary>
     public static string Music => Path.Combine(GameDir, "music");
+    /// <summary>The player's own MIDI files (src/hal/music_pack.h).</summary>
+    public static string Midi => Path.Combine(GameDir, "midi");
     public static string Log => Path.Combine(GameDir, "gt4.log");
 
     static string FindExe()
