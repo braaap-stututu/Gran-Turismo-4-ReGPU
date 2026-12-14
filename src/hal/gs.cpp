@@ -1220,14 +1220,22 @@ bool SyncReadback(std::unique_lock<std::mutex>& lock, const hal::GsReadbackRect&
 // What is read is some pictures old, and the lamps are numbered anew in each: as one came into view the
 // rest had their neighbours' light for those pictures, and the sun a car's (a flash). So a lamp takes
 // the pixel of the nearest one there was when that was drawn; one that was not there yet stays dark.
+//
+// The sun (the one patch at Z 0, the far end) is followed however far it went: a camera turned fast moves
+// it further between two pictures than lamps are apart. The game scales its 1 x 1 sprite by how much of the
+// patch is inside the picture, which needs no reading back: what was read gives the share that was not
+// behind something, that share is eased towards (kSunEase seconds; it came and went from one picture to the
+// next) and is taken of this picture's full light.
+constexpr float kSunEase = 0.07f;
 constexpr float kFlareStep = 32.0f;
 constexpr float kFlareNear = 48.0f; // GS pixels
-struct FlarePair { uint32_t bp; int x, y; float mx, my; }; // a test patch's centre and its 1 x 1 sprite
+struct FlarePair { uint32_t bp; int x, y; float mx, my, full; bool sun; }; // a test patch's centre and its 1 x 1 sprite
 struct FlareScan
 {
     bool on = false;                  // a flare readback held lately: frame closes keep their pairs
     uint64_t at = 0;                  // g_frameNumber of the last flare readback
     float mx = -1e9f, my = -1e9f;     // the last patch not yet followed by its sprite
+    bool sun = false;                 // ... at Z 0
     std::vector<FlarePair> carry;     // pairs of frames closed since the last readback
     void Scan(const std::vector<hal::GsPrim>& prims, std::vector<FlarePair>& out)
     {
@@ -1237,9 +1245,9 @@ struct FlareScan
                 continue;
             const float dx = std::fabs(p.v[1].x - p.v[0].x), dy = std::fabs(p.v[1].y - p.v[0].y);
             if (!((p.prim >> 4) & 1) && ((p.test >> 16) & 1) && ((p.test >> 17) & 3) == 2 && uint32_t(p.frame >> 32) == 0x00FFFFFFu && dx <= 64 && dy <= 64)
-                mx = (p.v[0].x + p.v[1].x) * 0.5f, my = (p.v[0].y + p.v[1].y) * 0.5f;
+                mx = (p.v[0].x + p.v[1].x) * 0.5f, my = (p.v[0].y + p.v[1].y) * 0.5f, sun = p.v[1].z == 0;
             else if (dx <= 1.01f && dy <= 1.01f && mx > -1e8f) // (the reductions' last step is one too: FlareHold keeps the result target's)
-                out.push_back({ uint32_t(p.frame & 0x1FF) * 32, int(std::floor((p.v[0].x + p.v[1].x) * 0.5f)), int(std::floor((p.v[0].y + p.v[1].y) * 0.5f)), mx, my });
+                out.push_back({ uint32_t(p.frame & 0x1FF) * 32, int(std::floor((p.v[0].x + p.v[1].x) * 0.5f)), int(std::floor((p.v[0].y + p.v[1].y) * 0.5f)), mx, my, std::min(float(p.v[1].rgba & 0xFF) * (253.0f / 64.0f), 253.0f), sun });
         }
     }
 } g_flare;
@@ -1257,16 +1265,18 @@ void FlareKeep(const std::vector<hal::GsPrim>& prims)
         g_flare.Scan(prims, g_flare.carry);
 }
 int64_t LampNs();
-// The lamp of at (x, y a pixel, -1e9 none) nearest to x, y, within kFlareNear: its pixel, or -1. Where
+// The lamp of at (kLampAt numbers a pixel: GsFrame::lampAt) nearest to x, y, within kFlareNear: its pixel, or -1. Where
 // two are as near (a car's two lights far off, one lamp in two halves) the one numbered k goes first.
-int NearestLamp(const std::vector<float>& at, float x, float y, size_t k)
+constexpr size_t kLampAt = 4;
+int NearestLamp(const std::vector<float>& at, const float* lamp, size_t k)
 {
+    const float x = lamp[0], y = lamp[1], sun = lamp[3];
     int best = -1;
-    float bd = kFlareNear * kFlareNear;
-    for (size_t j = 0; j * 2 + 1 < at.size(); j++)
+    float bd = sun != 0.0f ? 1e9f : kFlareNear * kFlareNear;
+    for (size_t j = 0; (j + 1) * kLampAt <= at.size(); j++)
     {
-        const float ox = at[j * 2], oy = at[j * 2 + 1];
-        if (ox < -1e8f)
+        const float ox = at[j * kLampAt], oy = at[j * kLampAt + 1];
+        if (ox < -1e8f || at[j * kLampAt + 3] != sun)
             continue;
         const float d = (ox - x) * (ox - x) + (oy - y) * (oy - y);
         if (d < bd || (d == bd && j == k))
@@ -1274,18 +1284,18 @@ int NearestLamp(const std::vector<float>& at, float x, float y, size_t k)
     }
     return best;
 }
-void FlareHold(uint8_t* out, const uint8_t* end, uint32_t sbp, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t spsm, bool drawn)
+void FlareHold(uint8_t* out, const uint8_t* end, uint32_t sbp, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t spsm, bool lamp, bool drawn)
 {
     static const bool on = !getenv("GT4_FLARE_HOLD") || atoi(getenv("GT4_FLARE_HOLD")) != 0;
     if (!on || spsm != 0 || w * h > 64 * 8 || size_t(end - out) < size_t(w) * h * 4)
         return;
-    static std::vector<float> prevXY, xy; // x, y of each pixel's lamp (-1e9: none)
-    static std::vector<float> prevV, v;
+    static std::vector<float> prevXY, xy; // each pixel's lamp (GsFrame::lampAt)
+    static std::vector<float> prevV, v;   // and its light (the sun's: the share of its full light)
     static int64_t prevAt = 0;
     if (g_frameNumber - g_flare.at > 8) // a new scene: nothing held from the last one
         prevXY.clear(), prevV.clear();
     const size_t n = size_t(w) * h;
-    xy.assign(n * 2, -1e9f);
+    xy.assign(n * kLampAt, -1e9f);
     std::vector<FlarePair> pairs = std::move(g_flare.carry);
     g_flare.carry.clear();
     g_flare.Scan(g_building.prims, pairs);
@@ -1294,34 +1304,53 @@ void FlareHold(uint8_t* out, const uint8_t* end, uint32_t sbp, uint32_t sx, uint
     {
         const int px = f.x - int(sx), py = f.y - int(sy);
         if (f.bp == sbp && px >= 0 && py >= 0 && uint32_t(px) < w && uint32_t(py) < h)
-            xy[(size_t(py) * w + px) * 2] = f.mx, xy[(size_t(py) * w + px) * 2 + 1] = f.my, any = true;
+        {
+            float* l = &xy[(size_t(py) * w + px) * kLampAt];
+            l[0] = f.mx, l[1] = f.my, l[2] = f.full, l[3] = f.sun ? 1.0f : 0.0f, any = true;
+        }
     }
-    if (!any) // (not the flares' test: nothing kept)
+    if (any || lamp)
+        g_flare.on = true, g_flare.at = g_frameNumber;
+    // The game reads the target with no lamp in view too, and draws a flare that comes into view by what it
+    // read there before its first test: the pixels without a lamp held whatever texture lay there last (the
+    // sun's rays at full strength for a few pictures, through a bridge). They read dark.
+    if (lamp)
+        for (size_t k = 0; k < n; k++)
+            if (xy[k * kLampAt] < -1e8f)
+                memset(out + k * 4, 0, 4);
+    if (!any) // (nothing kept)
     {
         prevXY.clear(), prevV.clear();
         return;
     }
-    g_flare.on = true, g_flare.at = g_frameNumber;
     g_building.lampAt = xy;
     const int64_t now = LampNs();
-    const float step = kFlareStep * std::clamp(float(now - prevAt) * 60e-9f, 0.0f, 4.0f);
+    const float dt = std::clamp(float(now - prevAt) * 1e-9f, 0.0f, 0.066f);
+    const float step = kFlareStep * 60.0f * dt, ease = 1.0f - std::exp(-dt / kSunEase);
     prevAt = now;
     static const std::vector<float> none;
-    const std::vector<float>& drawnXY = drawn && g_lampDrawnXY.size() == n * 2 ? g_lampDrawnXY : none; // (none: not drawn yet, the pixels are what lay there)
+    const std::vector<float>& drawnXY = drawn && g_lampDrawnXY.size() == n * kLampAt ? g_lampDrawnXY : none; // (none: not drawn yet, the pixels are what lay there)
     uint8_t red[64 * 8]; // (the result is in red)
     for (size_t k = 0; k < n; k++)
         red[k] = out[k * 4];
     v.assign(n, 0.0f);
     for (size_t k = 0; k < n; k++)
     {
-        const float x = xy[k * 2], y = xy[k * 2 + 1];
-        if (x < -1e8f)
+        const float* l = &xy[k * kLampAt];
+        if (l[0] < -1e8f)
             continue;
-        const int at = NearestLamp(drawnXY, x, y, k);
+        const int at = NearestLamp(drawnXY, l, k), was = NearestLamp(prevXY, l, k);
+        const float before = was >= 0 && size_t(was) < prevV.size() ? prevV[was] : 0.0f;
         float r = at >= 0 ? float(red[at]) : 0.0f;
-        if (const int j = NearestLamp(prevXY, x, y, k); j >= 0 && size_t(j) < prevV.size())
-            r = std::max(r, prevV[j] - step);
-        v[k] = r;
+        if (l[3] != 0.0f)
+        {
+            const float full = at >= 0 ? drawnXY[at * kLampAt + 2] : 0.0f;
+            const float share = full >= 4.0f ? std::min(r / full, 1.0f) : before; // (nearly all of it outside the picture: no telling)
+            v[k] = before + (share - before) * ease;
+            r = v[k] * l[2];
+        }
+        else
+            v[k] = r = std::max(r, before - step);
         out[k * 4] = uint8_t(r);
     }
     prevXY.swap(xy), prevV.swap(v);
@@ -1484,7 +1513,7 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
             memcpy(dst, &px, bytes);
             dst += bytes;
         }
-    FlareHold(end - size_t(qwc) * 16, end, sbp, sx, sy, w, h, spsm, lamp && drawn);
+    FlareHold(end - size_t(qwc) * 16, end, sbp, sx, sy, w, h, spsm, lamp, lamp && drawn);
 }
 
 std::vector<GsReadbackRect> GsReadbackRects()

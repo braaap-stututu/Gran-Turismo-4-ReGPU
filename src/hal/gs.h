@@ -86,7 +86,7 @@ struct GsFrame
     uint64_t sync = 0;       // not 0: closed early for a readback of what it drew (GsSyncDone once copied out)
     GsReadbackRect syncRect{}; // (that readback's)
     GsReadbackRect lamp{};     // the picture's light flare test (w 0: none): copied out for the next ones
-    std::vector<float> lampAt; // and where each of its pixels' lamp was: x, y (-1e9: no lamp)
+    std::vector<float> lampAt; // and where each of its pixels' lamp was: x, y (-1e9: no lamp), its full light, 1 for the sun
     int64_t presentAt = 0;   // not 0: show it no earlier than this (steady_clock ns; the high frame rate loop's half-frame picture)
     int64_t vblankAt = 0;    // closed by a VBLANK: when that VBLANK was due (steady_clock ns)
     uint8_t why = 0;         // what closed it (GsClose)
