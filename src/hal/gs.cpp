@@ -678,6 +678,9 @@ struct DecodePool
 // The back thread's part of a drawing kick: the primitive into the frame being built, its texture
 // as local memory holds it now, the pages it draws into
 void BackPrim(const hal::GsPrim& src);
+// A local -> local transfer (TRXDIR 2): from a frame buffer the renderer drew, a copy primitive
+// (hal::GsPrim::LocalCopy) between its targets in draw order; from local memory, here
+void LocalCopy(uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg);
 #if GT4_SPECII
 // FrameIntoDepth's depth sprites wait here while the game's colour sprites into the Z buffer's pages go on:
 // Spec II clears Z buffer 2240 (and 7232) in 64x32 strips, and each strip's depth sprite on the scene's
@@ -1108,6 +1111,99 @@ void Upload(const uint8_t* data, uint32_t qwc, uint64_t bitbltbuf, uint64_t trxp
 }
 }
 
+namespace
+{
+// GS local -> local transfer (TRXDIR 2). Retail GT4 and Spec II never make one, but a mod can: the
+// Rygar Edition's headlights copy strips of the race picture into spare local memory and draw the
+// lit road from that copy. A rectangle of a frame buffer the renderer drew is not in local memory:
+// it becomes a copy primitive the renderer runs in draw order (its target's pixels into a target at
+// the destination), and the destination pages are marked drawn by that target, so a texture read
+// there is frame buffer feedback (GsPrim::fbTex). From local memory, the copy is made here as an
+// upload of the source pixels.
+void LocalCopy(uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg)
+{
+    const uint32_t sbp = uint32_t(bitbltbuf & 0x3FFF), sbw = uint32_t((bitbltbuf >> 16) & 0x3F), spsm = uint32_t((bitbltbuf >> 24) & 0x3F);
+    const uint32_t dbp = uint32_t((bitbltbuf >> 32) & 0x3FFF), dbw = uint32_t((bitbltbuf >> 48) & 0x3F), dpsm = uint32_t((bitbltbuf >> 56) & 0x3F);
+    const uint32_t ssax = uint32_t(trxpos & 0x7FF), ssay = uint32_t((trxpos >> 16) & 0x7FF);
+    const uint32_t dsax = uint32_t((trxpos >> 32) & 0x7FF), dsay = uint32_t((trxpos >> 48) & 0x7FF);
+    const uint32_t w = uint32_t(trxreg & 0xFFF), h = uint32_t((trxreg >> 32) & 0xFFF);
+    g_trxLeft = 0; // (no IMAGE data follows)
+    if (!w || !h || spsm != dpsm || (spsm != 0 && spsm != 1))
+    {
+        static int told = 0;
+        if (told < 8)
+            told++, Log("gs: local -> local transfer %ux%u psm %X -> %X not made (32/24-bit only)", w, h, spsm, dpsm);
+        return;
+    }
+    uint32_t fbp = 0, fbw = 0;
+    const bool drawn = GpuPage(PageOf(spsm, sbp, sbw, ssax, ssay), fbp, fbw);
+    const bool gpu = drawn && fbp == sbp && fbw == sbw && (dbp & 31) == 0;
+    if (drawn && !gpu)
+    {
+        static int told = 0;
+        if (told < 8)
+            told++, Log("gs: local -> local transfer %ux%u from %u (width %u) to %u: the source is drawn as part of buffer %u (width %u); "
+                        "copied from local memory, which holds older data", w, h, sbp, sbw, dbp, fbp, fbw);
+    }
+    if (gpu && sbp == dbp)
+    {
+        static int told = 0;
+        if (told < 8)
+            told++, Log("gs: local -> local transfer %ux%u within the drawn buffer %u, (%u,%u) to (%u,%u): not made", w, h, sbp, ssax, ssay, dsax, dsay);
+        return;
+    }
+    if (gpu)
+    {
+        hal::GsPrim& p = g_building.prims.emplace_back();
+        p.type = hal::GsPrim::kLocalCopy;
+        p.count = 0;
+        p.prim = 0;
+        // FRAME: the destination as a frame buffer, every bit masked (draws nothing; the marker
+        // bits keep it out of any run of real draws)
+        p.frame = uint64_t(dbp / 32) | uint64_t(hal::GsPrim::kLocalCopyMark) << 9 | uint64_t(dbw) << 16 | uint64_t(dpsm) << 24 | 0xFFFFFFFFull << 32;
+        p.tex0 = bitbltbuf, p.clamp = trxpos, p.texa = trxreg;
+        p.tex = p.fbTex = -1;
+        const uint64_t stamp = g_uploadCount + 1;
+        if (g_fbDrawn[(dbp >> 5) & 511] != stamp)
+            g_fbDrawn[(dbp >> 5) & 511] = stamp, g_fbDrawnVersion++;
+        if (dbw >= 2)
+            g_baseFbw[(dbp >> 5) & 511] = uint8_t(dbw);
+        hal::gsmem::ForEachPage(dpsm, dbp, dbw, dsax, dsay, dsax + w, dsay + h, [&](uint32_t pg) {
+            PageDraw& pd = g_pageDrawn[pg & 511];
+            g_pageDraws[pg & 511]++;
+            if (pd.stamp != stamp || pd.fbp != dbp || pd.fbw != dbw)
+                pd = { stamp, dbp, dbw }, g_fbDrawnVersion++;
+#if GT4_SPECII
+            if (dpsm == 0)
+                g_pageAlphaDrawn[pg & 511] = { stamp, dbp, dbw };
+#endif
+        });
+        g_primCount++;
+        return;
+    }
+    // from local memory: the source rectangle read out and uploaded at the destination
+    std::vector<uint32_t> px(size_t(w) * h);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+            px[size_t(y) * w + x] = hal::gsmem::ReadPixel(g_mem, 0, sbp, sbw, ssax + x, ssay + y);
+    if (spsm == 1) // 24-bit transfers pack 3 bytes a pixel
+    {
+        std::vector<uint8_t> b(px.size() * 3 + 16);
+        for (size_t i = 0; i < px.size(); i++)
+            memcpy(&b[i * 3], &px[i], 3);
+        g_trxX = g_trxY = 0, g_trxLeft = w * h;
+        Upload(b.data(), uint32_t((px.size() * 3 + 15) / 16), bitbltbuf, trxpos, trxreg);
+    }
+    else
+    {
+        px.resize((px.size() + 3) & ~size_t(3));
+        g_trxX = g_trxY = 0, g_trxLeft = w * h;
+        Upload(reinterpret_cast<const uint8_t*>(px.data()), uint32_t(px.size() / 4), bitbltbuf, trxpos, trxreg);
+    }
+    g_trxLeft = 0;
+}
+}
+
 namespace hal
 {
 // GsWrite/GsPacked/GsRegisterList/GsImage run on the GS thread only (src/hal/gif.cpp queues the
@@ -1155,8 +1251,8 @@ void GsWrite(int address, uint64_t value)
             raise = address == 0x60 || LampFinishAtGs();
         break;
     }
-    case 0x53: // TRXDIR: start of a transfer (the back thread's)
-        memcpy(OutRecord(kBkTrx, 8), &g_regs[0x52], 8);
+    case 0x53: // TRXDIR: start of a transfer (the back thread's): BITBLTBUF, TRXPOS, TRXREG, TRXDIR
+        memcpy(OutRecord(kBkTrx, 32), &g_regs[0x50], 32);
         break;
     default: break;
     }
@@ -1651,10 +1747,12 @@ void RunBack(const uint8_t* p, const uint8_t* end)
         }
         case kBkTrx:
         {
-            uint64_t trxreg;
-            memcpy(&trxreg, d, 8);
+            uint64_t r[4]; // BITBLTBUF, TRXPOS, TRXREG, TRXDIR
+            memcpy(r, d, sizeof r);
             g_trxX = g_trxY = 0;
-            g_trxLeft = uint32_t(trxreg & 0xFFF) * uint32_t((trxreg >> 32) & 0xFFF);
+            g_trxLeft = uint32_t(r[2] & 0xFFF) * uint32_t((r[2] >> 32) & 0xFFF);
+            if ((r[3] & 3) == 2)
+                LocalCopy(r[0], r[1], r[2]);
             break;
         }
         case kBkLamp:

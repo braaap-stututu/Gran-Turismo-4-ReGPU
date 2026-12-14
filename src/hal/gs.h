@@ -69,6 +69,11 @@ struct GsPrim
     int memIdx = -1, memPal = -1;
     int pack = -1; // a texture pack's picture drawn in the texture's place (texpack.h): its number * 4 + the axes CLAMP cuts; -1 none
     bool Mem() const { return memIdxFbp >= 0 || memClutFbp >= 0; }
+    // A GS local -> local transfer out of a frame buffer the renderer drew (gs.cpp LocalCopy): type
+    // kLocalCopy (PRIM's reserved 7), no vertices, BITBLTBUF in tex0, TRXPOS in clamp, TRXREG in
+    // texa, FRAME the destination with kLocalCopyMark in its unused bits 9-15 and every bit masked
+    enum : uint32_t { kLocalCopy = 7, kLocalCopyMark = 0x7F };
+    bool IsLocalCopy() const { return type == int(kLocalCopy) && count == 0 && ((frame >> 9) & 0x7F) == kLocalCopyMark; }
     // Kick sets every field: Fill skips the zeroing value-initialisation does first
     struct Fill {};
     GsPrim() = default;
