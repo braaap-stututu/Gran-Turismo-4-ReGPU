@@ -11,6 +11,8 @@
 // - MIDI squares volume, expression and velocity; GT4 multiplies them as they are.
 // - the sequencer has no sustain pedal: the notes are written longer instead.
 // - the instruments are brought to the levels General MIDI's have, so that the parts stay in balance.
+// - the sound chip plays a sample at up to four times its speed, two octaves above GT4's recording or
+//   a little more. Notes above that get a copy at half the rate, good for another octave.
 // - songs are brought to about the loudness of the game's own.
 #include "hal/midi_song.h"
 
@@ -19,6 +21,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <list>
 #include <map>
 #include <stdexcept>
 #include <string_view>
@@ -109,6 +112,7 @@ struct Set
 {
     std::vector<Instrument> instruments;
     std::vector<Wave> waves;
+    std::list<Bytes> made; // the data of those that are not the disc's
 };
 
 uint32_t U(const Bytes& d, size_t at, int n)
@@ -121,25 +125,128 @@ uint32_t U(const Bytes& d, size_t at, int n)
     return v;
 }
 
+void Decode(Wave& w)
+{
+    if (!w.pcm.empty())
+        return;
+    static constexpr int kFilter[5][2] = { { 0, 0 }, { 60, 0 }, { 115, -52 }, { 98, -55 }, { 122, -60 } };
+    int h1 = 0, h2 = 0;
+    for (size_t b = 0; b < w.data.size(); b += 16)
+    {
+        const uint8_t* d = reinterpret_cast<const uint8_t*>(w.data.data() + b);
+        const int shift = d[0] & 15, f = std::min(d[0] >> 4, 4);
+        if (d[1] & 4)
+            w.loopStart = w.pcm.size();
+        for (int i = 0; i < 28; i++)
+        {
+            const int q = int16_t(uint16_t((d[2 + i / 2] >> (i & 1) * 4 & 15) << 12)) >> shift;
+            const int y = std::clamp(q + ((h1 * kFilter[f][0] + h2 * kFilter[f][1] + 32) >> 6), -32768, 32767);
+            w.pcm.push_back(int16_t(y));
+            h2 = h1, h1 = y;
+        }
+    }
+}
+
+// PS2 ADPCM: 28 samples to 16 bytes, with the best of 5 predictors and the shifts that suit them
+void Encode(const std::vector<double>& pcm, size_t loopBlock, bool loops, Bytes& out)
+{
+    static constexpr double kFilter[5][2] = { { 0, 0 }, { 60, 0 }, { 115, -52 }, { 98, -55 }, { 122, -60 } };
+    double h1 = 0, h2 = 0;
+    const size_t blocks = pcm.size() / 28;
+    for (size_t b = 0; b < blocks; b++)
+    {
+        const double* x = pcm.data() + b * 28;
+        double best = 1e30, b1 = 0, b2 = 0;
+        uint8_t block[16] = {};
+        for (int f = 0; f < 5; f++)
+        {
+            const double f1 = kFilter[f][0] / 64, f2 = kFilter[f][1] / 64;
+            double top = 0, p1 = h1, p2 = h2;
+            for (int i = 0; i < 28; i++)
+            {
+                top = std::max(top, std::abs(x[i] - p1 * f1 - p2 * f2));
+                p2 = p1, p1 = x[i];
+            }
+            int guess = 12;
+            while (guess > 0 && top > 7.0 * (4096 >> guess))
+                guess--;
+            for (int shift = std::max(0, guess - 1); shift <= std::min(12, guess + 1); shift++)
+            {
+                const int unit = 4096 >> shift;
+                uint8_t d[16] = { uint8_t(f << 4 | shift) };
+                double e = 0;
+                p1 = h1, p2 = h2;
+                for (int i = 0; i < 28 && e < best; i++)
+                {
+                    const double guessed = p1 * f1 + p2 * f2;
+                    const int q = int(std::clamp(std::round((x[i] - guessed) / unit), -8.0, 7.0));
+                    const double y = std::clamp(std::floor(q * unit + guessed + 0.5), -32768.0, 32767.0);
+                    e += (y - x[i]) * (y - x[i]);
+                    d[2 + i / 2] |= uint8_t((q & 15) << (i & 1) * 4);
+                    p2 = p1, p1 = y;
+                }
+                if (e < best)
+                    best = e, b1 = p1, b2 = p2, memcpy(block, d, 16);
+            }
+        }
+        h1 = b1, h2 = b2;
+        block[1] = uint8_t((loops && b == loopBlock ? 4 : 0) | (b + 1 == blocks ? (loops ? 3 : 1) : 0));
+        out.insert(out.end(), block, block + 16);
+    }
+}
+
+// A copy of the sample at half the rate, so that it can be played an octave higher
+Wave Half(Wave& w, std::list<Bytes>& made)
+{
+    Decode(w);
+    const int64_t size = int64_t(w.pcm.size()), from = w.loops ? int64_t(w.loopStart) : 0, turn = size - from;
+    const auto pcm = [&](int64_t i) -> double {
+        if (i < 0 || (i >= size && !w.loops))
+            return 0;
+        return w.pcm[size_t(i < size ? i : from + (i - from) % turn)];
+    };
+    // a loop is whole blocks: one that is an odd number of them goes round twice
+    const size_t start = size_t(from + 55) / 56, blocks = w.loops ? start + size_t(turn % 56 ? turn / 28 : turn / 56) : size_t(size + 55) / 56;
+    std::vector<double> x(blocks * 28);
+    for (size_t i = 0; i < x.size(); i++)
+    {
+        double sum = 0, weight = 0;
+        for (int k = -24; k <= 24; k++) // a low pass just under the new half rate
+        {
+            const double a = kPi * k * 0.46, c = (k ? std::sin(a) / a : 1) * (0.5 + 0.5 * std::cos(kPi * k / 25));
+            sum += c * pcm(int64_t(i) * 2 + k), weight += c;
+        }
+        x[i] = std::clamp(sum / weight, -32768.0, 32767.0);
+    }
+    Bytes& d = made.emplace_back();
+    Encode(x, start, w.loops, d);
+    return { std::string_view(reinterpret_cast<const char*>(d.data()), d.size()), w.loops };
+}
+
 // What the sound driver's pan makes of one side: i for the left, 128 - i for the right
 double Side(int i)
 {
     return (i < 64 ? 127 : i == 64 ? 120 : i < 80 ? 175 - i : std::max(0, 254 - 2 * i)) / 127.0;
 }
 
-// What the song plays: how often each key, by instrument
-using Use = std::map<uint32_t, std::array<int, 128>>; // General MIDI program, with bit 31 a drum kit
+// What the song plays, by instrument
+struct Played
+{
+    std::array<int, 128> keys{}; // how often each
+    double bend = 0;             // the most its notes are bent up, in semitones
+};
+using Use = std::map<uint32_t, Played>; // General MIDI program, with bit 31 a drum kit
 
 // One of a match's measures, averaged over the notes a part plays
 template <class T>
-double Over(const std::array<int, 128>& keys, const T (&measure)[5])
+double Over(const std::array<int, 128>& keys, const T (&measure)[6])
 {
     double sum = 0, n = 0;
     for (int key = 0; key < 128; key++)
         if (const int count = keys[size_t(key)])
         {
-            const double at = std::clamp((key - 36) / 12.0, 0.0, 4.0);
-            const int i = std::min(int(at), 3);
+            const double at = std::clamp((key - 36) / 12.0, 0.0, 5.0);
+            const int i = std::min(int(at), 4);
             sum += count * (measure[i] + (measure[i + 1] - measure[i]) * (at - i)), n += count;
         }
     return n ? sum / n : 0;
@@ -150,6 +257,7 @@ struct Reading // sets the bank's waves apart while instruments are read
     Set& set;
     const hal::GameBanks& banks;
     std::map<std::string_view, int> have;
+    std::map<int, int> halves; // wave -> its copy at half the rate
 
     int Sample(const Bytes& d, size_t at)
     {
@@ -230,6 +338,38 @@ struct Reading // sets the bank's waves apart while instruments are read
         return out;
     }
 
+    // Notes above what the sound chip can do get samples of a lower rate
+    void Reach(Instrument& instrument, const Played& played)
+    {
+        for (size_t i = 0; i < instrument.regions.size(); i++) // those it adds too
+        {
+            Region g = instrument.regions[i];
+            constexpr double kMost = 192 * 2.12; // log2 of 4 * 48000 / 44100
+            const int top = int(std::floor((g.pitch + kMost) / 16 - played.bend));
+            if (top >= g.hi || std::none_of(played.keys.begin() + std::max(g.lo, top + 1), played.keys.begin() + g.hi + 1, [](int n) { return n > 0; }))
+                continue;
+            const auto [half, fresh] = halves.try_emplace(g.wave, int(set.waves.size()));
+            if (fresh)
+            {
+                if (set.waves[size_t(g.wave)].data.size() < 64)
+                {
+                    halves.erase(half);
+                    continue;
+                }
+                Wave w = Half(set.waves[size_t(g.wave)], set.made);
+                set.waves.push_back(std::move(w));
+            }
+            g.wave = half->second, g.pitch += 192;
+            if (top < g.lo)
+                instrument.regions[i--] = g;
+            else
+            {
+                instrument.regions[i].hi = top, g.lo = top + 1;
+                instrument.regions.push_back(g);
+            }
+        }
+    }
+
     Instrument Kit(int kit)
     {
         Instrument out{ 1u << 31, uint32_t(midi_match::kKits[kit]), {} };
@@ -284,8 +424,9 @@ Set Choose(const Use& use, const hal::GameBanks& banks, size_t room)
     std::vector<Part> parts;
     std::vector<int> drums; // the drums' waves: they are in whatever they take
     double notes = 0;
-    for (const auto& [program, keys] : use)
+    for (const auto& [program, played] : use)
     {
+        const std::array<int, 128>& keys = played.keys;
         if (program >> 31)
         {
             for (const Region& g : Find(set, true, program & 127)->regions)
@@ -302,6 +443,7 @@ Set Choose(const Use& use, const hal::GameBanks& banks, size_t room)
             const midi_match::Match& m = midi_match::kMatch[program][i];
             p.unlike[size_t(i)] = Over(keys, m.off) / 8;
             p.instruments[size_t(i)] = reading.Melodic(int(program), m, std::pow(10, Over(keys, m.gain) / 40));
+            reading.Reach(p.instruments[size_t(i)], played);
             for (const Region& g : p.instruments[size_t(i)].regions)
                 if (std::any_of(keys.begin() + g.lo, keys.begin() + g.hi + 1, [](int n) { return n > 0; }))
                     p.waves[size_t(i)].push_back(g.wave);
@@ -531,15 +673,35 @@ bool Drums(int channel, int bank)
 
 Use Instruments(const Midi& m)
 {
+    std::array<double, 16> bent{}, range;
+    std::array<int, 16> bank{}, program{}, rpn;
+    range.fill(2), rpn.fill(0x3FFF);
+    for (const Event& e : m.events)
+    {
+        const size_t c = e.channel;
+        if (e.kind == Kind::Bend)
+            bent[c] = std::max(bent[c], range[c] * ((e.b << 7 | e.a) - 8192) / 8192);
+        else if (e.kind == Kind::Control && e.a == 6 && rpn[c] == 0)
+            range[c] = std::clamp(int(e.b), 1, 24);
+        else if (e.kind == Kind::Control && (e.a == 98 || e.a == 99))
+            rpn[c] = 0x3FFF;
+        else if (e.kind == Kind::Control && e.a == 100)
+            rpn[c] = (rpn[c] & 0x3F80) | e.b;
+        else if (e.kind == Kind::Control && e.a == 101)
+            rpn[c] = (rpn[c] & 127) | e.b << 7;
+    }
     Use use;
-    std::array<int, 16> bank{}, program{};
     for (const Event& e : m.events)
         if (e.kind == Kind::Program)
             program[e.channel] = e.a;
         else if (e.kind == Kind::Control && e.a == 0)
             bank[e.channel] = e.b;
         else if (e.kind == Kind::NoteOn)
-            use.try_emplace(uint32_t(program[e.channel]) | (Drums(e.channel, bank[e.channel]) ? 1u << 31 : 0)).first->second[e.a]++;
+        {
+            Played& p = use[uint32_t(program[e.channel]) | (Drums(e.channel, bank[e.channel]) ? 1u << 31 : 0)];
+            p.keys[e.a]++;
+            p.bend = std::max(p.bend, bent[e.channel]);
+        }
     return use;
 }
 
@@ -716,28 +878,6 @@ void Fit(Song& s, const Set& set)
 }
 
 // ---- levels
-
-void Decode(Wave& w)
-{
-    if (!w.pcm.empty())
-        return;
-    static constexpr int kFilter[5][2] = { { 0, 0 }, { 60, 0 }, { 115, -52 }, { 98, -55 }, { 122, -60 } };
-    int h1 = 0, h2 = 0;
-    for (size_t b = 0; b < w.data.size(); b += 16)
-    {
-        const uint8_t* d = reinterpret_cast<const uint8_t*>(w.data.data() + b);
-        const int shift = d[0] & 15, f = std::min(d[0] >> 4, 4);
-        if (d[1] & 4)
-            w.loopStart = w.pcm.size();
-        for (int i = 0; i < 28; i++)
-        {
-            const int q = int16_t(uint16_t((d[2 + i / 2] >> (i & 1) * 4 & 15) << 12)) >> shift;
-            const int y = std::clamp(q + ((h1 * kFilter[f][0] + h2 * kFilter[f][1] + 32) >> 6), -32768, 32767);
-            w.pcm.push_back(int16_t(y));
-            h2 = h1, h1 = y;
-        }
-    }
-}
 
 // The sound chip's envelope of a held note, a sample at a time
 struct Envelope
