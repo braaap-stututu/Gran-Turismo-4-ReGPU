@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "hal/cheats.h"
 #include "hal/iop.h"
 #include "hal/memory.h"
 #include "host/log.h"
@@ -74,6 +75,8 @@ int32_t FreeClusters()
     int64_t rootEntries = 0;
     for (const auto& e : fs::directory_iterator(Root(), ec))
     {
+        if (e.path().filename() == hal::kCheatsFile)
+            continue;
         rootEntries++;
         if (e.is_directory(ec))
         {
@@ -302,6 +305,8 @@ int32_t GetDir(const PathCall& c)
     for (const auto& e : fs::directory_iterator(hdir, ec))
     {
         const std::string name = e.path().filename().string();
+        if (dir == "/" && name == hal::kCheatsFile)
+            continue;
         if (Match(pat.c_str(), name.c_str()))
             found.push_back({ name, e.path() });
     }
@@ -455,3 +460,5 @@ void McInit()
     RegisterRpcServer(0x80000400, McServ);
 }
 }
+
+std::filesystem::path hal::CardRoot() { return Root(); }

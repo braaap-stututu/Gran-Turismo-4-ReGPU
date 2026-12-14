@@ -361,13 +361,27 @@
         <button class="ghost small danger push" id="card-delete" data-tip="Deletes the selected card. It's backed up first, so you can restore it from the Backups list.">Delete</button>
       </div>
       <div class="status" id="card-status"></div>
+      <div class="panel-head sub"><h2>Backups</h2><button class="ghost small" id="card-backups-open" data-tip="Opens memcard\backups beside gt4pc.exe.">Open</button></div>
+      <div class="list" id="card-backups"></div>
     </section>
 
     <section class="panel">
       <div class="panel-head"><h2 id="card-title">Card</h2><span class="badge-spec" id="card-spec" hidden>Spec II</span><span class="badge-on" id="card-active" hidden>Playing</span></div>
       <div class="kv" id="card-info"></div>
-      <div class="panel-head sub"><h2>Backups</h2><button class="ghost small" id="card-backups-open" data-tip="Opens memcard\backups beside gt4pc.exe.">Open</button></div>
-      <div class="list" id="card-backups"></div>
+      <div class="panel-head sub"><h2>Cheats</h2></div>
+      <p class="hint">For this card only, from the next start. Turn a cheat off and your own money, licenses and unlocks come back.</p>
+      <div class="toggle-row" data-tip="GT Mode always shows 99,999,999 credits and buying is free. Race winnings still go into your real balance, which comes back when you turn this off. Cars and parts you bought are yours to keep.">
+        <div><div class="toggle-title">Infinite money</div><div class="toggle-sub">GT Mode: buy whatever you like</div></div>
+        <button class="switch" id="cheat-money" role="switch" aria-label="Infinite money"></button>
+      </div>
+      <div class="toggle-row" data-tip="Every licence test counts as passed, so every event that needs a licence is open. You can still take the tests for medals and prize cars, and the medals you win are kept.">
+        <div><div class="toggle-title">All licenses complete</div><div class="toggle-sub">GT Mode: enter any event</div></div>
+        <button class="switch" id="cheat-licenses" role="switch" aria-label="All licenses complete"></button>
+      </div>
+      <div class="toggle-row" data-tip="Opens every car and track in Arcade Mode, even on a new save.">
+        <div><div class="toggle-title">Unlock everything in Arcade</div><div class="toggle-sub">Every car and track</div></div>
+        <button class="switch" id="cheat-arcade" role="switch" aria-label="Unlock everything in Arcade"></button>
+      </div>
     </section>
   </main>
 

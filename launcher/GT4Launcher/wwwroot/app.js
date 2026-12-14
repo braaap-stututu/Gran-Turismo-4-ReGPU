@@ -464,6 +464,8 @@ async function loadSaves() {
 }
 function selectedCard() { return saves && saves.cards.find((x) => x.name === cardSel) }
 function specCard(x) { return (x.specii || (x.speciiActive && !x.active)) && !x.gt4 }
+const CHEATS = { "cheat-money": "money", "cheat-licenses": "licenses", "cheat-arcade": "arcade" }
+function cheatsOn(x) { return !!x.cheats && Object.values(CHEATS).some((k) => x.cheats[k]) }
 function when(d) { return d ? new Date(d).toLocaleString() : "never" }
 // the "Playing" badge: which game plays the card
 function playing(badge, x) {
@@ -483,6 +485,7 @@ function renderSaves() {
     if (x.specii || x.speciiActive) title.append(el("span", "badge-spec", "Spec II"))
     if (x.active) title.append(el("span", "badge-on", x.speciiActive ? "Playing in both" : "Playing"))
     else if (x.speciiActive) title.append(el("span", "badge-on", "Playing in Spec II"))
+    if (cheatsOn(x)) title.append(el("span", "badge-spec", "Cheats"))
     const others = x.saves.length - (x.gt4 ? 1 : 0) - (x.specii ? 1 : 0)
     const what = [x.gt4 && "GT4 save", x.specii && "Spec II save", others > 0 && `${others} other save${others === 1 ? "" : "s"}`].filter(Boolean).join(", ") || "Empty"
     main.append(title, el("div", "meta", `${what} · ${x.bytes ? size(x.bytes) : "0 KB"} · ${x.lastSaved ? "saved " + new Date(x.lastSaved).toLocaleDateString() : "never saved"}`))
@@ -515,6 +518,13 @@ function renderSaves() {
   $("card-delete").disabled = !x || running
   for (const id of ["card-import", "card-import-folder"]) $(id).disabled = running
   $("card-status").textContent = running ? "The game is running: close it to change, delete or restore cards. A card picked now is played next time." : ""
+
+  for (const id in CHEATS) {
+    const on = !!(x && x.cheats && x.cheats[CHEATS[id]])
+    $(id).classList.toggle("on", on)
+    $(id).setAttribute("aria-checked", on)
+    $(id).disabled = !x
+  }
 
   $("card-modal-title").textContent = x ? x.name : "Card"
   for (const id of ["card-backup", "card-export"]) $(id).disabled = !x || !x.bytes
@@ -563,6 +573,11 @@ async function savesCall(cmd, args, done) {
     const t = typeof done === "function" ? done(r) : done
     if (t) toast(t, true)
   })
+}
+for (const id in CHEATS) $(id).onclick = () => {
+  const x = selectedCard(), key = CHEATS[id]
+  if (!x) return
+  return savesCall("saves.cheats", { name: x.name, cheats: { ...x.cheats, [key]: !(x.cheats && x.cheats[key]) } }, saves.running ? "Takes effect the next time the game starts." : "")
 }
 $("card-manage").onclick = () => { $("card-modal").hidden = false }
 $("card-modal-close").onclick = () => { $("card-modal").hidden = true }

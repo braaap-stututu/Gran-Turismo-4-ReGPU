@@ -176,6 +176,9 @@ public sealed class Bridge
             case "saves.useSpecII":
                 Saves.SetSpecII(Str(a, "name"));
                 return SavesState();
+            case "saves.cheats":
+                Saves.SetCheats(Str(a, "name"), a!["cheats"].Deserialize<Cheats>(Json)!);
+                return SavesState();
             case "saves.create": return Named(Saves.Create(Str(a, "name")));
             case "saves.duplicate": return Named(Saves.Duplicate(Str(a, "name"), Str(a, "newName")));
             case "saves.rename": return Named(Saves.Rename(Str(a, "name"), Str(a, "newName")));

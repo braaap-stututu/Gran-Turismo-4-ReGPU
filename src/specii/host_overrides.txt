@@ -78,3 +78,11 @@
 00312620  # the race display is normal: read as normal on PC (rt/video.c)
 00312630  # set the race display: 480p/1080i read as normal on PC (rt/video.c)
 00312780  # set the normal display [00436740] (rt/video.c)
+
+# The launcher's per-card cheats (rt/cheats.c) [retail]
+00317120  # the credits [0043AF68]
+00317138  # sets them [0043AF88]
+00317158  # adds to them [0043AFB0]
+0030BC68  # is a car or course open in Arcade [0042EA80]
+0030DEE0  # an event's record by name [00430D20]
+0030E018  # an event's record by name, read only [00430E58]
