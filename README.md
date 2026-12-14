@@ -6,7 +6,7 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.6.2 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.6.2-beta)**
+**Latest release: [0.6.3 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.6.3-beta)**
 (14 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
