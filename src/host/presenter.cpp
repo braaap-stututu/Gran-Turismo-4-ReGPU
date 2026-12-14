@@ -1,3 +1,4 @@
+#include "hal/game_abi.h"
 #include "presenter.h"
 
 #include <algorithm>
@@ -609,11 +610,11 @@ bool PresenterPump()
 void PresenterOutputSize(uint32_t& width, uint32_t& height) { width = g_p.width, height = g_p.height; }
 int PresenterTakeWheel(bool horizontal) { return g_wheel[horizontal ? 1 : 0].exchange(0); }
 void* PresenterWindow() { return g_p.window; }
-extern "C" void gt4_quit_game() { PostMessageW(g_p.window, WM_CLOSE, 0, 0); } // the title menu's Quit: as the window's close button
+extern "C" void GT4_GAME_ABI gt4_quit_game() { PostMessageW(g_p.window, WM_CLOSE, 0, 0); } // the title menu's Quit: as the window's close button
 bool PresenterTakeCapture() { return g_captures.exchange(0) != 0; }
 unsigned PresenterMouseButtons() { return g_mouseButtons; }
 
-extern "C" int gt4_mouse_moved(float* u, float* v)
+extern "C" int GT4_GAME_ABI gt4_mouse_moved(float* u, float* v)
 {
     static uint32_t seen = 0;
     const uint32_t moves = g_mouseMoves;
@@ -630,7 +631,7 @@ extern "C" int gt4_mouse_moved(float* u, float* v)
     return 1;
 }
 
-extern "C" void gt4_mouse_pointer_shown()
+extern "C" void GT4_GAME_ABI gt4_mouse_pointer_shown()
 {
     g_gamePointerAt = GetTickCount64();
 }
@@ -644,9 +645,9 @@ void PresenterKeyInput()
     }
 }
 bool PresenterMouseToast() { return !g_mouseMode && GetTickCount64() < g_toastUntil; }
-extern "C" int gt4_mouse_mode() { return g_mouseMode ? 1 : 0; }
+extern "C" int GT4_GAME_ABI gt4_mouse_mode() { return g_mouseMode ? 1 : 0; }
 // The pointer shows on every screen while the mouse is in use (from a confirming click until a key is pressed).
-extern "C" int gt4_mouse_pointer_wanted() { return g_mouseMode ? 1 : 0; }
+extern "C" int GT4_GAME_ABI gt4_mouse_pointer_wanted() { return g_mouseMode ? 1 : 0; }
 
 // A race menu draws no pointer of its own: the Windows arrow shows there even while the menu UI
 // behind the race (GT Mode) says it draws one.
@@ -658,7 +659,7 @@ bool PresenterRaceMenuUp() { return RaceMenuActive(); }
 // The race menus' navigator (src/game/override/race/unit_003EB740/func_003EBF40.cpp), every step
 // while one is up: the pointer in 640x480 menu space when the mouse is in use (mouse mode), and
 // whether it is over a button (a left click is Cross only then).
-extern "C" int gt4_race_menu_mouse(float* x, float* y)
+extern "C" int GT4_GAME_ABI gt4_race_menu_mouse(float* x, float* y)
 {
     g_raceMenuAt = GetTickCount64();
     if (!g_mouseMode || !g_p.width || !g_p.height)
@@ -672,25 +673,25 @@ extern "C" int gt4_race_menu_mouse(float* x, float* y)
     *y = (float(int16_t(xy >> 16)) - float(py) + 0.5f) * 480.0f / float(ph);
     return 1;
 }
-extern "C" void gt4_race_menu_over(int over) { g_raceMenuOver = over != 0; }
+extern "C" void GT4_GAME_ABI gt4_race_menu_over(int over) { g_raceMenuOver = over != 0; }
 
 // The left button for the UI's own mouse events while it shows its pointer (the right and middle
 // buttons stay pad buttons, hal/iop_pad.cpp)
 std::atomic<bool> g_nativeClick{};
 
-extern "C" int gt4_mouse_left_held()
+extern "C" int GT4_GAME_ABI gt4_mouse_left_held()
 {
     return int(g_mouseButtons & 1);
 }
 
 // Whether the widget under the pointer takes the left button as the UI's mouse button
 // (src/game/runtime/input_natives.c); otherwise a click is a Cross tap.
-extern "C" void gt4_mouse_native_click(int native)
+extern "C" void GT4_GAME_ABI gt4_mouse_native_click(int native)
 {
     g_nativeClick = native != 0;
 }
 
-extern "C" int gt4_mouse_ui_buttons()
+extern "C" int GT4_GAME_ABI gt4_mouse_ui_buttons()
 {
     if (!PresenterGamePointerShown())
         return -1;

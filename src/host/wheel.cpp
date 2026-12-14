@@ -22,6 +22,7 @@
 // (its raw axes, -32768..32767, from t seconds after it is first read; here and in --wheel-watch), for
 // tests of how the axes are read. GT4_WHEEL_TRACE=1 logs every effect update and every change of the inputs.
 #define DIRECTINPUT_VERSION 0x0800
+#include "hal/game_abi.h"
 #include <windows.h>
 #include <dinput.h>
 
@@ -1019,7 +1020,7 @@ struct Shifter
 constexpr int kShiftDown = 2, kShiftUp = 3, kReverseGear = 7;
 } // namespace
 
-extern "C" void gt4_wheel_gear_shown(int gear)
+extern "C" void GT4_GAME_ABI gt4_wheel_gear_shown(int gear)
 {
     std::lock_guard<std::mutex> l(s_shift.lock);
     if (gear != s_shift.seen && Trace())
@@ -1029,7 +1030,7 @@ extern "C" void gt4_wheel_gear_shown(int gear)
 
 // GT4's race input (src/game/override/race/unit_004271E8/func_0043CF90.cpp), for a DFP: the function to
 // give this call (the handbrake's SIDEBRAKE while it is held), and a shift for the lever
-extern "C" int gt4_wheel_handbrake(void)
+extern "C" int GT4_GAME_ABI gt4_wheel_handbrake(void)
 {
     if (!g.present)
         return 0;
@@ -1037,7 +1038,7 @@ extern "C" int gt4_wheel_handbrake(void)
     return g.latest.handbrake >= 0.5f;
 }
 
-extern "C" int gt4_wheel_shift(void)
+extern "C" int GT4_GAME_ABI gt4_wheel_shift(void)
 {
     if (!g.present)
         return -1;

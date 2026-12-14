@@ -5,6 +5,7 @@
 // (its microprograms are translated ahead of time, M4; until then they are counted and skipped).
 // A GIF packet is a GIFtag and its data in PACKED, REGLIST or IMAGE form; each becomes GS register
 // writes or a local-memory upload for the GS back end (src/hal/gs.cpp).
+#include "hal/game_abi.h"
 #include "hal/gif.h"
 
 #include <windows.h>
@@ -1209,7 +1210,7 @@ void PresenterGpuBusy(uint64_t& us, uint64_t& pictures); // (src/host/presenter.
 // the pictures it finished since, if more, in microseconds (the high frame rate loop's load and its
 // GT4_PROF stats, once a step: func_001016E8 override). Without the GPU's, pictures the GPU had no
 // time for were merged into later ones (all of them still drawn) and fewer were shown.
-extern "C" unsigned gt4_hfr_load_us(void)
+extern "C" unsigned GT4_GAME_ABI gt4_hfr_load_us(void)
 {
     static int64_t lastGs = 0, lastVu = 0;
     static LARGE_INTEGER f{};

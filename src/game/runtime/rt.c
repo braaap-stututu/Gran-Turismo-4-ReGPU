@@ -81,6 +81,7 @@ unsigned gt4rt_wcslen(const int *s)
     return n;
 }
 
+#if !GT4_X64 /* (x64 objects move the stack pointer themselves; game threads have their whole stack committed) */
 /* MinGW's alloca: eax = size; probes the pages, moves esp down by it (rounded to 16) and returns
  * with eax pointing at the block. The return address travels with it. */
 void gt4_alloca(void) __asm__("__alloca");
@@ -130,6 +131,8 @@ __declspec(naked) void gt4_chkstk_ms(void)
         ret
     }
 }
+
+#endif /* !GT4_X64 */
 
 /* newlib's lrand48: 48-bit LCG, top 31 bits */
 static unsigned long long gt4_rand48_state = 0x1234ABCD330EULL;

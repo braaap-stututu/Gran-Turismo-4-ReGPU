@@ -2,6 +2,7 @@
 // (UNPACK) through it; the programs are then run from the EE with vcallms (the recompiled code
 // calls gt4_vu0_callms). VU0's micro and data memory are the mapped guest memory at 0x11000000
 // (micro, 4 KB) and 0x11004000 (data, 4 KB), so direct EE accesses see the same bytes.
+#include "hal/game_abi.h"
 #include "hal/vu0.h"
 
 #include <windows.h>
@@ -303,7 +304,7 @@ void Vif0Resume()
 
 // The recompiled EE code (src/game/runtime/recomp_gen.c) reaches VU0 through these.
 extern "C" hal::Vu1* gt4_vu0 = &hal::Vu0();
-extern "C" void gt4_vu0_callms(unsigned pc) { hal::Vu0CallMs(pc); }
+extern "C" void GT4_GAME_ABI gt4_vu0_callms(unsigned pc) { hal::Vu0CallMs(pc); }
 
 // The C side (src/game/runtime/gt4_vu0.h, tools/gen_recomp.py header) reads hal::Vu1 through struct
 // gt4_vu0_regs { vf[32][4]; acc[4]; vi[16]; q, qnew, i }: the offsets must match.

@@ -2,6 +2,7 @@
 // physics tick rates (tools/phys_trace.py reads it). Each record: "PHTR", the frame number, the car
 // count, the bytes per car, then the conductor's 0x100 bytes at +0xF800 (race clock +0xF898, car
 // count, order) and each car's entrant block from the dynamics conductor as it is in memory. GT4_PHYS_TRACE_FRAMES=n stops after n frames (default 7200, two minutes).
+#include "hal/game_abi.h"
 #include <windows.h>
 
 #include <algorithm>
@@ -67,10 +68,10 @@ extern "C" void gt4_watch_set(unsigned addr); // main.cpp
 #if GT4_SPECII // (races of six)
 static void* gt4_grid_slot(void* base, unsigned off, unsigned stride, int i) { return static_cast<uint8_t*>(base) + off + unsigned(i) * stride; }
 #else
-extern "C" void* gt4_grid_slot(void* base, unsigned off, unsigned stride, int i); // src/game/runtime/grid_ext.c
+extern "C" void* GT4_GAME_ABI gt4_grid_slot(void* base, unsigned off, unsigned stride, int i); // src/game/runtime/grid_ext.c
 #endif
 
-extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
+extern "C" void GT4_GAME_ABI gt4_phys_trace(const void* conductor, unsigned frame)
 {
     Trace& t = g_trace;
     // GT4_PHYS_WATCH=<hex offset in car 0>[@frame]: write-watch that field (needs GT4_WATCH_VPTR=0:0:0)
@@ -154,13 +155,13 @@ extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
 extern "C" int gt4_phys_probe_forced(void);
 // GT4_PHYS_AI_FULL=1: with more than six cars, the computer cars step at the full physics rate too
 // (default: 120 Hz, race func_0034DB30) -- for A/B tests
-extern "C" int gt4_phys_car_div_env(void)
+extern "C" int GT4_GAME_ABI gt4_phys_car_div_env(void)
 {
     static const int on = GetEnvironmentVariableA("GT4_PHYS_AI_FULL", nullptr, 0) == 0;
     return on;
 }
 
-extern "C" int gt4_phys_div_env(void)
+extern "C" int GT4_GAME_ABI gt4_phys_div_env(void)
 {
     static int env = -1, last = 0;
     if (const int f = gt4_phys_probe_forced())
@@ -180,7 +181,7 @@ extern "C" int gt4_phys_div_env(void)
 }
 
 // A replay's physics rate as func_0034DB30 picks it (the rate it was recorded at), logged when it changes.
-extern "C" void gt4_phys_replay_log(int div)
+extern "C" void GT4_GAME_ABI gt4_phys_replay_log(int div)
 {
     static int last = 0;
     if (div == last)
@@ -191,7 +192,7 @@ extern "C" void gt4_phys_replay_log(int div)
 
 // The physics step's cost on the game thread (RaceBase__updateRace around func_0034DB30), logged every
 // 600 frames as "physics: step mean/max us" whenever GT4_PHYS_DIV or GT4_PHYS_TRACE is set.
-extern "C" void gt4_phys_time(int end)
+extern "C" void GT4_GAME_ABI gt4_phys_time(int end)
 {
     static LARGE_INTEGER freq, start;
     static double sum = 0, peak = 0;
@@ -273,7 +274,7 @@ Probe g_probe;
 }
 
 // 1 when this frame is probed: the state is kept and the next step runs at the probe's n
-extern "C" int gt4_phys_probe_begin(const void* conductor, unsigned frame)
+extern "C" int GT4_GAME_ABI gt4_phys_probe_begin(const void* conductor, unsigned frame)
 {
     Probe& p = g_probe;
     p.Parse();
@@ -286,7 +287,7 @@ extern "C" int gt4_phys_probe_begin(const void* conductor, unsigned frame)
 }
 
 // after the probe's n-tick step: keep its result, put the state back, the next step runs at 1
-extern "C" void gt4_phys_probe_mid(void* conductor)
+extern "C" void GT4_GAME_ABI gt4_phys_probe_mid(void* conductor)
 {
     Probe& p = g_probe;
     uint8_t* c = (uint8_t*)conductor;
@@ -296,7 +297,7 @@ extern "C" void gt4_phys_probe_mid(void* conductor)
     p.forced = gt4_phys_div_env(); // the race's own n (GT4_PHYS_DIV): the race goes on from this step
 }
 
-extern "C" void gt4_phys_probe_end(const void* conductor, unsigned frame)
+extern "C" void GT4_GAME_ABI gt4_phys_probe_end(const void* conductor, unsigned frame)
 {
     Probe& p = g_probe;
     p.forced = 0;
@@ -434,7 +435,7 @@ extern "C" int gt4_phys_probe_forced(void) { return g_probe.forced; }
 
 // GT4_PHYS_TICKLOG=<trace frame>[,frames]: after every physics tick of those frames, log the first
 // car's wheel 0 contact inputs (func_0034DB30 calls this at the end of each tick)
-extern "C" void gt4_phys_tick_log(const void* car, int tick)
+extern "C" void GT4_GAME_ABI gt4_phys_tick_log(const void* car, int tick)
 {
     static int from = -2, count = 3;
     if (from == -2)

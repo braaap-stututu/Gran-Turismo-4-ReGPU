@@ -1,7 +1,12 @@
 /* Native versions of PS2 SDK routines the decomp has no C for (config/asm_functions.txt or not
  * yet matched): written from their disassembly (tools/dis.py). Built into the game library by
  * tools/port_link.py; their PS2 addresses resolve here instead of to stubs. */
+#if GT4_X64
+long long gt4_host_ticks(void); /* src/hal/game_host.cpp */
+long long gt4_host_tick_rate(void);
+#else
 #include <windows.h>
+#endif
 
 /* 0x005B72A8 DIntr / 0x005B72F8 EIntr: interrupts reach the game only at kernel calls
  * (src/hal/kernel.cpp), so nothing is masked. DIntr reports "they were on", as a thread sees;
@@ -20,12 +25,19 @@ int sdk_InException(void) { return 0; }
 unsigned long long sdk_GetSystemTime(void) __asm__("_func_005B8400");
 unsigned long long sdk_GetSystemTime(void)
 {
+#if GT4_X64
+    static long long rate;
+    if (!rate)
+        rate = gt4_host_tick_rate();
+    return (unsigned long long)((double)gt4_host_ticks() * (147456000.0 / (double)rate));
+#else
     static LARGE_INTEGER freq;
     LARGE_INTEGER now;
     if (!freq.QuadPart)
         QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&now);
     return (unsigned long long)((double)now.QuadPart * (147456000.0 / (double)freq.QuadPart));
+#endif
 }
 
 /* 0x0057F188 memcmp (hand-written, unrolled by four). */

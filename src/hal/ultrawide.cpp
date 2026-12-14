@@ -10,6 +10,7 @@
 //
 // The renderer then shows such frames across the whole window and squeezes back what is drawn over
 // the world (the HUD, the pause menu) by the same factor, into the middle 16:9.
+#include "hal/game_abi.h"
 #include "ultrawide.h"
 
 #include <atomic>
@@ -66,7 +67,7 @@ bool UltrawidePicture(float& squeeze)
 // GT4's widescreen option (gt4_wide_apply in func_004365B8's override): by the shape of the picture, not
 // the memory card. GT4 starts with it off, and its 4:3 view was then stretched over a 16:9 window. On
 // unless the picture is 4:3 (gt4.ini's aspect, or the window itself). GT4_GAME_WIDE=0/1: a test hook.
-extern "C" int gt4_game_wide(void)
+extern "C" int GT4_GAME_ABI gt4_game_wide(void)
 {
     static const char* force = getenv("GT4_GAME_WIDE");
     if (force)
@@ -83,7 +84,7 @@ extern "C" int gt4_game_wide(void)
 // The race draw, once a picture: p the projection (the matrix stack's top; PS2 row vectors, so x on
 // the screen is the first column: p[0], p[4], p[8], p[12]). gameWide: GT4's widescreen option
 // (D_006184F0).
-extern "C" void gt4_wide_projection(float* p, int gameWide)
+extern "C" void GT4_GAME_ABI gt4_wide_projection(float* p, int gameWide)
 {
     if (g_gameWide.exchange(gameWide ? 1 : 0, std::memory_order_relaxed) != (gameWide ? 1 : 0))
         Log("ultrawide: GT4's widescreen option %s", gameWide ? "on (16:9)" : "off (4:3)");
@@ -103,7 +104,7 @@ extern "C" void gt4_wide_projection(float* p, int gameWide)
 // A width drawn into the world's own picture that the window must not widen (the bumper view's
 // rear-view mirror: its rectangle and its view), by the factor of the picture being drawn. Nothing
 // changes in a picture that was not widened (a split screen race after a widened one).
-extern "C" void gt4_wide_squeeze(float* v)
+extern "C" void GT4_GAME_ABI gt4_wide_squeeze(float* v)
 {
     float k;
     if (UltrawideFrame(k))

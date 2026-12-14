@@ -1,3 +1,4 @@
+#include "hal/game_abi.h"
 #include "ui_font.h"
 
 #include <windows.h>
@@ -493,7 +494,7 @@ const std::wstring& UiFontName()
 
 // From the glyph routine (font_natives.c), as each glyph is drawn: font is the game's font, tex0 its
 // atlas as the GS will read it.
-extern "C" void gt4_ui_font_seen(const void* font, uint64_t tex0)
+extern "C" void GT4_GAME_ABI gt4_ui_font_seen(const void* font, uint64_t tex0)
 {
     static const bool on = [] {
         const char* e = getenv("GT4_UI_UPSCALE");

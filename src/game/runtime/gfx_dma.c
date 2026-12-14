@@ -7,7 +7,14 @@
 #define ST ((unsigned char *)0x70002050)
 #define CH_CHCR(ch) (((volatile unsigned **)0x00629DC8)[ch])
 
+#if GT4_X64
+int gt4_host_sprintf(char *out, const char *fmt, ...); /* src/hal/game_host.cpp */
+unsigned strlen(const char *s);
+#define wsprintfA gt4_host_sprintf
+#define lstrlenA strlen
+#else
 #include <windows.h>
+#endif
 #include <string.h>
 void gt4_tty(const char *s, int n);
 int gt4_syscall(int number, int a0, int a1, int a2, int a3);

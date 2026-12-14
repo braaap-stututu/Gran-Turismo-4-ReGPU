@@ -19,6 +19,7 @@
 // last two steps' states, as the game's own getters blend the cars.
 //
 // gt4.ini chase_* (host/settings.h ChaseCamSettings), set live on the page; GT4_CHASELOG=1 traces it.
+#include "hal/game_abi.h"
 #include "chase_camera.h"
 
 #include <windows.h>
@@ -165,7 +166,7 @@ bool ChaseSelectPressed()
 // kind 0: not the player's camera (left alone); 1: the player's, riding the car at pivotT (this
 // picture's time) / pivot0 (the step's), the car's body angles ang0/angT (pitch?, ?, heading).
 // serial: the step; hfrT: the picture's time before it (0..1).
-extern "C" void gt4_chase_view(float* m, int kind, const float* pivot0, const float* pivotT, const float* ang0, const float* angT, unsigned serial, float hfrT)
+extern "C" void GT4_GAME_ABI gt4_chase_view(float* m, int kind, const float* pivot0, const float* pivotT, const float* ang0, const float* angT, unsigned serial, float hfrT)
 {
     State& s = g_s;
     if (!kind || !pivot0 || !pivotT)
@@ -313,7 +314,7 @@ extern "C" void gt4_chase_view(float* m, int kind, const float* pivot0, const fl
 // The projection (as the camera set it, on the matrix stack's top: p's rows 0 and 1 carry the focal
 // lengths), its field of view changed to the chase camera's. GT4's chase view's own vertical field of
 // view is worked out from the projection itself (its height over its width is the screen's).
-extern "C" void gt4_chase_projection(float* p)
+extern "C" void GT4_GAME_ABI gt4_chase_projection(float* p)
 {
     const double fov = g_s.fovScale;
     if (fov <= 0 || !g_active.load())

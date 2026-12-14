@@ -5,6 +5,7 @@
 // sceSifCallRpc(client, function, mode, send, ssize, recv, rsize, end, arg). There is no IOP here:
 // the EE-side entry points (src/game/runtime/sif_native.c) call into this file, which answers each
 // server's calls with native code (src/hal/iop_*.cpp).
+#include "hal/game_abi.h"
 #include "hal/iop.h"
 
 #include <windows.h>
@@ -18,7 +19,7 @@
 
 #include "host/log.h"
 
-extern "C" unsigned gt4_guest_ram_top(void); // hal/memory.cpp
+extern "C" unsigned GT4_GAME_ABI gt4_guest_ram_top(void); // hal/memory.cpp
 
 namespace
 {
@@ -140,8 +141,8 @@ struct LoadFileRegistration
 } g_loadFileRegistration;
 }
 
-extern "C" int gt4_sif_bind(uint32_t client, uint32_t sid) { return hal::BindRpc(client, sid) ? 0 : -1; }
-extern "C" int gt4_sif_call(uint32_t client, uint32_t fno, uint32_t mode, void* send, uint32_t ssize, void* recv, uint32_t rsize)
+extern "C" int GT4_GAME_ABI gt4_sif_bind(uint32_t client, uint32_t sid) { return hal::BindRpc(client, sid) ? 0 : -1; }
+extern "C" int GT4_GAME_ABI gt4_sif_call(uint32_t client, uint32_t fno, uint32_t mode, void* send, uint32_t ssize, void* recv, uint32_t rsize)
 {
     return hal::CallRpc(client, fno, mode, send, ssize, recv, rsize);
 }

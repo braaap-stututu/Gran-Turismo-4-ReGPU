@@ -5,6 +5,7 @@
 //   infinite_money=1   GT Mode: credits read as 99,999,999, and buying costs nothing
 //   all_licenses=1     GT Mode: every licence test counts as passed
 //   arcade_unlock=1    Arcade: every car and course is open
+#include "hal/game_abi.h"
 #include <windows.h>
 
 #include "hal/cheats.h"
@@ -31,8 +32,8 @@ const Cheats& Get()
 }
 }
 
-extern "C" int gt4_cheat_money_host(void) { return Get().money; }
-extern "C" int gt4_cheat_arcade_host(void) { return Get().arcade; }
+extern "C" int GT4_GAME_ABI gt4_cheat_money_host(void) { return Get().money; }
+extern "C" int GT4_GAME_ABI gt4_cheat_arcade_host(void) { return Get().arcade; }
 
 // GT Mode's licence tests as passed. An event's record is one word (func_00430958 clears it, func_00430A58 updates it):
 //   bits 0-3 kind (0 never tried, 1 licence), 4-7 best result (9 gold, 10 silver, 11 bronze, 12 passed, above: failed),
@@ -40,7 +41,7 @@ extern "C" int gt4_cheat_arcade_host(void) { return Get().arcade; }
 // 12 is what the game gives for a licence brought over from GT4 Prologue (func_001D4698): passed, no medal. A test with
 // no pass gets it here, with 0xA0 + its own best result in the unused byte, so that without the cheat the next look puts
 // the record back. A medal won meanwhile is better than 12 and stays.
-extern "C" void gt4_cheat_licence_record(const char* name, unsigned* rec)
+extern "C" void GT4_GAME_ABI gt4_cheat_licence_record(const char* name, unsigned* rec)
 {
     unsigned r, best;
     if (!rec || name[0] != 'l' || (name[1] != '0' && name[1] != 'i') || name[3] != '0' || name[4] != '0')

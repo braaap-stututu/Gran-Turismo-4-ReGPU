@@ -8,6 +8,7 @@
 // MIDI files in the "midi" folder play too, on every other opening of the World Map and no other page.
 // They are made into the game's own form, on its own instruments (src/hal/midi_song.cpp), by a thread, one ahead: the folder is
 // looked at again for each, so files can come and go while the game runs.
+#include "hal/game_abi.h"
 #include "hal/music_pack.h"
 
 #include <algorithm>
@@ -248,7 +249,7 @@ void hal::MusicPackStart(const std::filesystem::path& dir)
 
 // The page is opening: 1 when the extra songs take this opening, 2 when a MIDI file does, with the
 // song file copied to sqt.
-extern "C" int gt4_music_extra(const char* page, void* sqt)
+extern "C" int GT4_GAME_ABI gt4_music_extra(const char* page, void* sqt)
 {
     g_midiPlaying = {};
     if (TakeMidi(page))
@@ -279,7 +280,7 @@ extern "C" int gt4_music_extra(const char* page, void* sqt)
 }
 
 // The size of the bank's tables for the song gt4_music_extra gave; with dst, copies them there and the samples to sound RAM.
-extern "C" int gt4_music_extra_bank(const char* page, void* dst, unsigned spuAddr)
+extern "C" int GT4_GAME_ABI gt4_music_extra_bank(const char* page, void* dst, unsigned spuAddr)
 {
     const Pack* p = Find(page);
     if (!p && g_midiPlaying.ins.empty())

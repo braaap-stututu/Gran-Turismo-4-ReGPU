@@ -6,6 +6,7 @@
 // (normal or source-chain mode), hands the data to the device on that channel (the GIF path to
 // the GS back end; VIF1 to the VIF unpacker) and completes it: STR clear, D_STAT CIS set, DMAC
 // handlers run.
+#include "hal/game_abi.h"
 #include "hal/dmac.h"
 
 #include <windows.h>
@@ -392,11 +393,11 @@ void DmacComplete(int ch)
 // since that count has written the byte at addr. GT4's race loading screen reads its two field
 // buffers back in two frames' display lists and hands them to its converter thread the frame after:
 // the second readback could land just after the hand-off, and the picture came out as noise.
-extern "C" uint32_t gt4_dmac_readback_seq()
+extern "C" uint32_t GT4_GAME_ABI gt4_dmac_readback_seq()
 {
     return g_rbSeq.load(std::memory_order_acquire);
 }
-extern "C" void gt4_dmac_wait_readback(uint32_t since, uint32_t addr)
+extern "C" void GT4_GAME_ABI gt4_dmac_wait_readback(uint32_t since, uint32_t addr)
 {
     addr = hal::RamPhys(addr);
     const ULONGLONG start = GetTickCount64();
@@ -422,7 +423,7 @@ extern "C" void gt4_dmac_wait_readback(uint32_t since, uint32_t addr)
 // Waits (at most a second) while the VIF1 chain in flight still has to read a block in [lo, hi).
 // The walker may be stalled on a VIF1 interrupt whose handler only runs at this game thread's next
 // kernel call, so the wait takes pending interrupts as it goes.
-extern "C" void gt4_dmac_wait_refs(uint32_t lo, uint32_t hi)
+extern "C" void GT4_GAME_ABI gt4_dmac_wait_refs(uint32_t lo, uint32_t hi)
 {
     const ULONGLONG start = GetTickCount64();
     for (unsigned spins = 0;;)
@@ -599,7 +600,7 @@ void Ch0Run()
 }
 
 // The game stored to a VIF0 register or to channel 0's CHCR (src/specii E_SW_IO)
-extern "C" void gt4_vif0_store(uint32_t addr)
+extern "C" void GT4_GAME_ABI gt4_vif0_store(uint32_t addr)
 {
     if (addr == 0x10003810u || addr == 0x10008000u)
         Ch0Service(true);

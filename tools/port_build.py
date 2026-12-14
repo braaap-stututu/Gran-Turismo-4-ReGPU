@@ -99,6 +99,60 @@ def categorize(message):
     return "other"
 
 
+# The 64-bit build (docs/X64.md): GT4_ARCH=x86 makes the 32-bit one. Objects of the two can't be mixed.
+X64 = os.environ.get("GT4_ARCH", "x64") == "x64"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import x64_obj  # noqa: E402
+import x64_varargs  # noqa: E402
+
+VARIADIC = GAME / "variadic.json"
+NAMED = {}
+
+
+def to_x64(text):
+    """The game's i686 IR -> x32 IR, variable arguments packed."""
+    return x64_obj.retarget(x64_varargs.apply(text, x64_varargs.load(VARIADIC), names(), INDIRECT_VA))
+
+
+INDIRECT_VA = []  # calls through pointers to a variadic type: left as they are, listed for review
+
+
+def names():
+    if not NAMED:
+        import port_link
+        NAMED.update(port_link.symbol_addrs())
+    return NAMED
+
+
+def scan_variadic():
+    """build/game/variadic.json: the game's functions that read variable arguments (tools/x64_varargs.py)."""
+    names()
+    sources = [s for d in (SRC, ROOT / "src" / "game" / "runtime") for s in d.rglob("*") if s.suffix in (".c", ".cpp")]
+    reads = re.compile(r"va_start|stdarg|__builtin_next_arg|\bva_list\b|\.\.\.\s*\)[^;{]*\{", re.I)
+
+    def scan(src):
+        text = src.read_text(errors="replace")
+        if not reads.search(text) or "..." not in text:
+            return {}
+        lang = CXX_FLAGS if src.suffix == ".cpp" else C_FLAGS
+        rt = src.parent.name == "runtime" and SRC not in src.parents
+        if rt:
+            import port_link
+            args = port_link.rt_args(src)
+        else:
+            args = [*COMMON, *lang]
+        r = subprocess.run([str(CLANG), *args, "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", str(src), "-o", "-"],
+                           capture_output=True, text=True, errors="replace")
+        return x64_varargs.definitions(r.stdout, NAMED) if r.returncode == 0 else {}
+    table = {}
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        for d in pool.map(scan, sources):
+            table.update(d)
+    VARIADIC.parent.mkdir(parents=True, exist_ok=True)
+    VARIADIC.write_text(json.dumps(table, indent=1, sort_keys=True))
+    print(f"{len(table)} functions read variable arguments")
+
+
 # EE-exact float arithmetic (src/game/runtime/ee_float.c): GT4's replays store only inputs and run
 # the physics again, so the car code must round like the EE, bit for bit. Sources under these
 # prefixes are compiled to LLVM IR and their scalar float add/sub/mul/div, int-to-float and sqrtf
@@ -186,8 +240,16 @@ def ee_inline_bitcode(target="i686-pc-windows-itanium"):
     if not bc.exists() or bc.stat().st_mtime < src.stat().st_mtime:
         bc.parent.mkdir(parents=True, exist_ok=True)
         tmp = bc.with_name(bc.name + f".{os.getpid()}.tmp")
-        r = subprocess.run([str(CLANG), f"--target={target}", "-c", "-emit-llvm", "-O2", "-g0", "-w", "-fwrapv", "-msse2", "-mfpmath=sse",
-                            "-DGT4_EE_INLINE_ONLY", "-x", "c", str(src), "-o", str(tmp)], capture_output=True, text=True, errors="replace")
+        args = [str(CLANG), f"--target={target}", "-emit-llvm", "-O2", "-g0", "-w", "-fwrapv", "-msse2", "-mfpmath=sse",
+                "-DGT4_EE_INLINE_ONLY", "-x", "c", str(src)]
+        r = subprocess.run([*args, *(["-S", "-Xclang", "-disable-llvm-passes"] if X64 else ["-c"]), "-o", str(tmp)],
+                           capture_output=True, text=True, errors="replace")
+        if X64 and r.returncode == 0:
+            ll = tmp.with_suffix(".ll")
+            ll.write_text(x64_obj.retarget(tmp.read_text()))
+            r = subprocess.run([str(CLANG), f"--target={x64_obj.TRIPLE}", "-c", "-emit-llvm", "-O2", "-w", "-x", "ir", str(ll), "-o", str(tmp)],
+                               capture_output=True, text=True, errors="replace")
+            ll.unlink()
         if r.returncode:
             sys.exit(f"ee_float.c bitcode: {r.stderr}")
         os.replace(tmp, bc)
@@ -324,8 +386,9 @@ def compile_one(src):
         tsrc.unlink()
         if r.returncode == 0:
             try:
-                ll.write_text(ee_rewrite(ll.read_text(errors="replace")))
-                r = subprocess.run([str(CLANG), "--target=i686-pc-windows-itanium", "-c", "-O2", "-w", *EE_INLINE_ARGS, "-x", "ir", str(ll), "-o", str(obj)],
+                ir = ee_rewrite(ll.read_text(errors="replace"))
+                ll.write_text(to_x64(ir) if X64 else ir)
+                r = x64_obj.backend(CLANG, ll, obj, EE_INLINE_ARGS) if X64 else subprocess.run([str(CLANG), "--target=i686-pc-windows-itanium", "-c", "-O2", "-w", *EE_INLINE_ARGS, "-x", "ir", str(ll), "-o", str(obj)],
                                    capture_output=True, text=True, errors="replace")
             except ValueError as e:
                 r = subprocess.CompletedProcess([], 1, "", f"{src}: error: {e}")
@@ -334,6 +397,18 @@ def compile_one(src):
         if r.returncode == 0:
             mark.write_text("")
             return rel, None
+    elif X64:
+        ll = obj.with_suffix(".ll")
+        r = subprocess.run([str(CLANG), *COMMON, *lang, "-Xclang", "-disable-llvm-passes", "-S", "-emit-llvm", str(src), "-o", str(ll)],
+                           capture_output=True, text=True, errors="replace")
+        if r.returncode == 0:
+            try:
+                ll.write_text(to_x64(ll.read_text(errors="replace")))
+                r = x64_obj.backend(CLANG, ll, obj)
+            except ValueError as e:
+                r = subprocess.CompletedProcess([], 1, "", f"{src}: error: {e}")
+        if ll.exists():
+            ll.unlink()
     else:
         cmd = [str(CLANG), *COMMON, *lang, str(src), "-o", str(obj)]
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
@@ -360,6 +435,9 @@ def main():
     EE_INLINE_TIME = ee_inline_bitcode().stat().st_mtime if EE_INLINE_ARGS else 0.0
     if not CLANG.exists():
         sys.exit(f"{CLANG} missing (README: Build)")
+    if X64 and (ARGS.force or not VARIADIC.exists()):
+        scan_variadic()
+    names()
     triage_path = GAME / "triage.json"
     previous = json.loads(triage_path.read_text()) if triage_path.exists() and not ARGS.only else {}
     pending_path = GAME / "pending.txt"
@@ -404,7 +482,7 @@ def main():
     by_cat = defaultdict(Counter)
     for f in failures.values():
         by_cat[f["category"]][re.sub(r"'[^']*'", "'…'", f["error"])[:140]] += 1
-    lines = [f"# Compile triage\n", f"{ok} of {total} sources compile for x86-32 ({100 * ok / total:.1f}%).\n",
+    lines = [f"# Compile triage\n", f"{ok} of {total} sources compile for {"x64" if X64 else "x86-32"} ({100 * ok / total:.1f}%).\n",
              "| category | files |", "|---|---|"]
     lines += [f"| {c} | {n} |" for c, n in cats.most_common()]
     for c, _ in cats.most_common():

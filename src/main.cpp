@@ -17,6 +17,22 @@
 #include <string>
 #include <vector>
 
+#if defined(_M_X64)
+// The crash and watch code below reads a thread's registers by their 32-bit names. The game side of the 64-bit
+// build runs with every address below 2 GB, so the low halves it prints are whole.
+#define Eip Rip
+#define Esp Rsp
+#define Ebp Rbp
+#define Eax Rax
+#define Ebx Rbx
+#define Ecx Rcx
+#define Edx Rdx
+#define Esi Rsi
+#define Edi Rdi
+#define FloatSave FltSave
+#define CONTEXT_EXTENDED_REGISTERS 0 // x64 has them in CONTEXT_FLOATING_POINT
+#pragma clang diagnostic ignored "-Wc++11-narrowing"
+#endif
 #include "disc/core_gt4.h"
 #include "disc/iso9660.h"
 #include "host/gs_renderer.h"
@@ -44,6 +60,18 @@ extern "C" void gt4_recomp_dump(); // src/hal/game.cpp (GT4_RECOMP_TRACE)
 
 namespace
 {
+// the thread's FXSAVE area: x87 and SSE state
+BYTE* FxArea(CONTEXT* c)
+{
+#if defined(_M_X64)
+    return reinterpret_cast<BYTE*>(&c->FltSave);
+#else
+    return c->ExtendedRegisters;
+#endif
+}
+const BYTE* FxArea(const CONTEXT* c) { return FxArea(const_cast<CONTEXT*>(c)); }
+DWORD StackBase() { return DWORD(uintptr_t(reinterpret_cast<const NT_TIB*>(NtCurrentTeb())->StackBase)); }
+
 // SCUS-97328 v1.01, CORE.GT4 as on disc (gt4-decomp orig/README.md).
 constexpr const char* kCoreSha1 = "30031137ce494323816bb707b90d3ec0d07937d2";
 
@@ -113,8 +141,12 @@ bool SkipDivideByZero(CONTEXT* c)
 {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(uintptr_t(c->Eip));
     int n = 0;
-    if (p[n] == 0x66)
+    while (p[n] == 0x66 || p[n] == 0x67)
         n++;
+#if defined(_M_X64)
+    if ((p[n] & 0xF0) == 0x40) // REX
+        n++;
+#endif
     if (p[n] != 0xF7 && p[n] != 0xF6)
         return false;
     const uint8_t modrm = p[n + 1];
@@ -180,7 +212,11 @@ void ExecWatchHit(CONTEXT* c, int slot)
     if (n > 24 && (n & 255))
         return;
     const DWORD* sp = reinterpret_cast<const DWORD*>(uintptr_t(c->Esp));
+#if defined(_M_X64) // System V arguments (docs/X64.md)
+    const DWORD a0 = DWORD(c->Rdi), a1 = DWORD(c->Rsi), a2 = DWORD(c->Rdx);
+#else
     const DWORD a0 = sp[1], a1 = sp[2], a2 = sp[3];
+#endif
     Log("watchexec: %08lX hit %u thread %lu a0 %08lX a1 %08lX a2 %08lX ret %08lX; args 4-9 %08lX %08lX %08lX %08lX %08lX %08lX; esi %08lX edi %08lX ebx %08lX ebp %08lX", g_execAddr[slot], n,
         GetCurrentThreadId(), a0, a1, a2, sp[0], sp[4], sp[5], sp[6], sp[7], sp[8], sp[9], c->Esi, c->Edi,
         c->Ebx, c->Ebp);
@@ -263,7 +299,7 @@ DWORD WINAPI ExecWatchThread(LPVOID)
                 c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
                 if (GetThreadContext(th, &c))
                 {
-                    DWORD* dr[3] = { &c.Dr1, &c.Dr2, &c.Dr3 };
+                    decltype(&c.Dr1) dr[3] = { &c.Dr1, &c.Dr2, &c.Dr3 };
                     if (needData)
                     {
                         c.Dr0 = dataAddr; // same write watch as the owning thread
@@ -375,7 +411,7 @@ const double g_fpeAfter = g_fpeOn ? FpeAfter() : 0.0;
 const ULONGLONG g_fpeT0 = GetTickCount64();
 thread_local bool t_fpeRearm = false;
 
-DWORD& CtxMxcsr(CONTEXT* c) { return *reinterpret_cast<DWORD*>(&c->ExtendedRegisters[24]); }
+DWORD& CtxMxcsr(CONTEXT* c) { return *reinterpret_cast<DWORD*>(&FxArea(c)[24]); }
 void FpeUnmask(CONTEXT* c)
 {
     CtxMxcsr(c) = (CtxMxcsr(c) & ~((1u << 7) | (1u << 9))) & ~0x3Fu; // IM, ZM; stale sticky flags would blur the kind
@@ -417,7 +453,7 @@ thread_local int t_x87Sp = 0;
 int X87Depth(const CONTEXT* c)
 {
     int n = 0;
-    for (int b = c->ExtendedRegisters[4]; b; b >>= 1)
+    for (int b = FxArea(c)[4]; b; b >>= 1)
         n += b & 1;
     return n;
 }
@@ -426,7 +462,7 @@ thread_local DWORD t_x87PendCallee = 0, t_x87PendRet = 0;
 bool X87Inside(DWORD eip)
 {
     static const DWORD base = DWORD(uintptr_t(GetModuleHandleA(nullptr)));
-    static const DWORD size = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(uintptr_t(base))->e_lfanew)->OptionalHeader.SizeOfImage;
+    static const DWORD size = reinterpret_cast<const IMAGE_NT_HEADERS*>(uintptr_t(base) + reinterpret_cast<const IMAGE_DOS_HEADER*>(uintptr_t(base))->e_lfanew)->OptionalHeader.SizeOfImage;
     return eip >= base && eip < base + size;
 }
 struct X87Ev { DWORD at, prev; int depth; };
@@ -582,7 +618,7 @@ bool FpeEffectiveAddress(const CONTEXT* c, const BYTE* ip, DWORD* ea, bool* push
     else
         a = r[rm];
     if (mod == 1)
-        a += DWORD(int(signed char(ip[k])));
+        a += DWORD(int(int8_t(ip[k])));
     else if (mod == 2)
         a += *reinterpret_cast<const DWORD*>(ip + k);
     *ea = a;
@@ -682,12 +718,12 @@ bool FpeHandle(EXCEPTION_POINTERS* info)
         const int cap = int(sizeof(g_fpeRec[0]));
         const BYTE* ip = reinterpret_cast<const BYTE*>(uintptr_t(c->Eip));
         int n = snprintf(o, cap, "fpe: %s(%s) eip %08lX thread %lu t=%lu.%03lu code %08lX mxcsr %08lX x87sw %04lX bytes %02X %02X %02X %02X %02X %02X %02X %02X\n",
-                         kind, unit, c->Eip, GetCurrentThreadId(), unsigned long(ms / 1000), unsigned long(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
+                         kind, unit, c->Eip, GetCurrentThreadId(), DWORD(ms / 1000), DWORD(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
                          ip[3], ip[4], ip[5], ip[6], ip[7]);
         n += snprintf(o + n, cap - n, "fpe:   regs");
         for (int i = 0; i < 8; i++)
         {
-            const DWORD* v = reinterpret_cast<const DWORD*>(&c->ExtendedRegisters[160 + 16 * i]);
+            const DWORD* v = reinterpret_cast<const DWORD*>(&FxArea(c)[160 + 16 * i]);
             n += snprintf(o + n, cap - n, " xmm%d=%08lX,%08lX,%08lX,%08lX", i, v[0], v[1], v[2], v[3]);
         }
         DWORD ea = 0, mem[4];
@@ -716,8 +752,8 @@ bool FpeHandle(EXCEPTION_POINTERS* info)
     {
         c->FloatSave.StatusWord &= ~0xB8FFul; // TOP, exception flags, busy
         c->FloatSave.TagWord = 0xFFFF;
-        *reinterpret_cast<WORD*>(&c->ExtendedRegisters[2]) &= ~0xB8FFu;
-        c->ExtendedRegisters[4] = 0;
+        *reinterpret_cast<WORD*>(&FxArea(c)[2]) &= ~0xB8FFu;
+        FxArea(c)[4] = 0;
         return true;
     }
     static const double x87StepAt = GetEnvironmentVariableA("GT4_X87_STEP", nullptr, 0) ? atof([] { static char b[32]; GetEnvironmentVariableA("GT4_X87_STEP", b, sizeof(b)); return b; }()) : -1.0;
@@ -942,23 +978,29 @@ void NoteThrow(const EXCEPTION_RECORD* r, const CONTEXT* c)
     // return addresses into the executable on the stack (frame-pointer walks stop in the CRT)
     t_throwCount = 0;
     const DWORD* sp = reinterpret_cast<const DWORD*>(uintptr_t(c->Esp));
-    const DWORD top = reinterpret_cast<const DWORD*>(NtCurrentTeb())[1];
+    const DWORD top = StackBase();
     for (int i = 0; t_throwCount < 24 && i < 4096 && uintptr_t(sp + i) < top; i++)
         if (sp[i] >= 0x60001000 && sp[i] < 0x64000000)
             t_throwFrames[t_throwCount++] = reinterpret_cast<void*>(uintptr_t(sp[i]));
     t_throwWhat[0] = 0;
     if (r->NumberParameters < 3 || !r->ExceptionInformation[2])
         return;
+#if defined(_M_X64)
+    // x64 ThrowInfo: the same fields as offsets from the image (the record's fourth parameter)
+    const uintptr_t image = r->NumberParameters > 3 ? r->ExceptionInformation[3] : 0;
+#else
+    const uintptr_t image = 0;
+#endif
     // x86 ThrowInfo: +0x0C the CatchableTypeArray (count, then CatchableType*), each with its
     // TypeDescriptor at +4, whose decorated name starts at +8
     const uint32_t* ti = reinterpret_cast<const uint32_t*>(r->ExceptionInformation[2]);
-    const uint32_t* cta = reinterpret_cast<const uint32_t*>(uintptr_t(ti[3]));
+    const uint32_t* cta = reinterpret_cast<const uint32_t*>(image + ti[3]);
     const char* first = nullptr;
     bool stdException = false;
     for (uint32_t k = 0; k < cta[0] && k < 16; k++)
     {
-        const uint32_t* ct = reinterpret_cast<const uint32_t*>(uintptr_t(cta[1 + k]));
-        const char* name = reinterpret_cast<const char*>(uintptr_t(ct[1]) + 8);
+        const uint32_t* ct = reinterpret_cast<const uint32_t*>(image + cta[1 + k]);
+        const char* name = reinterpret_cast<const char*>(image + ct[1] + 2 * sizeof(void*));
         if (!first)
             first = name;
         stdException |= strcmp(name, ".?AVexception@std@@") == 0;
@@ -980,7 +1022,7 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
     if (code == kWatchArm)
     {
         CONTEXT* c = info->ContextRecord;
-        c->Dr0 = g_watchAbs ? g_watchAbs : reinterpret_cast<const DWORD*>(NtCurrentTeb())[1] - g_watchOffset;
+        c->Dr0 = g_watchAbs ? g_watchAbs : StackBase() - g_watchOffset;
         c->Dr7 = (c->Dr7 & ~0xF0003ul) | 1 | (1ul << 16) | (3ul << 18); // L0, write, 4 bytes
         c->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
         if (g_watchAbs && !g_execDataAddr)
@@ -1084,7 +1126,7 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
         if (seen.insert(m->Eip).second)
             Log("game: unimplemented PS2 function 0x%08lX (through a data pointer, called from %08lX), returning 0", m->Eip, ret);
         m->Eip = ret;
-        m->Esp += 4;
+        m->Esp += sizeof(void*);
         m->Eax = 0;
         m->Edx = 0;
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -1113,7 +1155,7 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
         }
     }
     gt4_recomp_dump();
-    Log("crash: thread stack base %08lX, game thread entry %08X", reinterpret_cast<const DWORD*>(NtCurrentTeb())[1],
+    Log("crash: thread stack base %08lX, game thread entry %08X", StackBase(),
         hal::ThreadFuncOfHost(GetCurrentThreadId()));
     // Return addresses on the stack that point into the executable: a rough backtrace.
     const DWORD* sp = reinterpret_cast<const DWORD*>(uintptr_t(c->Esp));
@@ -1157,12 +1199,19 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
     }
     std::string trace;
     int found = 0;
-    for (int i = 0; i < 4096 && found < 16; i++)
+    // x64: 8-byte slots, and only what follows a call instruction
+    for (int i = 0; i < 4096 && found < (sizeof(void*) == 8 ? 48 : 16); i += sizeof(void*) / 4)
     {
         MEMORY_BASIC_INFORMATION mbi{};
         if (!VirtualQuery(sp + i, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT)
             break;
         const DWORD v = sp[i];
+#if defined(_M_X64)
+        const BYTE* after = reinterpret_cast<const BYTE*>(uintptr_t(v));
+        if (sp[i + 1] || v < 0x60001000 || v >= 0x64000000 || !VirtualQuery(after - 7, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+            !(mbi.Protect & 0xF0) || (after[-5] != 0xE8 && after[-2] != 0xFF && after[-3] != 0xFF && after[-4] != 0xFF && after[-6] != 0xFF))
+            continue;
+#endif
         if (v >= 0x60001000 && v < 0x64000000)
         {
             char buf[16];
@@ -1175,7 +1224,7 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
     if (code == EXCEPTION_STACK_OVERFLOW)
     {
         // what recursed: the code addresses nearest the stack base (the outermost frames) and their count
-        const DWORD* base = reinterpret_cast<const DWORD*>(uintptr_t(reinterpret_cast<const DWORD*>(NtCurrentTeb())[1]));
+        const DWORD* base = reinterpret_cast<const DWORD*>(uintptr_t(StackBase()));
         std::vector<DWORD> all;
         for (const DWORD* p = sp; p < base; p++)
             if (*p >= 0x60001000 && *p < 0x64000000)

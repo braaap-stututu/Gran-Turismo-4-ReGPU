@@ -1,5 +1,6 @@
 // The IOP side, natively (src/hal/iop.cpp).
 #pragma once
+#include "hal/game_abi.h"
 #include <cstdint>
 
 namespace hal
@@ -24,8 +25,8 @@ void SifSetDma(const uint32_t* transfers, uint32_t n);
 extern "C"
 {
 // called from the game library's native SIF layer (src/game/runtime/sif_native.c)
-int gt4_sif_bind(uint32_t client, uint32_t sid);
-int gt4_sif_call(uint32_t client, uint32_t fno, uint32_t mode, void* send, uint32_t ssize, void* recv, uint32_t rsize);
+int GT4_GAME_ABI gt4_sif_bind(uint32_t client, uint32_t sid);
+int GT4_GAME_ABI gt4_sif_call(uint32_t client, uint32_t fno, uint32_t mode, void* send, uint32_t ssize, void* recv, uint32_t rsize);
 }
 
 namespace hal

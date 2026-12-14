@@ -8,6 +8,7 @@
 // The words are English: the game's own come from its text files by page, and these pages have none. (A
 // help line is a key, and one the game has no text for shows as it is. No % signs: the text code eats them.)
 
+#include "hal/game_abi.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -326,7 +327,7 @@ const Row* RowAt(int p, int r)
 }
 
 // hFileIO__read is about to fill its buffer (2 KB) from the file at path: 1 if it is served from here
-extern "C" int gt4_regpu_file(const void* io, const char* path, int start)
+extern "C" int GT4_GAME_ABI gt4_regpu_file(const void* io, const char* path, int start)
 {
     if (!start)
         return g_reading && io == g_reading;
@@ -340,7 +341,7 @@ extern "C" int gt4_regpu_file(const void* io, const char* path, int start)
 }
 // fill buf (2 KB): read reads the next 2 KB of the real file into it (whole sectors: past the end of the
 // file the last one holds what was there before)
-extern "C" int gt4_regpu_read(const void* io, int start, char* buf, int (*read)(const void* io))
+extern "C" int GT4_GAME_ABI gt4_regpu_read(const void* io, int start, char* buf, int(GT4_GAME_ABI* read)(const void* io))
 {
     if (start)
     {
@@ -372,12 +373,12 @@ extern "C" int gt4_regpu_read(const void* io, int start, char* buf, int (*read)(
     return int(n);
 }
 
-extern "C" int gt4_regpu_rows(int p) { return PageAt(p) ? int(PageAt(p)->rows.size()) : -1; } // -1: no such page
-extern "C" const char* gt4_regpu_page(int p) { return PageAt(p) ? PageAt(p)->name : ""; }
-extern "C" const char* gt4_regpu_title(int p) { return PageAt(p) ? PageAt(p)->title : ""; }
-extern "C" const char* gt4_regpu_tile(int p) { return PageAt(p) ? PageAt(p)->tile : ""; }
+extern "C" int GT4_GAME_ABI gt4_regpu_rows(int p) { return PageAt(p) ? int(PageAt(p)->rows.size()) : -1; } // -1: no such page
+extern "C" const char* GT4_GAME_ABI gt4_regpu_page(int p) { return PageAt(p) ? PageAt(p)->name : ""; }
+extern "C" const char* GT4_GAME_ABI gt4_regpu_title(int p) { return PageAt(p) ? PageAt(p)->title : ""; }
+extern "C" const char* GT4_GAME_ABI gt4_regpu_tile(int p) { return PageAt(p) ? PageAt(p)->tile : ""; }
 // the help line for a tile's words, if they are one of ours (null: not)
-extern "C" const char* gt4_regpu_tip(const char* key)
+extern "C" const char* GT4_GAME_ABI gt4_regpu_tip(const char* key)
 {
     for (const Page& p : Pages())
         if (!strcmp(key, p.title))
@@ -385,7 +386,7 @@ extern "C" const char* gt4_regpu_tip(const char* key)
     return nullptr;
 }
 // a row's setting, as the index of its choice (the nearest, for a value set by hand)
-extern "C" int gt4_regpu_get(int p, int r)
+extern "C" int GT4_GAME_ABI gt4_regpu_get(int p, int r)
 {
     const Row* row = RowAt(p, r);
     if (!row)
@@ -398,7 +399,7 @@ extern "C" int gt4_regpu_get(int p, int r)
     return int(best);
 }
 // OK: the rows' choices, applied and written to gt4.ini (rows left alone keep a value set by hand)
-extern "C" void gt4_regpu_apply(int p, const int* index, int n)
+extern "C" void GT4_GAME_ABI gt4_regpu_apply(int p, const int* index, int n)
 {
     std::vector<std::pair<std::string, std::string>> want;
     for (int r = 0; r < n; r++)

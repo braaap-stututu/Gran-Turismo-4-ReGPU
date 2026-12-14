@@ -7,6 +7,7 @@
 // triangles, strips, fans and sprites; flat and Gouraud colour; PSMCT32/24 textures decoded from
 // the GS local memory (modulate/decal); alpha blending (Cs-Cd)*As+Cd; the alpha test with its
 // failure modes; a Z buffer per ZBUF.ZBP. Not yet: other blend equations, other texture formats, CLUTs, frame buffer feedback, points.
+#include "hal/game_abi.h"
 #include <set>
 #include <string>
 #include "gs_renderer.h"
@@ -5163,8 +5164,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 // (positions, depth, colours and fog blended), the others as this frame has them. Picture k of n
 // shows the frame (n-k)/n of a frame back, k/n of a frame after the frame's VBLANK; this frame
 // comes last, (n-1)/n of a frame late. The pictures draw into copies of the targets (shadow).
-extern "C" int gt4_hfr_on(void);
-extern "C" int gt4_hfr_fixed(void);
+extern "C" int GT4_GAME_ABI gt4_hfr_on(void);
+extern "C" int GT4_GAME_ABI gt4_hfr_fixed(void);
 
 namespace
 {

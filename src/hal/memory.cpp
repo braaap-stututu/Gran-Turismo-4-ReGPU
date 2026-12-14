@@ -1,3 +1,4 @@
+#include "hal/game_abi.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -10,7 +11,7 @@
 
 #include "host/log.h"
 
-static_assert(sizeof(void*) == 4, "the guest memory map needs a 32-bit process");
+// The 64-bit build maps it the same way: the game side keeps 4-byte pointers (docs/X64.md).
 
 // Why a relaunch: by the time main() runs, Windows has put the main stack, the process heap, NLS
 // tables and loader thread stacks across 0x00100000-0x02000000. So the process starts itself again
@@ -492,13 +493,13 @@ int RunWithGuestMemory()
 }
 
 // game code (src/game/override/libstream/unit_005676B0/func_00575C78.cpp): the end of guest RAM
-extern "C" unsigned gt4_guest_ram_top(void)
+extern "C" unsigned GT4_GAME_ABI gt4_guest_ram_top(void)
 {
     return hal::GuestRamSize();
 }
 
 // The n-th block of that RAM (in address order) which belongs to another program and must not be touched; 0: no more
-extern "C" int gt4_guest_hole(int n, unsigned* lo, unsigned* hi)
+extern "C" int GT4_GAME_ABI gt4_guest_hole(int n, unsigned* lo, unsigned* hi)
 {
     if (n < 0 || size_t(n) >= hal::g_holes.size())
         return 0;

@@ -7,6 +7,7 @@
 // few forms compiled code uses on them: mov, cmp, test, and, movzx, SSE moves), does the register
 // access, sets the result register or flags, and steps past it. clang splits a 128-bit FIFO store
 // into four 32-bit ones in any lane order, so a FIFO qword moves once all four lanes have.
+#include "hal/game_abi.h"
 #include <algorithm>
 #include <vector>
 #include "hal/ipu.h"
@@ -627,6 +628,14 @@ void Write32(uint32_t a, uint32_t v)
 }
 
 // --- the faulting instruction ---
+#if defined(_M_X64)
+using GpReg = DWORD64; // a 32-bit write clears the upper half, as the processor does
+GpReg* Gpr(CONTEXT* c, int r) { return &c->Rax + (r & 15); } // CONTEXT keeps them in encoding order
+uint8_t* Xmm(CONTEXT* c, int r) { return reinterpret_cast<uint8_t*>(&c->FltSave.XmmRegisters[r & 15]); }
+DWORD64& Ip(CONTEXT* c) { return c->Rip; }
+#else
+using GpReg = DWORD;
+DWORD& Ip(CONTEXT* c) { return c->Eip; }
 DWORD* Gpr(CONTEXT* c, int r)
 {
     switch (r & 7)
@@ -643,6 +652,7 @@ DWORD* Gpr(CONTEXT* c, int r)
 }
 
 uint8_t* Xmm(CONTEXT* c, int r) { return reinterpret_cast<uint8_t*>(c->ExtendedRegisters) + 160 + (r & 7) * 16; }
+#endif
 
 // length of the ModRM memory operand bytes (ModRM, SIB, displacement) at p
 int ModrmLength(const uint8_t* p)
@@ -699,7 +709,7 @@ void SetSubFlags(CONTEXT* c, uint32_t a, uint32_t b, uint32_t mask)
 
 bool Emulate(CONTEXT* c, uint32_t addr)
 {
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(uintptr_t(c->Eip));
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(uintptr_t(Ip(c)));
     const uint8_t* start = p;
     bool op16 = false, rep = false;
     for (;; p++)
@@ -707,8 +717,26 @@ bool Emulate(CONTEXT* c, uint32_t addr)
         if (*p == 0x66) op16 = true;
         else if (*p == 0xF3) rep = true;
         else if (*p == 0x2E || *p == 0x3E || *p == 0x26 || *p == 0x36) continue;
+#if defined(_M_X64)
+        else if (*p == 0x67) continue; // 4-byte addresses
+#endif
         else break;
     }
+    // REX (x64): W, an 8-byte operand; R, registers 8-15. The address is the fault's, so X and B don't matter.
+    bool wide = false;
+    int high = 0;
+#if defined(_M_X64)
+    const bool rex = (*p & 0xF0) == 0x40;
+    if (rex)
+    {
+        wide = (*p & 8) != 0;
+        high = (*p & 4) << 1;
+        p++;
+    }
+    const int byteRegs = rex ? 16 : 4; // without REX, 4-7 are ah-bh
+#else
+    const int byteRegs = 4;
+#endif
     const uint32_t mask = op16 ? 0xFFFFu : 0xFFFFFFFFu;
     const uint8_t op = *p++;
     auto load = [&](int bytes) -> uint32_t {
@@ -727,14 +755,14 @@ bool Emulate(CONTEXT* c, uint32_t addr)
     if (op == 0x0F)
     {
         const uint8_t op2 = *p++;
-        const int reg = (*p >> 3) & 7;
+        const int reg = ((*p >> 3) & 7) | high;
         const int len = ModrmLength(p);
         switch (op2)
         {
         case 0xB6: *Gpr(c, reg) = load(1); break; // movzx r32, m8
         case 0xB7: *Gpr(c, reg) = load(2); break; // movzx r32, m16
-        case 0xBE: *Gpr(c, reg) = uint32_t(int32_t(int8_t(load(1)))); break;
-        case 0xBF: *Gpr(c, reg) = uint32_t(int32_t(int16_t(load(2)))); break;
+        case 0xBE: *Gpr(c, reg) = wide ? GpReg(int64_t(int8_t(load(1)))) : uint32_t(int32_t(int8_t(load(1)))); break;
+        case 0xBF: *Gpr(c, reg) = wide ? GpReg(int64_t(int16_t(load(2)))) : uint32_t(int32_t(int16_t(load(2)))); break;
         case 0x10: case 0x28: case 0x6F: // movups/movaps/movdqa/movdqu xmm, m128
             for (int i = 0; i < 4; i++)
             {
@@ -773,6 +801,11 @@ bool Emulate(CONTEXT* c, uint32_t addr)
                 uint32_t v;
                 memcpy(&v, Xmm(c, reg), 4);
                 store(v, 4);
+                if (wide) // movq m64, xmm
+                {
+                    memcpy(&v, Xmm(c, reg) + 4, 4);
+                    Write32(addr + 4, v);
+                }
             }
             break;
         case 0x6E: // movd xmm, m32
@@ -780,14 +813,20 @@ bool Emulate(CONTEXT* c, uint32_t addr)
             memset(Xmm(c, reg), 0, 16);
             const uint32_t v = load(4);
             memcpy(Xmm(c, reg), &v, 4);
+            if (wide) // movq xmm, m64
+            {
+                const uint32_t hi = Read32(addr + 4);
+                memcpy(Xmm(c, reg) + 4, &hi, 4);
+            }
             break;
         }
         default:
             return false;
         }
-        c->Eip = DWORD(uintptr_t(p + len));
+        Ip(c) = decltype(+Ip(c))(uintptr_t(p + len));
         return true;
     }
+#if !defined(_M_X64) // (x64 moffs takes 8 address bytes; compilers use ModRM)
     if (op >= 0xA0 && op <= 0xA3) // mov al/eax, moffs and back: a 4-byte absolute address, no ModRM
     {
         const int bytes = (op & 1) ? size : 1;
@@ -799,18 +838,42 @@ bool Emulate(CONTEXT* c, uint32_t addr)
         c->Eip = DWORD(uintptr_t(p + 4));
         return true;
     }
-    const int reg = (*p >> 3) & 7;
+#endif
+    const int op3 = (*p >> 3) & 7, reg = op3 | high;
     const int len = ModrmLength(p);
     const uint8_t* next = p + len;
+    if (wide) // 64-bit registers are two lanes: plain moves only
+    {
+        if (op == 0x8B)
+        {
+            const uint64_t lo = Read32(addr);
+            *Gpr(c, reg) = GpReg(lo | uint64_t(Read32(addr + 4)) << 32);
+        }
+        else if (op == 0x63) // movslq
+            *Gpr(c, reg) = GpReg(int64_t(int32_t(Read32(addr))));
+        else if (op == 0x89 || (op == 0xC7 && op3 == 0))
+        {
+            int32_t imm = 0;
+            if (op == 0xC7)
+                memcpy(&imm, next, 4), next += 4;
+            const uint64_t v = op == 0xC7 ? uint64_t(int64_t(imm)) : uint64_t(*Gpr(c, reg));
+            Write32(addr, uint32_t(v));
+            Write32(addr + 4, uint32_t(v >> 32));
+        }
+        else
+            return false;
+        Ip(c) = uintptr_t(next);
+        return true;
+    }
     switch (op)
     {
-    case 0x8B: *Gpr(c, reg) = op16 ? (*Gpr(c, reg) & ~0xFFFFu) | load(2) : load(4); break; // mov r, m
+    case 0x8B: *Gpr(c, reg) = op16 ? (*Gpr(c, reg) & ~GpReg(0xFFFF)) | load(2) : load(4); break; // mov r, m
     case 0x89: store(*Gpr(c, reg) & mask, size); break;                                    // mov m, r
     case 0x8A: // mov r8, m8 (al/cl/dl/bl only)
-        if (reg >= 4) return false;
-        *Gpr(c, reg) = (*Gpr(c, reg) & ~0xFFu) | load(1);
+        if (reg >= byteRegs) return false;
+        *Gpr(c, reg) = (*Gpr(c, reg) & ~GpReg(0xFF)) | load(1);
         break;
-    case 0x88: if (reg >= 4) return false; store(*Gpr(c, reg) & 0xFF, 1); break;
+    case 0x88: if (reg >= byteRegs) return false; store(*Gpr(c, reg) & 0xFF, 1); break;
     case 0xC7: // mov m, imm
     {
         uint32_t imm = 0;
@@ -827,7 +890,7 @@ bool Emulate(CONTEXT* c, uint32_t addr)
         if (op == 0x81) { imm = 0; memcpy(&imm, next, size); next += size; }
         else { imm = uint32_t(int32_t(int8_t(*next))); next += 1; }
         const uint32_t m = bytes == 1 ? 0xFFu : mask, a = load(bytes);
-        switch (reg)
+        switch (op3)
         {
         case 7: SetSubFlags(c, a, imm & m, m); break; // cmp
         case 4: { const uint32_t r = a & imm & m; store(r, bytes); SetLogicFlags(c, r, m); break; } // and
@@ -838,7 +901,7 @@ bool Emulate(CONTEXT* c, uint32_t addr)
     }
     case 0xF7: case 0xF6: // test m, imm
     {
-        if (reg != 0) return false;
+        if (op3 != 0) return false;
         const int bytes = op == 0xF6 ? 1 : size;
         uint32_t imm = 0;
         memcpy(&imm, next, bytes);
@@ -848,7 +911,7 @@ bool Emulate(CONTEXT* c, uint32_t addr)
         break;
     }
     case 0x85: SetLogicFlags(c, load(size) & *Gpr(c, reg) & mask, mask); break;                 // test m, r
-    case 0x84: if (reg >= 4) return false; SetLogicFlags(c, load(1) & *Gpr(c, reg) & 0xFF, 0xFF); break;
+    case 0x84: if (reg >= byteRegs) return false; SetLogicFlags(c, load(1) & *Gpr(c, reg) & 0xFF, 0xFF); break;
     case 0x23: { const uint32_t r = *Gpr(c, reg) & load(size); *Gpr(c, reg) = r; SetLogicFlags(c, r, mask); break; } // and r, m
     case 0x0B: { const uint32_t r = *Gpr(c, reg) | load(size); *Gpr(c, reg) = r; SetLogicFlags(c, r, mask); break; } // or r, m
     case 0x3B: SetSubFlags(c, *Gpr(c, reg), load(size), mask); break;                            // cmp r, m
@@ -856,15 +919,19 @@ bool Emulate(CONTEXT* c, uint32_t addr)
     case 0x09: { const uint32_t r = (load(size) | *Gpr(c, reg)) & mask; store(r, size); SetLogicFlags(c, r, mask); break; } // or m, r
     case 0x21: { const uint32_t r = (load(size) & *Gpr(c, reg)) & mask; store(r, size); SetLogicFlags(c, r, mask); break; } // and m, r
     case 0xFF: // push m32 (grp5 /6)
+#if defined(_M_X64)
+        return false; // x64 pushes 8 bytes: not used on these registers
+#else
         if (reg != 6) return false;
         c->Esp -= 4;
         *reinterpret_cast<uint32_t*>(uintptr_t(c->Esp)) = load(4);
+#endif
         break;
     default:
         return false;
     }
     (void)start;
-    c->Eip = DWORD(uintptr_t(next));
+    Ip(c) = decltype(+Ip(c))(uintptr_t(next));
     return true;
 }
 
@@ -878,8 +945,8 @@ LONG CALLBACK IpuTrap(EXCEPTION_POINTERS* e)
         return EXCEPTION_CONTINUE_SEARCH;
     if (Emulate(e->ContextRecord, addr))
         return EXCEPTION_CONTINUE_EXECUTION;
-    const uint8_t* p = reinterpret_cast<const uint8_t*>(uintptr_t(e->ContextRecord->Eip));
-    Log("ipu: unhandled access to %08X at eip %08X: %02X %02X %02X %02X %02X %02X", addr, e->ContextRecord->Eip, p[0], p[1], p[2], p[3], p[4], p[5]);
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(uintptr_t(Ip(e->ContextRecord)));
+    Log("ipu: unhandled access to %08X at eip %08llX: %02X %02X %02X %02X %02X %02X", addr, (unsigned long long)Ip(e->ContextRecord), p[0], p[1], p[2], p[3], p[4], p[5]);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 }
@@ -914,14 +981,14 @@ void IpuInit()
 // Direct accessors for game code that would otherwise reach the IPU pages through the trap (each
 // trapped access is an exception round trip): tools/fix_ipu_access.py rewrites the hot libmpeg
 // sources to call these.
-extern "C" uint32_t gt4_ipu_rd(uint32_t address) { return Read32(address); }
-extern "C" void gt4_ipu_wr(uint32_t address, uint32_t value)
+extern "C" uint32_t GT4_GAME_ABI gt4_ipu_rd(uint32_t address) { return Read32(address); }
+extern "C" void GT4_GAME_ABI gt4_ipu_wr(uint32_t address, uint32_t value)
 {
     Write32(address, value);
 }
-extern "C" uint64_t gt4_ipu_rd64(uint32_t address) { return Read32(address) | uint64_t(Read32(address + 4)) << 32; }
+extern "C" uint64_t GT4_GAME_ABI gt4_ipu_rd64(uint32_t address) { return Read32(address) | uint64_t(Read32(address + 4)) << 32; }
 // a 128-bit FIFO store (sq): the four lanes in order
-extern "C" void gt4_ipu_wr128(uint32_t address, const void* qword)
+extern "C" void GT4_GAME_ABI gt4_ipu_wr128(uint32_t address, const void* qword)
 {
     for (int i = 0; i < 4; i++)
         Write32(address + i * 4, static_cast<const uint32_t*>(qword)[i]);
@@ -933,7 +1000,7 @@ extern "C" void gt4_ipu_wr128(uint32_t address, const void* qword)
 // thousands of IPU commands, each with its interrupt; this does the same steps on the core
 // directly, with one interrupt at the end. Returns 0 when the data on hand runs out first (the
 // position has still advanced; the game's loop carries on from there).
-extern "C" int gt4_ipu_seek_start_code()
+extern "C" int GT4_GAME_ABI gt4_ipu_seek_start_code()
 {
     int found = 0;
     {

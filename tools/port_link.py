@@ -171,6 +171,48 @@ def msvc_include():
     sys.exit("MSVC headers not found")
 
 
+def rt_args(src):
+    """clang's arguments for a runtime source (src/game/runtime)."""
+    return ["--target=i686-pc-windows-msvc", "-O2", "-w", "-fno-builtin", "-fno-stack-protector",
+            f"-I{sdk_include()}/um", f"-I{sdk_include()}/shared", f"-I{sdk_include()}/ucrt", f"-I{msvc_include()}",
+            *(["-fwrapv", "-DGT4_X64=1"] if port_build.X64 else [])]
+
+
+def compile_x64(clang, src, obj, args, ee=False):
+    """A game-side source -> a 64-bit object (tools/x64_obj.py)."""
+    ll = obj.with_suffix(".ll")
+    if src.stem.startswith("recomp_gen"):
+        import x64_recomp
+        text = x64_recomp.apply(src.read_text(errors="replace"), src.parent)
+        args, src = [*args, f"-I{src.parent}"], obj.with_suffix(".x64.c")
+        src.write_text(text)
+    rc, out = run([clang, *args, *(port_build.EE_FLAGS if ee else ["-Xclang", "-disable-llvm-passes"]), "-S", "-emit-llvm", str(src), "-o", str(ll)])
+    if rc:
+        return rc, out
+    try:
+        text = ll.read_text(errors="replace")
+        ll.write_text(port_build.to_x64(port_build.ee_rewrite(text) if ee else text))
+        r = port_build.x64_obj.backend(clang, ll, obj, port_build.ee_inline_args() if ee else ())
+    except ValueError as e:
+        return 1, str(e)
+    ll.unlink()
+    return r.returncode, r.stdout + r.stderr
+
+
+# what the host takes from the game side by name (src/hal/game.cpp)
+HOST_USES = ("gt4_functable", "gt4_functable_count", "gt4_fsig_table", "gt4_fsig_count", "gt4_rcx_table", "gt4_rcx_count",
+             "gt4_grid_slot", "func_003069F8", "func_00309378", "HSymID__GetID", "HSymID__GetName")
+
+
+def host_names():
+    """Host functions the game calls (marked GT4_GAME_ABI) and host data it reads."""
+    names = {"gt4_irq_gfx", "gt4_recomp_tracing", "gt4_vu0"}
+    for d in ("src/hal", "src/host", "src"):
+        for src in (ROOT / d).glob("*.cpp"):
+            names |= set(re.findall(r"GT4_GAME_ABI (\w+)\(", src.read_text(errors="replace")))
+    return names - set(HOST_USES)
+
+
 def run(cmd, **kw):
     r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
     return r.returncode, r.stdout + r.stderr
@@ -199,6 +241,8 @@ def main():
 
     def compile_rt(job):
         src, obj = job
+        if port_build.X64:
+            return src, compile_x64(clang, src, obj, rt_args(src), src.stem.startswith(EE_RT))
         args = [clang, "--target=i686-pc-windows-msvc", "-c", "-O2", "-w", "-fno-builtin", "-fno-stack-protector",
                 f"-I{sdk_include()}/um", f"-I{sdk_include()}/shared", f"-I{sdk_include()}/ucrt", f"-I{msvc_include()}"]
         if src.stem.startswith(EE_RT):
@@ -328,9 +372,16 @@ def main():
         if len(cands) == 1:
             mangled_by_addr.setdefault(named[stem][0], cands[0])
     defined_by_addr = {v[0]: "_" + k for k, v in named.items() if v[1] == "func" and ("_" + k) in defined}
+    defined_by_addr |= {v[0]: "_gt4libc_" + k for k, v in named.items() if v[1] == "func" and ("_gt4libc_" + k) in defined and v[0] not in defined_by_addr}
     absolute, alternates, stubs, unresolved = {}, {}, {}, Counter()
+    host_alternates = {}
+    to_host = host_names() if port_build.X64 else set()
+    host_alternates.update(("_" + x, x) for x in to_host)  # (the runtime's own references are not in `undefined`)
     for sym, refs in sorted(undefined.items()):
         if sym in defined:
+            continue
+        if sym[1:] in to_host:  # the host's names have no underscore in 64-bit objects
+            host_alternates[sym] = sym[1:]
             continue
         if sym[1:] in HOST_PROVIDED:  # compiler-emitted calls (struct copies, loop idioms): the host CRT's are equivalent
             continue
@@ -445,6 +496,11 @@ def main():
             for _ in range(8):  # the linker does not follow a chain of alternate names
                 target = alternates.get(target, target)
             f.write(f'#pragma comment(linker, "/alternatename:{sym}={target}")\n')
+        if port_build.X64:
+            for sym, target in sorted(host_alternates.items()):
+                f.write(f'#pragma comment(linker, "/alternatename:{sym}={target}")\n')
+            for name in HOST_USES:
+                f.write(f'#pragma comment(linker, "/alternatename:{name}=_{name}")\n')
         f.write("int gt4_alternates_anchor;\n")
 
     # PS2 address -> native function, for every PS2 function the build knows (defined or stubbed):
@@ -464,6 +520,8 @@ def main():
     for addr, sym in mangled_by_addr.items():
         if sym in defined:
             table.setdefault(addr, sym)
+    for addr, sym in defined_by_addr.items():
+        table.setdefault(addr, sym)
     for sym, addr in stubs.items():
         table.setdefault(addr, sym)
     with open(GEN / "functable.c", "w", newline="\n") as f:
@@ -478,12 +536,15 @@ def main():
     gen_objs = list(rt_objs)
     for src, args in ((GEN / "absolute.s", ["-x", "assembler"]), (GEN / "stubs.c", ["-x", "c"]), (GEN / "functable.c", ["-x", "c", "-O1"])):
         obj = GEN / (src.stem + ".o")
-        rc, out = run([clang, "--target=i686-w64-windows-gnu", "-c", *args, str(src), "-o", str(obj)])
+        if port_build.X64 and src.suffix == ".c":
+            rc, out = compile_x64(clang, src, obj, ["--target=i686-w64-windows-gnu", "-w", *args])
+        else:
+            rc, out = run([clang, "--target=" + ("x86_64" if port_build.X64 else "i686") + "-w64-windows-gnu", "-c", *args, str(src), "-o", str(obj)])
         if rc:
             sys.exit(f"{src.name}: {out}")
         gen_objs.append(obj)
     alt_obj = GEN / "alternates.o"
-    rc, out = run([clang, "--target=i686-pc-windows-msvc", "-c", str(GEN / "alternates.c"), "-o", str(alt_obj)])
+    rc, out = run([clang, "--target=" + ("x86_64" if port_build.X64 else "i686") + "-pc-windows-msvc", "-c", str(GEN / "alternates.c"), "-o", str(alt_obj)])
     if rc:
         sys.exit(f"alternates.c: {out}")
     with open(GEN / "objects.rsp", "w", newline="\n") as f:
@@ -511,7 +572,7 @@ def main():
         for o in [*objs, *gen_objs, alt_obj]:
             if o.name != "rt_unimplemented.o":
                 f.write(f'"{o}"\n')
-    lrc, lout = run([str(LLVM / "llvm-lib.exe"), "/nologo", "/machine:x86", f"/out:{lib}", "@" + str(GEN / "lib.rsp")])
+    lrc, lout = run([str(LLVM / "llvm-lib.exe"), "/nologo", "/machine:x64" if port_build.X64 else "/machine:x86", f"/out:{lib}", "@" + str(GEN / "lib.rsp")])
     if lrc:
         print(f"llvm-lib failed: {lout[:2000]}")
     # Every game object must be in the executable even when nothing references it yet (its

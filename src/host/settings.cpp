@@ -1,3 +1,4 @@
+#include "hal/game_abi.h"
 #include "settings.h"
 
 #include <algorithm>
@@ -253,7 +254,7 @@ void LoadSettings(const std::filesystem::path& ini)
 }
 
 // whether a race HUD element is shown (src/game/include/hud_show.h's ids)
-extern "C" int gt4_hud_show(int id)
+extern "C" int GT4_GAME_ABI gt4_hud_show(int id)
 {
     return id < 0 || id >= 16 || GetSettings().hud[id] ? 1 : 0;
 }
@@ -265,7 +266,7 @@ extern "C" int gt4_look_camera(void)
 }
 
 // GT4's chase view with GT3's slower follow (game code asks each step, so a change shows at once)
-extern "C" int gt4_gt3_camera(void)
+extern "C" int GT4_GAME_ABI gt4_gt3_camera(void)
 {
     static const int forced = [] { const char* e = std::getenv("GT4_GT3_CAMERA"); return e ? (ParseBool(e) ? 1 : 0) : -1; }();
     return forced >= 0 ? forced : GetSettings().gt3Camera ? 1 : 0;

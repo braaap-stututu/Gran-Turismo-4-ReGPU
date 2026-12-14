@@ -3,6 +3,7 @@
 //
 // Servers (libcdvd): 0x80000592 init, 0x80000593 S-commands (clock, media mode, ...),
 // 0x80000595 N-commands (read), 0x80000596 file search, 0x80000597 disk ready.
+#include "hal/game_abi.h"
 #include <thread>
 #include <memory>
 #include <atomic>
@@ -279,7 +280,7 @@ void CdvdInit(const wchar_t* disc)
 
 // Direct sector reads for the game's own ISO 9660 reader (0x00548640), which reaches the
 // drive through its stream server on the PS2.
-extern "C" int gt4_cd_read_sectors(void* buf, uint32_t lsn, uint32_t bytes)
+extern "C" int GT4_GAME_ABI gt4_cd_read_sectors(void* buf, uint32_t lsn, uint32_t bytes)
 {
     std::lock_guard lock(g_mutex);
     return g_open && g_iso.Read(uint64_t(lsn) * 2048, buf, bytes) ? 1 : 0;

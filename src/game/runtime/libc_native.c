@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 
+#if GT4_X64
+int gt4_format_packed(char *out, unsigned size, const char *fmt, const char *args); /* src/hal/packed_args.cpp */
+#endif
+
 typedef int (*gt4_sink)(void *ctx, int *left, int c);
 
 /* The SDK's formatter (0x005AF850, the core of its printf family):
@@ -34,7 +38,11 @@ int func_005AF850(gt4_sink sink, void *ctx, int max, const char *fmt, va_list ap
         conv[o++] = *p;
     }
     conv[o] = 0;
+#if GT4_X64
+    const int n = gt4_format_packed(small, sizeof small, conv, (const char *)ap);
+#else
     const int n = vsnprintf(small, sizeof small, conv, ap);
+#endif
     int left = max;
     const int count = n < 0 ? 0 : n < (int)sizeof small ? n : (int)sizeof small - 1;
     for (int i = 0; i < count; i++)

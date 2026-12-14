@@ -5,6 +5,7 @@
 // The race draw (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp) hands every
 // picture's view matrix here once the camera has set it; look_camera = false in gt4.ini turns it off
 // (and gives the right stick back to the game while driving: iop_pad.cpp). GT4_LOOKLOG=1 traces it.
+#include "hal/game_abi.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -85,7 +86,7 @@ double Ease(int kind, unsigned serial, float t)
 // position in the world). An eye over kChaseFrom from the car is a chase view, which goes round the
 // car; nearer (bumper, hood) the view turns about the eye. t: the picture's time before step
 // `serial` (0..1).
-extern "C" void gt4_look_view(float* m, int kind, const float* pivot, unsigned serial, float t)
+extern "C" void GT4_GAME_ABI gt4_look_view(float* m, int kind, const float* pivot, unsigned serial, float t)
 {
     if (!gt4_look_camera())
         return;
@@ -163,7 +164,7 @@ extern "C" void gt4_look_view(float* m, int kind, const float* pivot, unsigned s
 }
 
 // Whether the rear-view mirror should go (looking aside or back: it would still show straight back)
-extern "C" int gt4_look_hides_mirror(void)
+extern "C" int GT4_GAME_ABI gt4_look_hides_mirror(void)
 {
     return gt4_look_camera() && std::fabs(g_look.turn) > kLookMirror;
 }
@@ -171,7 +172,7 @@ extern "C" int gt4_look_hides_mirror(void)
 // The showroom turntable (func_00153BB8 asks each frame a car turns on it): whether the right stick has it,
 // with the stick's push left (-1) to right (1) in *x. It keeps the car for a few seconds after it is let go,
 // with a push of 0, and then GT4's own turning takes over again.
-extern "C" int gt4_showroom_stick(float* x)
+extern "C" int GT4_GAME_ABI gt4_showroom_stick(float* x)
 {
     constexpr double kFrom = 0.1;  // the stick's reach: below this it is at rest (a worn stick, no deadzone set)
     constexpr double kWait = 2.0;  // seconds from letting go to turning by itself
@@ -194,7 +195,7 @@ extern "C" int gt4_showroom_stick(float* x)
 // The showroom camera's zoom, as a car on the turntable is drawn (mCarModelPS2__virtual_57, or func_001D5C00 in
 // Arcade's car selection): how much larger the car is than the game has it. A click of the right stick (R3) zooms in on the car, another back out, each eased over
 // kTime. Another car keeps the zoom; leaving the turntable for a moment puts it back.
-extern "C" float gt4_showroom_zoom(void)
+extern "C" float GT4_GAME_ABI gt4_showroom_zoom(void)
 {
     constexpr double kZoom = 1.6;  // how much larger the car is, zoomed in
     constexpr double kTime = 0.6;  // seconds from one to the other
@@ -219,7 +220,7 @@ extern "C" float gt4_showroom_zoom(void)
 }
 
 // The same as a field of view, from the game's own (degrees)
-extern "C" float gt4_showroom_fov(float fov)
+extern "C" float GT4_GAME_ABI gt4_showroom_fov(float fov)
 {
     const double zoom = gt4_showroom_zoom();
     return zoom == 1 ? fov : float(std::atan(std::tan(fov * kPi / 360) / zoom) * 360 / kPi);
