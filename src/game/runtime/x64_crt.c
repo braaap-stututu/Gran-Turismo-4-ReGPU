@@ -8,7 +8,8 @@ float sinf(float x) { return gt4_host_sinf(x); }
 float cosf(float x) { return gt4_host_cosf(x); }
 
 float fabsf(float x) { return __builtin_fabsf(x); }
-float sqrtf(float x) { return __builtin_sqrtf(x); }
+// (__builtin_sqrtf here compiles to a call of this very function)
+float sqrtf(float x) { __asm__("sqrtss %0, %0" : "+x"(x)); return x; }
 
 int gt4_format_packed(char *out, unsigned size, const char *fmt, const char *args); /* src/hal/packed_args.cpp */
 /* what the Windows headers' snprintf and the like come down to */
