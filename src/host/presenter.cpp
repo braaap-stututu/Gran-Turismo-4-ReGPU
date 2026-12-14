@@ -17,6 +17,7 @@
 #include "log.h"
 #include "precise_sleep.h"
 #include "settings.h"
+#include "xr.h"
 
 #if GT4_SPECII
 #define GT4_WINDOW_TITLE L"GT4 Spec II PC"
@@ -1094,6 +1095,7 @@ void PresenterEndFrame()
     if (lose)
         if (ComPtr<ID3D12Device5> d5; SUCCEEDED(g_p.device.As(&d5)))
             d5->RemoveDevice();
+    XrPublish(); // (VR: the headset thread may copy this picture's images from now on)
     g_lastHeld = std::exchange(g_holdPresent, false);
     if (g_lastHeld)
     {

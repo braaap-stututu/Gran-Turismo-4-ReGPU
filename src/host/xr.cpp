@@ -67,6 +67,8 @@ std::atomic<bool> g_recentre{ false };
 // The renderer's newest images: the stereo pair (and its pose snapshot), the flat picture
 std::mutex g_imageMutex;
 ComPtr<ID3D12Resource> g_pair, g_flat;
+ComPtr<ID3D12Resource> g_nextPair, g_nextFlat; // submitted, not published (the render thread's)
+uint32_t g_nextPairId = 0;
 uint32_t g_pairId = 0;
 std::chrono::steady_clock::time_point g_pairAt, g_flatAt;
 
@@ -688,14 +690,25 @@ void XrEyeSize(uint32_t& w, uint32_t& h) { w = g_eyeW.load(), h = g_eyeH.load();
 
 void XrSubmitPair(ID3D12Resource* pair, uint32_t id)
 {
-    std::lock_guard lock(g_imageMutex);
-    g_pair = pair, g_pairId = id, g_pairAt = std::chrono::steady_clock::now();
+    g_nextPair = pair, g_nextPairId = id;
 }
 
 void XrSubmitFlat(ID3D12Resource* flat)
 {
+    g_nextFlat = flat;
+}
+
+void XrPublish()
+{
+    if (!g_nextPair && !g_nextFlat)
+        return;
     std::lock_guard lock(g_imageMutex);
-    g_flat = flat, g_flatAt = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (g_nextPair)
+        g_pair = std::move(g_nextPair), g_pairId = g_nextPairId, g_pairAt = now;
+    if (g_nextFlat)
+        g_flat = std::move(g_nextFlat), g_flatAt = now;
+    g_nextPair.Reset(), g_nextFlat.Reset();
 }
 
 bool XrWantsFlat() { return g_running.load(); }

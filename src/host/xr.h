@@ -34,9 +34,12 @@ bool XrPoses(uint32_t id, XrEyePoses& out);
 // The size each eye is drawn at (the headset's recommendation)
 void XrEyeSize(uint32_t& w, uint32_t& h);
 
-// The renderer's hand-over: the side by side pair image (2w x h, kept in RENDER_TARGET; read on the
-// same queue, after the commands queued before this call), drawn with pose snapshot `id`.
+// The renderer's hand-over: the side by side pair image (2w x h, kept in RENDER_TARGET), drawn with pose
+// snapshot `id`. Its drawing is only recorded by then: the headset thread sees it from XrPublish on.
 void XrSubmitPair(ID3D12Resource* pair, uint32_t id);
 // The flat picture for the virtual screen (16:9, RENDER_TARGET)
 void XrSubmitFlat(ID3D12Resource* flat);
+// The presenter, once the command list that draws them is on the queue: the images submitted since the last
+// call go to the headset thread, whose copies (on the same queue) then run after that drawing.
+void XrPublish();
 bool XrWantsFlat(); // a session is running: the renderer copies its picture for the virtual screen
