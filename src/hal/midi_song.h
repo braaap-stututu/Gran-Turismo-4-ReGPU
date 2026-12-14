@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -13,7 +14,11 @@ struct GameSong
     std::vector<uint8_t> sqt, ins;
 };
 
-// Makes one from a MIDI file and a DLS instrument set (Windows' gm.dls). False with the reason in
-// note; with true, note may still say what was left out. maxSqt: the most bytes the notes may take.
-bool MakeMidiSong(const std::vector<uint8_t>& midi, const std::vector<uint8_t>& dls, size_t maxSqt, GameSong& out, std::string& note);
+// The game's own instruments: the .ins banks of its menu music, as they are on the disc
+using GameBanks = std::array<std::vector<uint8_t>, 11>;
+const char* GameBankPath(size_t i); // in GT4.VOL
+
+// Makes one from a MIDI file, played on those. False with the reason in note; with true, note may
+// still say what was left out. maxSqt: the most bytes the notes may take.
+bool MakeMidiSong(const std::vector<uint8_t>& midi, const GameBanks& banks, size_t maxSqt, GameSong& out, std::string& note);
 }

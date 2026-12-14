@@ -6,7 +6,7 @@
 // asks here; the two banks are never in sound RAM together, so each can be as big as the page allows.
 //
 // MIDI files in the "midi" folder play too, on every other opening of the World Map and no other page.
-// They are made into the game's own form (src/hal/midi_song.cpp) by a thread, one ahead: the folder is
+// They are made into the game's own form, on its own instruments (src/hal/midi_song.cpp), by a thread, one ahead: the folder is
 // looked at again for each, so files can come and go while the game runs.
 #include "hal/music_pack.h"
 
@@ -26,6 +26,8 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include "hal/disc_volume.h"
+#include "hal/iop.h"
 #include "hal/midi_song.h"
 #include "hal/spu2.h"
 #include "host/log.h"
@@ -109,16 +111,13 @@ std::string Utf8(const std::filesystem::path& p)
     return std::string(s.begin(), s.end());
 }
 
-// The General MIDI instruments: gm.dls in the midi folder, or Windows' own
-std::vector<uint8_t> Instruments(const std::filesystem::path& dir)
+// The game's own instruments, read again for each song: they are 10 MB. False when they are not on the disc.
+bool Instruments(hal::GameBanks& banks)
 {
-    std::vector<uint8_t> d = ReadAll(dir / "gm.dls");
-    wchar_t windows[MAX_PATH] = L"";
-    GetWindowsDirectoryW(windows, MAX_PATH);
-    for (const wchar_t* sub : { L"System32", L"Sysnative" })
-        if (d.empty())
-            d = ReadAll(std::filesystem::path(windows) / sub / L"drivers" / L"gm.dls");
-    return d;
+    for (size_t i = 0; i < banks.size(); i++)
+        if ((banks[i] = hal::DiscVolumeFile(hal::GameBankPath(i))).empty())
+            return false;
+    return true;
 }
 
 std::vector<std::filesystem::path> MidiFiles(const std::filesystem::path& dir)
@@ -139,6 +138,9 @@ std::vector<std::filesystem::path> MidiFiles(const std::filesystem::path& dir)
 void MidiThread(std::filesystem::path dir)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    uint64_t at, size;
+    while (!hal::DiscLocate("GT4.VOL", 0, 0, at, size)) // the game may still be starting
+        Sleep(250);
     std::minstd_rand rng{ uint32_t(GetTickCount64()) };
     std::set<std::filesystem::path> bad;
     std::vector<std::filesystem::path> left; // still to play, the last first, before any plays again
@@ -159,10 +161,10 @@ void MidiThread(std::filesystem::path dir)
             }
             const std::filesystem::path file = left.back();
             left.pop_back();
-            const std::vector<uint8_t> instruments = Instruments(dir);
-            if (instruments.empty())
+            hal::GameBanks instruments;
+            if (!Instruments(instruments))
             {
-                Log("music: no MIDI songs: Windows' gm.dls is missing (one in the midi folder does as well)");
+                Log("music: no MIDI songs: the game's instruments could not be read from the disc");
                 return;
             }
             hal::GameSong song;

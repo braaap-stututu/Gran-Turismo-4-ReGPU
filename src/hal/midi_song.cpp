@@ -1,15 +1,16 @@
 // A MIDI file as one of the game's menu songs (src/hal/music_pack.cpp plays it).
 //
 // The notes become a .sqt sequence, which is close to MIDI itself: the same note, controller and
-// program events on 16 channels, with loop marks. The instruments come from a DLS set, the General
-// MIDI one Windows keeps for its own MIDI player: only the samples the song uses, as PS2 ADPCM, in
-// an .ins bank.
+// program events on 16 channels, with loop marks. The instruments are GT4's own, out of the .ins banks
+// of its menu music. Those are in no General MIDI order, so a table made by measuring them all
+// (midi_match.h) says how near each comes to each General MIDI instrument, key by key. Each of the
+// song's instruments gets the nearest over the notes it plays; two that would share one are kept apart
+// where there is another nearly as good. The samples and envelopes go into the new bank as they are.
 //
 // What differs, and is worked out here:
 // - MIDI squares volume, expression and velocity; GT4 multiplies them as they are.
 // - the sequencer has no sustain pedal: the notes are written longer instead.
-// - loops in sound RAM start and end on blocks of 28 samples, so each sample is stretched by up to
-//   a few percent until its loop does, and its tuning says so.
+// - the instruments are brought to the levels General MIDI's have, so that the parts stay in balance.
 // - songs are brought to about the loudness of the game's own.
 #include "hal/midi_song.h"
 
@@ -20,16 +21,19 @@
 #include <cstring>
 #include <map>
 #include <stdexcept>
-#include <tuple>
+#include <string_view>
+
+#include "hal/midi_match.h"
 
 namespace
 {
 using Bytes = std::vector<uint8_t>;
 
-constexpr double kTicks = 960;     // .sqt ticks a second: 480 a beat at 120 bpm, whatever the MIDI's tempo
-constexpr int kLead = 160;         // ticks for the channels to be set up before the first note
-constexpr int kVoices = 38;        // of the game's 46; the rest are for menu sounds and ringing notes
-constexpr double kLoudness = 0.20; // the level songs are brought to, as Loudness() measures it
+constexpr double kTicks = 960;      // .sqt ticks a second: 480 a beat at 120 bpm, whatever the MIDI's tempo
+constexpr int kLead = 160;          // ticks for the channels to be set up before the first note
+constexpr int kVoices = 38;         // of the game's 46; the rest are for menu sounds and ringing notes
+constexpr double kLoudness = 0.275; // the level songs are brought to, as Loudness() measures it
+constexpr size_t kRoom = 0x117000;  // bytes of samples a bank has room for, less a little
 constexpr double kPi = 3.14159265358979;
 
 struct Bad : std::runtime_error
@@ -58,13 +62,6 @@ struct Reader
             v = v << 8 | U8();
         return v;
     }
-    uint32_t Le(int n)
-    {
-        uint32_t v = 0;
-        for (int i = 0; i < n; i++)
-            v |= uint32_t(U8()) << 8 * i;
-        return v;
-    }
     uint32_t Num()
     {
         uint32_t v = 0;
@@ -86,29 +83,27 @@ struct Reader
     bool Is(const char* tag) const { return Left() >= 4 && !memcmp(d + at, tag, 4); }
 };
 
-// ---- the instrument set (DLS level 1)
+// ---- the game's instruments
 
-struct Region
+struct Region // a tone: a sample on a range of keys
 {
-    int lo = 0, hi = 127, group = 0, unity = 60, fine = 0, wave = -1;
-    double gain = 1; // amplitude
-    bool sampleInfo = false, loops = false;
-    uint32_t loopStart = 0, loopLength = 0;
-    double attack = 0, decay = 0, release = 0; // seconds; decay and release: to fall 96 dB
-    double decayByKey = 0;                     // cents, at key 128
-    double sustain = 1, pan = 0;               // amplitude; -0.5..0.5
+    int lo = 0, hi = 127, group = 0, wave = -1;
+    int pitch = 960;  // the key that plays the sample at 44100 Hz, in 1/16 semitones
+    double gain = 1;  // amplitude
+    uint16_t a1 = 0, a2 = 0; // the envelope: the sound chip's two registers
+    uint8_t pan = 64, flags = 0x80; // flags, the bank's: 0x80 to the reverb, 1 looped
 };
 struct Instrument
 {
     uint32_t bank = 0, program = 0; // bank bit 31: a drum kit
-    std::vector<Region> regions;
+    std::vector<Region> regions;    // all that hold a key sound: a pair for stereo
 };
-struct Wave
+struct Wave // PS2 ADPCM, 28 samples to 16 bytes
 {
-    int rate = 0;
-    const uint8_t* pcm = nullptr;
-    uint32_t count = 0; // 16-bit mono samples
-    Region info;        // its own pitch and loop, for regions without theirs
+    std::string_view data;
+    bool loops = false;
+    std::vector<int16_t> pcm; // decoded when it is first asked for, by Decode
+    size_t loopStart = 0;
 };
 struct Set
 {
@@ -116,211 +111,237 @@ struct Set
     std::vector<Wave> waves;
 };
 
-template <class F>
-void Chunks(Reader r, F&& f)
+uint32_t U(const Bytes& d, size_t at, int n)
 {
-    while (r.Left() >= 8)
+    if (at + size_t(n) > d.size())
+        throw Bad("the disc's instruments are cut short");
+    uint32_t v = 0;
+    while (n--)
+        v = v << 8 | d[at + size_t(n)];
+    return v;
+}
+
+// What the sound driver's pan makes of one side: i for the left, 128 - i for the right
+double Side(int i)
+{
+    return (i < 64 ? 127 : i == 64 ? 120 : i < 80 ? 175 - i : std::max(0, 254 - 2 * i)) / 127.0;
+}
+
+// What the song plays: how often each key, by instrument
+using Use = std::map<uint32_t, std::array<int, 128>>; // General MIDI program, with bit 31 a drum kit
+
+// One of a match's measures, averaged over the notes a part plays
+template <class T>
+double Over(const std::array<int, 128>& keys, const T (&measure)[5])
+{
+    double sum = 0, n = 0;
+    for (int key = 0; key < 128; key++)
+        if (const int count = keys[size_t(key)])
+        {
+            const double at = std::clamp((key - 36) / 12.0, 0.0, 4.0);
+            const int i = std::min(int(at), 3);
+            sum += count * (measure[i] + (measure[i + 1] - measure[i]) * (at - i)), n += count;
+        }
+    return n ? sum / n : 0;
+}
+
+struct Reading // sets the bank's waves apart while instruments are read
+{
+    Set& set;
+    const hal::GameBanks& banks;
+    std::map<std::string_view, int> have;
+
+    int Sample(const Bytes& d, size_t at)
     {
-        std::string id(reinterpret_cast<const char*>(r.d + r.at), 4);
-        r.at += 4;
-        const uint32_t n = r.Le(4);
-        Reader body = r.Sub(n);
-        if (n & 1 && r.More())
-            r.at++;
-        if (id == "LIST" || id == "RIFF")
-        {
-            if (body.Left() < 4)
-                continue;
-            id.assign(reinterpret_cast<const char*>(body.d + body.at), 4);
-            body.at += 4;
-        }
-        f(id, body);
+        size_t end = at;
+        uint32_t flags;
+        do
+            flags = U(d, end, 2) >> 8, end += 16;
+        while (!(flags & 1) && end + 16 <= d.size());
+        const std::string_view data(reinterpret_cast<const char*>(&d[at]), end - at);
+        const auto [i, fresh] = have.try_emplace(data, int(set.waves.size()));
+        if (fresh)
+            set.waves.push_back({ data, (flags & 2) != 0 });
+        return i->second;
     }
-}
 
-double Seconds(int32_t timecents)
-{
-    return timecents == INT32_MIN ? 0 : std::min(100.0, std::exp2(timecents / 65536.0 / 1200));
-}
-
-void ReadSample(Reader r, Region& to)
-{
-    const size_t start = r.at;
-    const uint32_t size = r.Le(4);
-    to.sampleInfo = true;
-    to.unity = int(r.Le(2));
-    to.fine = int16_t(r.Le(2));
-    to.gain = std::pow(10, std::min(0.0, int32_t(r.Le(4)) / 655360.0) / 20);
-    r.Le(4);
-    to.loops = false;
-    if (r.Le(4))
+    // a program's tones; layers: every one that holds a key sounds, not just the first
+    std::vector<Region> Program(int bank, int program, bool* layers = nullptr)
     {
-        r.at = start + size;
-        r.Le(4), r.Le(4);
-        to.loopStart = r.Le(4);
-        to.loopLength = r.Le(4);
-        to.loops = to.loopLength >= 8 && to.loopLength < 1 << 24;
+        const Bytes& d = banks[size_t(bank)];
+        if (d.size() < 0xA0 || memcmp(d.data(), "INST", 4))
+            throw Bad("the game's instruments could not be read from the disc");
+        const size_t samples = U(d, 0x14, 4), size = U(d, 0x10, 4), table = 0x20 + U(d, 0x30, 4);
+        const uint32_t unit = U(d, 0x30 + 4 * 27, 4) ? 8 : 16, at = U(d, table + 2 + 2 * size_t(program), 2);
+        if (at == 0xFFFF)
+            throw Bad("the game's instruments are not the ones expected");
+        const size_t head = table + at;
+        const int kind = int(U(d, head, 1)), first = int(U(d, head + 6, 1)), last = int(U(d, head + 7, 1));
+        const double level = U(d, head + 1, 1) / 127.0;
+        if (layers)
+            *layers = kind != 0xFF && kind & 0x80;
+        std::vector<Region> all;
+        for (int i = 0; i < (kind == 0xFF ? last - first + 1 : (kind & 127) + 1); i++)
+        {
+            const size_t t = head + 8 + 16 * size_t(i);
+            Region g;
+            g.lo = int(U(d, t, 1)), g.hi = int(U(d, t + 1, 1));
+            if (kind == 0xFF) // one tone a key
+                g.lo = g.hi = first + i;
+            g.pitch = 16 * int(U(d, t + 2, 1)) - int8_t(U(d, t + 3, 1));
+            g.flags = uint8_t(U(d, t + 4, 1)) & 0x81;
+            const size_t offset = size_t(U(d, t + 5, 1) << 16 | U(d, t + 6, 2)) * unit;
+            g.a1 = uint16_t(U(d, t + 8, 2)), g.a2 = uint16_t(U(d, t + 10, 2));
+            g.gain = level * U(d, t + 12, 1) / 127.0, g.pan = uint8_t(U(d, t + 13, 1));
+            g.wave = offset < size ? Sample(d, samples + offset) : -1;
+            all.push_back(g);
+        }
+        return all;
     }
-}
 
-void ReadArticulation(Reader lists, Region& to)
-{
-    Chunks(lists, [&](const std::string& id, Reader r) {
-        if (id != "art1")
-            return;
-        const size_t start = r.at;
-        const uint32_t header = r.Le(4), count = r.Le(4);
-        r.at = start + header;
-        for (uint32_t i = 0; i < count && r.Left() >= 12; i++)
+    Instrument Melodic(int program, const midi_match::Match& m, double gain)
+    {
+        const midi_match::Sound& sound = midi_match::kSounds[m.sound];
+        Instrument out{ 0, uint32_t(program), {} };
+        bool layers = false;
+        const std::vector<Region> all = Program(sound.bank, sound.program, &layers);
+        int lo = 127, hi = 0;
+        for (const Region& g : all)
+            if (g.wave >= 0)
+                lo = std::min(lo, g.lo), hi = std::max(hi, g.hi);
+        for (size_t i = 0; i < all.size(); i++)
         {
-            const uint32_t source = r.Le(2), control = r.Le(2), what = r.Le(2);
-            r.Le(2);
-            const int32_t v = int32_t(r.Le(4));
-            if (source == 3 && !control && what == 0x207) // the decay, by key
-                to.decayByKey = v / 65536.0;
-            if (source || control)
-                continue;
-            switch (what)
-            {
-            case 0x004: to.pan = std::clamp(v / 65536.0 / 1000, -0.5, 0.5); break;
-            case 0x206: to.attack = Seconds(v); break;
-            case 0x207: to.decay = Seconds(v); break;
-            case 0x209: to.release = Seconds(v); break;
-            case 0x20A: to.sustain = std::pow(10, -96 * (1 - std::clamp(v / 65536.0 / 1000, 0.0, 1.0)) / 20); break;
-            }
-        }
-    });
-}
-
-Wave ReadWave(Reader body)
-{
-    Wave w;
-    bool plain = false;
-    Chunks(body, [&](const std::string& part, Reader p) {
-        if (part == "fmt ")
-        {
-            const uint32_t format = p.Le(2), channels = p.Le(2);
-            w.rate = int(p.Le(4));
-            p.Le(4), p.Le(2);
-            plain = p.Le(2) == 16 && format == 1 && channels == 1 && w.rate >= 4000 && w.rate <= 96000;
-        }
-        else if (part == "data")
-            w.pcm = p.d + p.at, w.count = uint32_t(p.Left() / 2);
-        else if (part == "wsmp")
-            ReadSample(p, w.info);
-    });
-    if (!plain)
-        w.count = 0;
-    return w;
-}
-
-Region ReadRegion(Reader r, const Region& common)
-{
-    Region g = common;
-    Chunks(r, [&](const std::string& part, Reader x) {
-        if (part == "rgnh")
-        {
-            g.lo = int(x.Le(2)), g.hi = int(x.Le(2));
-            x.Le(4), x.Le(2);
-            g.group = int(x.Le(2));
-        }
-        else if (part == "wsmp")
-            ReadSample(x, g);
-        else if (part == "wlnk")
-            x.Le(4), x.Le(4), g.wave = int(x.Le(4));
-        else if (part == "lart")
-        {
-            // a region's own settings replace the instrument's
-            g.attack = g.decay = g.decayByKey = g.release = g.pan = 0;
-            g.sustain = 1;
-            ReadArticulation(x, g);
-        }
-    });
-    return g;
-}
-
-Instrument ReadInstrument(Reader r)
-{
-    Instrument i;
-    Region common;
-    Chunks(r, [&](const std::string& part, Reader p) {
-        if (part == "insh")
-            p.Le(4), i.bank = p.Le(4), i.program = p.Le(4);
-        else if (part == "lart")
-            ReadArticulation(p, common);
-    });
-    Chunks(r, [&](const std::string& part, Reader p) {
-        if (part == "lrgn")
-            Chunks(p, [&](const std::string&, Reader rgn) { i.regions.push_back(ReadRegion(rgn, common)); });
-    });
-    return i;
-}
-
-Set ReadSet(const Bytes& file)
-{
-    Set set;
-    std::vector<uint32_t> offsets;
-    std::map<uint32_t, int> at; // offset in the wave pool -> wave
-    Chunks({ file.data(), 0, file.size() }, [&](const std::string& root, Reader dls) {
-        if (root != "DLS ")
-            throw Bad("gm.dls is not an instrument set");
-        Chunks(dls, [&](const std::string& id, Reader r) {
-            if (id == "ptbl")
-            {
-                const size_t start = r.at;
-                const uint32_t header = r.Le(4), count = r.Le(4);
-                r.at = start + header;
-                for (uint32_t i = 0; i < count; i++)
-                    offsets.push_back(r.Le(4));
-            }
-            else if (id == "wvpl")
-            {
-                const size_t start = r.at;
-                while (r.Left() >= 12)
-                {
-                    const uint32_t here = uint32_t(r.at - start);
-                    r.at += 4;
-                    const uint32_t n = r.Le(4);
-                    Reader body = r.Sub(n);
-                    if (n & 1 && r.More())
-                        r.at++;
-                    body.at += 4;
-                    at[here] = int(set.waves.size());
-                    set.waves.push_back(ReadWave(body));
-                }
-            }
-            else if (id == "lins")
-                Chunks(r, [&](const std::string&, Reader ins) { set.instruments.push_back(ReadInstrument(ins)); });
-        });
-    });
-    for (Instrument& i : set.instruments)
-        for (Region& g : i.regions)
-        {
-            const auto w = g.wave >= 0 && g.wave < int(offsets.size()) ? at.find(offsets[g.wave]) : at.end();
-            g.wave = w == at.end() || !set.waves[w->second].count ? -1 : w->second;
+            Region g = all[i];
             if (g.wave < 0)
                 continue;
-            const Wave& wave = set.waves[g.wave];
-            if (!g.sampleInfo)
-                g.unity = wave.info.unity, g.fine = wave.info.fine, g.gain = wave.info.gain, g.loops = wave.info.loops,
-                g.loopStart = wave.info.loopStart, g.loopLength = wave.info.loopLength;
-            if (uint64_t(g.loopStart) + g.loopLength > wave.count)
-                g.loops = false;
+            g.gain *= gain;
+            g.lo = g.lo == lo ? 0 : g.lo, g.hi = g.hi == hi ? 127 : g.hi; // the ends go all the way
+            // without layers the first tone that holds a key is the one that sounds
+            const auto hidden = [&](int key) {
+                return !layers && std::any_of(all.begin(), all.begin() + ptrdiff_t(i), [&](const Region& o) { return o.wave >= 0 && o.lo <= key && key <= o.hi; });
+            };
+            while (g.lo <= g.hi && hidden(g.lo))
+                g.lo++;
+            while (g.lo <= g.hi && hidden(g.hi))
+                g.hi--;
+            if (g.lo <= g.hi)
+                out.regions.push_back(g);
         }
-    if (set.instruments.empty())
-        throw Bad("gm.dls has no instruments");
-    return set;
-}
+        return out;
+    }
 
-const Instrument* Find(const Set& set, bool drums, uint32_t bank, uint32_t program)
+    Instrument Kit(int kit)
+    {
+        Instrument out{ 1u << 31, uint32_t(midi_match::kKits[kit]), {} };
+        std::map<std::pair<int, int>, std::vector<Region>> programs;
+        for (int key = midi_match::kFirstDrum; key <= midi_match::kLastDrum; key++)
+        {
+            const midi_match::Drum& m = midi_match::kDrums[kit][key - midi_match::kFirstDrum];
+            if (m.tone == 255)
+                continue;
+            const auto [p, fresh] = programs.try_emplace({ m.bank, m.program });
+            if (fresh)
+                p->second = Program(m.bank, m.program);
+            if (m.tone >= p->second.size() || p->second[m.tone].wave < 0)
+                throw Bad("the game's drums are not the ones expected");
+            Region g = p->second[m.tone];
+            g.gain = std::pow(10, m.gain / 40.0) / std::hypot(Side(g.pan), Side(128 - g.pan)); // measured as one voice
+            g.lo = g.hi = key, g.pitch = 16 * key - m.pitch;
+            g.group = key == 42 || key == 44 || key == 46; // the hi-hat
+            out.regions.push_back(g);
+        }
+        return out;
+    }
+};
+
+const Instrument* Find(const Set& set, bool drums, uint32_t program)
 {
-    // the one asked for, the plain one, for drums the kit's family, the first
-    const std::pair<uint32_t, uint32_t> tries[] = { { drums ? 0 : bank, program }, { 0, program }, { 0, drums ? program & ~7u : program }, { 0, 0 } };
-    for (const auto& [b, p] : tries)
+    // the one asked for; for drums the kit's family, the plain kit
+    for (const uint32_t p : { program, drums ? program & ~7u : program, 0u })
         for (const Instrument& i : set.instruments)
-            if (i.bank == (b | (drums ? 0x80000000u : 0)) && i.program == p)
+            if (i.bank == (drums ? 1u << 31 : 0) && i.program == p)
                 return &i;
     return nullptr;
+}
+
+// The game's instruments for the song's parts: near in sound, unlike each other, and not more than fit
+Set Choose(const Use& use, const hal::GameBanks& banks, size_t room)
+{
+    Set set;
+    Reading reading{ set, banks, {} };
+    for (int kit = 0; kit < 8; kit++)
+        set.instruments.push_back(reading.Kit(kit));
+
+    struct Part
+    {
+        int program;
+        double weight = 0;
+        std::array<double, 8> unlike{};
+        std::array<Instrument, 8> instruments;
+        std::array<std::vector<int>, 8> waves; // that its notes need
+        int choice = 0;
+    };
+    std::vector<Part> parts;
+    std::vector<int> drums; // the drums' waves: they are in whatever they take
+    double notes = 0;
+    for (const auto& [program, keys] : use)
+    {
+        if (program >> 31)
+        {
+            for (const Region& g : Find(set, true, program & 127)->regions)
+                if (keys[size_t(g.lo)])
+                    drums.push_back(g.wave);
+            continue;
+        }
+        Part p;
+        p.program = int(program);
+        for (const int n : keys)
+            p.weight += n;
+        for (int i = 0; i < 8; i++)
+        {
+            const midi_match::Match& m = midi_match::kMatch[program][i];
+            p.unlike[size_t(i)] = Over(keys, m.off) / 8;
+            p.instruments[size_t(i)] = reading.Melodic(int(program), m, std::pow(10, Over(keys, m.gain) / 40));
+            for (const Region& g : p.instruments[size_t(i)].regions)
+                if (std::any_of(keys.begin() + g.lo, keys.begin() + g.hi + 1, [](int n) { return n > 0; }))
+                    p.waves[size_t(i)].push_back(g.wave);
+        }
+        notes += p.weight;
+        parts.push_back(std::move(p));
+    }
+    const auto family = [](const Part& p, int i) { return midi_match::kSounds[midi_match::kMatch[p.program][i].sound].family; };
+    for (double perByte = 0;; perByte = perByte ? perByte * 2 : 1e-6)
+    {
+        for (int turn = 0; turn < 8; turn++)
+            for (Part& p : parts)
+            {
+                double least = 1e30;
+                for (int i = 0; i < 8; i++)
+                {
+                    double cost = p.unlike[size_t(i)] * p.weight / notes;
+                    for (const Part& o : parts)
+                        if (&o != &p && family(o, o.choice) == family(p, i))
+                            cost += std::min(o.weight, p.weight) / notes;
+                    for (const int w : p.waves[size_t(i)])
+                        cost += perByte * double(set.waves[size_t(w)].data.size());
+                    if (cost < least)
+                        least = cost, p.choice = i;
+                }
+            }
+        std::vector<int> waves = drums;
+        for (const Part& p : parts)
+            waves.insert(waves.end(), p.waves[size_t(p.choice)].begin(), p.waves[size_t(p.choice)].end());
+        std::sort(waves.begin(), waves.end());
+        waves.erase(std::unique(waves.begin(), waves.end()), waves.end());
+        size_t size = 0;
+        for (const int w : waves)
+            size += set.waves[size_t(w)].data.size();
+        if (size <= room || perByte > 1)
+            break;
+    }
+    for (Part& p : parts)
+        set.instruments.push_back(std::move(p.instruments[size_t(p.choice)]));
+    return set;
 }
 
 // ---- the MIDI file
@@ -502,12 +523,32 @@ struct Song
     int start = 0, end = 0, loopStart = 0;
 };
 
+// Channel 10 is the drums; so is one with bank 127, a drum kit in Yamaha's XG
+bool Drums(int channel, int bank)
+{
+    return channel == 9 || bank == 127;
+}
+
+Use Instruments(const Midi& m)
+{
+    Use use;
+    std::array<int, 16> bank{}, program{};
+    for (const Event& e : m.events)
+        if (e.kind == Kind::Program)
+            program[e.channel] = e.a;
+        else if (e.kind == Kind::Control && e.a == 0)
+            bank[e.channel] = e.b;
+        else if (e.kind == Kind::NoteOn)
+            use.try_emplace(uint32_t(program[e.channel]) | (Drums(e.channel, bank[e.channel]) ? 1u << 31 : 0)).first->second[e.a]++;
+    return use;
+}
+
 Song Arrange(const Midi& m, const Set& set)
 {
     Song s;
     struct Channel
     {
-        int msb = 0, lsb = 0, program = 0, rpn = 0x3FFF, range = 2, current = -1;
+        int msb = 0, program = 0, rpn = 0x3FFF, range = 2, current = -1;
         bool pedal = false;
         std::array<int, 128> on; // the key's sounding note
         std::vector<int> held;   // let go, but the pedal holds them
@@ -517,8 +558,7 @@ Song Arrange(const Midi& m, const Set& set)
         c.on.fill(-1);
     const auto program = [&](int ch) {
         const Channel& c = channels[ch];
-        const bool drums = ch == 9 || c.msb == 127; // 127: a drum kit in Yamaha's XG
-        const Instrument* i = Find(set, drums, uint32_t(c.msb << 8 | c.lsb), uint32_t(c.program));
+        const Instrument* i = Find(set, Drums(ch, c.msb), uint32_t(c.program));
         if (!i)
             return -1;
         for (size_t n = 0; n < s.programs.size(); n++)
@@ -580,7 +620,7 @@ Song Arrange(const Midi& m, const Set& set)
             if (const int n = c.on[e.a]; n >= 0)
             {
                 const Instrument& i = *s.programs[s.notes[n].program].instrument;
-                if (i.bank >> 31 && !i.regions[s.notes[n].region].loops)
+                if (i.bank >> 31 && !set.waves[size_t(i.regions[s.notes[n].region].wave)].loops)
                     break; // drums play out: the key's next hit or the sample's end stops them
                 c.on[e.a] = -1;
                 if (c.pedal)
@@ -595,7 +635,6 @@ Song Arrange(const Midi& m, const Set& set)
             switch (e.a)
             {
             case 0: c.msb = e.b; break;
-            case 32: c.lsb = e.b; break;
             case 6:
                 if (c.rpn == 0)
                     c.range = std::clamp(int(e.b), 1, 24);
@@ -639,6 +678,13 @@ Song Arrange(const Midi& m, const Set& set)
     return s;
 }
 
+// How many voices a note takes
+int Voices(const Song& s, const Note& n)
+{
+    const std::vector<Region>& r = s.programs[n.program].instrument->regions;
+    return int(std::count_if(r.begin(), r.end(), [&](const Region& g) { return g.lo <= n.key && n.key <= g.hi; }));
+}
+
 // Notes end by the song's end, play out their sample at most, and never need more voices than there are
 void Fit(Song& s, const Set& set)
 {
@@ -648,196 +694,110 @@ void Fit(Song& s, const Set& set)
     {
         Note& n = s.notes[i];
         const Region& g = s.programs[n.program].instrument->regions[n.region];
-        const Wave& w = set.waves[g.wave];
+        const Wave& w = set.waves[size_t(g.wave)];
         int64_t end = std::min(n.end, s.end - 1);
-        if (!g.loops)
-            end = std::min<int64_t>(end, n.start + 2 + int64_t(w.count * std::exp2((g.unity - n.key) / 12.0) / w.rate * kTicks));
+        if (!w.loops)
+            end = std::min<int64_t>(end, n.start + 2 + int64_t(double(w.data.size() / 16 * 28) * std::exp2((g.pitch - 16 * n.key) / 192.0) / 44100 * kTicks));
         n.end = int(std::max<int64_t>(end, n.start + 1));
         // a little longer than held, for the release
         std::erase_if(sounding, [&](int o) { return s.notes[o].end + int(kTicks / 10) <= n.start; });
-        if (sounding.size() >= size_t(kVoices))
+        int voices = Voices(s, n);
+        for (const int o : sounding)
+            voices += Voices(s, s.notes[o]);
+        while (voices > kVoices && !sounding.empty())
         {
             const auto oldest = std::min_element(sounding.begin(), sounding.end(), [&](int a, int b) { return s.notes[a].start < s.notes[b].start; });
             s.notes[*oldest].end = std::max(s.notes[*oldest].start + 1, std::min(s.notes[*oldest].end, n.start));
+            voices -= Voices(s, s.notes[*oldest]);
             sounding.erase(oldest);
         }
         sounding.push_back(int(i));
     }
 }
 
-// ---- samples
+// ---- levels
 
-struct Sample
+void Decode(Wave& w)
 {
-    uint32_t at = 0;  // in the bank
-    double rate = 0;  // after the stretch
-    double peak = 1;  // of the original: the copy is at full scale
-    double power = 0; // the mean square of the copy, weighted as the ear does
-};
-
-// PS2 ADPCM: 28 samples to 16 bytes, with the best of 5 predictors and the shifts that suit them
-void Encode(const std::vector<double>& pcm, size_t loopBlock, bool loops, Bytes& out)
-{
-    static constexpr double kFilter[5][2] = { { 0, 0 }, { 60, 0 }, { 115, -52 }, { 98, -55 }, { 122, -60 } };
-    double h1 = 0, h2 = 0;
-    const size_t blocks = pcm.size() / 28;
-    for (size_t b = 0; b < blocks; b++)
+    if (!w.pcm.empty())
+        return;
+    static constexpr int kFilter[5][2] = { { 0, 0 }, { 60, 0 }, { 115, -52 }, { 98, -55 }, { 122, -60 } };
+    int h1 = 0, h2 = 0;
+    for (size_t b = 0; b < w.data.size(); b += 16)
     {
-        const double* x = pcm.data() + b * 28;
-        double best = 1e30, b1 = 0, b2 = 0;
-        uint8_t block[16] = {};
-        for (int f = 0; f < 5; f++)
+        const uint8_t* d = reinterpret_cast<const uint8_t*>(w.data.data() + b);
+        const int shift = d[0] & 15, f = std::min(d[0] >> 4, 4);
+        if (d[1] & 4)
+            w.loopStart = w.pcm.size();
+        for (int i = 0; i < 28; i++)
         {
-            const double f1 = kFilter[f][0] / 64, f2 = kFilter[f][1] / 64;
-            double top = 0, p1 = h1, p2 = h2;
-            for (int i = 0; i < 28; i++)
-            {
-                top = std::max(top, std::abs(x[i] - p1 * f1 - p2 * f2));
-                p2 = p1, p1 = x[i];
-            }
-            int guess = 12;
-            while (guess > 0 && top > 7.0 * (4096 >> guess))
-                guess--;
-            for (int shift = std::max(0, guess - 1); shift <= std::min(12, guess + 1); shift++)
-            {
-                const int unit = 4096 >> shift;
-                uint8_t d[16] = { uint8_t(f << 4 | shift) };
-                double e = 0;
-                p1 = h1, p2 = h2;
-                for (int i = 0; i < 28 && e < best; i++)
-                {
-                    const double guessed = p1 * f1 + p2 * f2;
-                    const int q = int(std::clamp(std::round((x[i] - guessed) / unit), -8.0, 7.0));
-                    const double y = std::clamp(std::floor(q * unit + guessed + 0.5), -32768.0, 32767.0);
-                    e += (y - x[i]) * (y - x[i]);
-                    d[2 + i / 2] |= uint8_t((q & 15) << (i & 1) * 4);
-                    p2 = p1, p1 = y;
-                }
-                if (e < best)
-                    best = e, b1 = p1, b2 = p2, memcpy(block, d, 16);
-            }
+            const int q = int16_t(uint16_t((d[2 + i / 2] >> (i & 1) * 4 & 15) << 12)) >> shift;
+            const int y = std::clamp(q + ((h1 * kFilter[f][0] + h2 * kFilter[f][1] + 32) >> 6), -32768, 32767);
+            w.pcm.push_back(int16_t(y));
+            h2 = h1, h1 = y;
         }
-        h1 = b1, h2 = b2;
-        block[1] = uint8_t((loops && b == loopBlock ? 4 : 0) | (b + 1 == blocks ? (loops ? 3 : 1) : 0));
-        out.insert(out.end(), block, block + 16);
     }
 }
 
-Sample AddSample(const Wave& w, const Region& g, Bytes& bank)
-{
-    const auto pcm = [&](int64_t i) { return i < 0 || i >= int64_t(w.count) ? 0.0 : double(int16_t(w.pcm[2 * i] | w.pcm[2 * i + 1] << 8)); };
-    Sample s;
-    std::vector<double> x;
-    size_t loopBlock = 0;
-    if (!g.loops)
-    {
-        x.resize((size_t(w.count) + 27) / 28 * 28);
-        for (size_t i = 0; i < w.count; i++)
-            x[i] = pcm(int64_t(i));
-        s.rate = w.rate;
-    }
-    else
-    {
-        // the loop, once or several times over, as a whole number of blocks: a small stretch, and
-        // one that lands near the bank's tuning steps (1/16 semitone)
-        double ratio = 1, least = 1e30;
-        int blocks = 1;
-        for (int turns = 1; turns <= 32; turns++)
-            for (int b = std::max(1, int(turns * g.loopLength / 28)), to = b + 1; b <= to; b++)
-            {
-                const double r = 28.0 * b / (double(turns) * g.loopLength), octaves = std::log2(r);
-                const double steps = 192 * std::log2(r * w.rate / 44100) + 16 * g.fine / 100.0;
-                const double cost = std::abs(steps - std::round(steps)) * 6.25 + std::abs(octaves) * (r < 1 ? 80 : 40) + b * 0.02;
-                if (cost < least)
-                    least = cost, ratio = r, blocks = b;
-            }
-        const double start = g.loopStart * ratio;
-        loopBlock = size_t(std::ceil(start / 28));
-        const double pad = double(loopBlock) * 28 - start, cut = std::min(1.0, ratio);
-        const int64_t loopEnd = int64_t(g.loopStart) + g.loopLength;
-        const auto looped = [&](int64_t i) { return pcm(i < loopEnd ? i : g.loopStart + (i - g.loopStart) % int64_t(g.loopLength)); };
-        x.resize((loopBlock + size_t(blocks)) * 28);
-        for (size_t i = 0; i < x.size(); i++)
-        {
-            const double at = (double(i) - pad) / ratio;
-            if (at < 0)
-                continue;
-            const int64_t base = int64_t(std::floor(at));
-            double sum = 0, weight = 0;
-            for (int64_t k = base - 7; k <= base + 8; k++)
-            {
-                const double d = at - double(k), a = kPi * d * cut;
-                const double c = (std::abs(a) < 1e-9 ? 1 : std::sin(a) / a) * (0.5 + 0.5 * std::cos(kPi * d / 8.5));
-                sum += c * looped(k), weight += c;
-            }
-            x[i] = sum / weight;
-        }
-        s.rate = w.rate * ratio;
-    }
-    double top = 1;
-    for (const double v : x)
-        top = std::max(top, std::abs(v));
-    s.peak = top / 31000;
-    for (double& v : x)
-        v /= s.peak;
-
-    // the level: bass counts for less to the ear
-    const double pole = std::exp(-2 * kPi * 150 / s.rate);
-    double low = 0, sum = 0;
-    const size_t from = g.loops ? loopBlock * 28 : 0, to = g.loops ? x.size() : std::min(x.size(), size_t(s.rate * 0.4));
-    for (size_t i = from; i < to; i++)
-    {
-        const double v = x[i] / 32768;
-        low = low * pole + v * (1 - pole);
-        sum += (v - low) * (v - low);
-    }
-    s.power = to > from ? sum / double(to - from) : 0;
-
-    s.at = uint32_t(bank.size());
-    Encode(x, loopBlock, g.loops, bank);
-    return s;
-}
-
-// ---- envelopes
-
+// The sound chip's envelope of a held note, a sample at a time
 struct Envelope
 {
-    uint16_t a1, a2;  // the sound chip's two registers
-    double decay = 0; // seconds to 1/e while held, 0 for none
+    int a1, a2, phase = 0, level = 0, wait = 0;
+
+    double Next()
+    {
+        if (--wait > 0)
+            return level / 32768.0;
+        const bool attack = phase == 0, decay = phase == 1, falls = decay || (phase == 2 && a2 & 0x4000);
+        const bool curved = decay || (attack ? a1 : a2) & 0x8000;
+        const int shift = attack ? a1 >> 10 & 31 : decay ? a1 >> 4 & 15 : a2 >> 8 & 31;
+        const int rate = attack ? a1 >> 8 & 3 : decay ? 0 : a2 >> 6 & 3;
+        wait = 1 << std::max(0, shift - 11);
+        int step = (falls ? rate - 8 : 7 - rate) * (1 << std::max(0, 11 - shift));
+        if (curved && !falls && level > 0x6000)
+            wait *= 4;
+        if (curved && falls)
+            step = step * level >> 15;
+        level = std::clamp(level + step, 0, 32767);
+        if (attack && level == 32767)
+            phase = 1;
+        else if (decay && level <= ((a1 & 15) + 1) * 0x800)
+            phase = 2;
+        return level / 32768.0;
+    }
 };
 
-Envelope MakeEnvelope(const Region& g, int key)
-{
-    constexpr double kRate = 48000, kDown = 11.05; // 96 dB in time constants
-    // the shift and step for a time: 2^(shift + 4) / step samples
-    const auto fine = [](double seconds, int fullStep) {
-        std::pair<int, int> r;
-        double best = 1e30;
-        for (int shift = 0; shift < 31; shift++)
-            for (int step = 0; step < 4; step++)
-                if (const double off = std::abs(std::log(std::exp2(shift + 4) / (fullStep - step) / (seconds * kRate))); off < best)
-                    best = off, r = { shift, step };
-        return r;
-    };
-    // the shift alone, where the chip has no more: 2^(shift + 1) samples
-    const auto coarse = [](double seconds, int top) { return std::clamp(int(std::lround(std::log2(seconds * kRate))) - 1, 0, top); };
+// What a held note gives out: the energy of each fiftieth of a second, at full volume.
+// Bass counts for less, as it does to the ear.
+constexpr double kStep = 0.02;
+using Curve = std::vector<double>;
 
-    const double decay = std::max(0.001, g.decay * std::exp2(g.decayByKey * key / 128 / 1200) / kDown);
-    Envelope e{};
-    // by default held; the slowest fall, as the chip takes one step of it even from full to full
-    int level = 15, fall = 15, sustain = 31 << 8 | 3 << 6;
-    if (g.decay > 0 && g.sustain < 0.06)
+void AddCurve(Curve& curve, const Region& g, Wave& w, int key)
+{
+    Decode(w);
+    const double pace = 44100 / 48000.0 * std::exp2((16 * key - g.pitch) / 192.0), pole = std::exp(-2 * kPi * 150 / 48000);
+    const double left = Side(g.pan), right = Side(128 - g.pan), gain = g.gain * g.gain * (left * left + right * right);
+    const size_t size = w.pcm.size();
+    Envelope envelope{ g.a1, g.a2 };
+    double at = 0, low = 0;
+    for (double& step : curve)
     {
-        const auto [shift, step] = fine(decay, 8); // all the way down, by the finer of the two decays
-        sustain = 3 << 14 | shift << 8 | step << 6;
-        e.decay = decay;
+        double sum = 0;
+        for (int i = 0; i < int(48000 * kStep); i++)
+        {
+            if (at >= double(size))
+            {
+                if (!w.loops)
+                    return;
+                at = double(w.loopStart) + std::fmod(at - double(size), double(size - w.loopStart));
+            }
+            const double v = w.pcm[size_t(at)] / 32768.0 * envelope.Next();
+            low = low * pole + v * (1 - pole);
+            sum += (v - low) * (v - low);
+            at += pace;
+        }
+        step += sum / 48000 * gain;
     }
-    else if (g.decay > 0 && g.sustain < 0.97)
-        level = std::clamp(int(std::lround(g.sustain * 16)) - 1, 0, 15), fall = coarse(decay, 15);
-    const auto [shift, step] = fine(std::max(g.attack, 0.001), 7);
-    e.a1 = uint16_t(shift << 10 | step << 8 | fall << 4 | level);
-    e.a2 = uint16_t(sustain | 1 << 5 | coarse(std::max(g.release, 0.02) / kDown, 31));
-    return e;
 }
 
 // ---- writing
@@ -851,7 +811,6 @@ struct Pan
 Pan ToPan(int p)
 {
     static const std::array<Pan, 128> table = [] {
-        const auto side = [](int i) { return (i < 64 ? 127 : i == 64 ? 120 : i < 80 ? 175 - i : std::max(0, 254 - 2 * i)) / 127.0; };
         std::array<Pan, 128> t{};
         for (int i = 0; i < 128; i++)
         {
@@ -859,7 +818,7 @@ Pan ToPan(int p)
             double best = 1e30;
             for (int q = 0; q < 128; q++)
             {
-                const double l = side(q), r = q ? side(128 - q) : 0, off = std::abs(std::atan2(r, l) - angle);
+                const double l = Side(q), r = q ? Side(128 - q) : 0, off = std::abs(std::atan2(r, l) - angle);
                 if (off < best)
                     best = off, t[i] = { q, 1 / std::hypot(l, r) };
             }
@@ -873,11 +832,6 @@ Pan ToPan(int p)
     return table[std::clamp(p, 0, 127)];
 }
 
-int RegionPan(const Region& g)
-{
-    return 64 + int(std::lround(g.pan * 126));
-}
-
 double Square(int v)
 {
     return (v / 127.0) * (v / 127.0);
@@ -889,18 +843,11 @@ void Put(Bytes& d, size_t at, uint32_t v, int n = 4)
         d[at + i] = uint8_t(v >> 8 * i);
 }
 
-// What Loudness needs of each program's regions
-struct Measure
-{
-    double power = 0, decay = 0;
-};
-using Measures = std::vector<std::vector<Measure>>;
-
-Bytes MakeBank(Song& s, const Set& set, Measures& measures)
+Bytes MakeBank(Song& s, const Set& set)
 {
     constexpr size_t kTables = 0x20, kMaxHeader = 0x2800;
     Bytes samples(16, 0); // a silent block first
-    std::map<std::tuple<int, bool, uint32_t, uint32_t, int>, Sample> have;
+    std::map<int, size_t> have; // wave -> where it is in the bank
     std::vector<std::map<int, std::pair<int, int>>> used(s.programs.size()); // region -> lowest and highest key
     for (const Note& n : s.notes)
     {
@@ -915,45 +862,44 @@ Bytes MakeBank(Song& s, const Set& set, Measures& measures)
     };
     add(int(s.programs.size()) - 1, 2);
     table.resize((2 + 2 * s.programs.size() + 15) / 16 * 16);
-    measures.assign(s.programs.size(), {});
     for (size_t p = 0; p < s.programs.size(); p++)
     {
         Program& prog = s.programs[p];
         const std::vector<Region>& regions = prog.instrument->regions;
-        measures[p].resize(regions.size());
         if (used[p].empty() || table.size() > kMaxHeader)
         {
             Put(table, 2 + 2 * p, 0xFFFF, 2);
             continue;
         }
-        std::map<int, Sample> tones;
+        // the tones that share a used one's keys sound along with it
+        const std::map<int, std::pair<int, int>> first = used[p];
+        for (const auto& [r, keys] : first)
+            for (int o = 0; o < int(regions.size()); o++)
+                if (o != r && regions[o].lo <= keys.second && keys.first <= regions[o].hi)
+                    used[p].try_emplace(o, keys);
+        std::map<int, size_t> tones;
         prog.scale = 1e-9;
-        const auto level = [&](int r) { return regions[r].gain * tones[r].peak * ToPan(RegionPan(regions[r])).gain; };
         for (const auto& [r, keys] : used[p])
         {
             if (tones.size() == 128)
                 break;
-            const Region& g = regions[r];
-            const auto [it, fresh] = have.try_emplace({ g.wave, g.loops, g.loopStart, g.loopLength, g.fine });
+            const std::string_view data = set.waves[size_t(regions[r].wave)].data;
+            const auto [it, fresh] = have.try_emplace(regions[r].wave, samples.size());
             if (fresh)
-                it->second = AddSample(set.waves[g.wave], g, samples);
+                samples.insert(samples.end(), data.begin(), data.end());
             tones[r] = it->second;
-            prog.scale = std::max(prog.scale, level(r));
+            prog.scale = std::max(prog.scale, regions[r].gain);
         }
         Put(table, 2 + 2 * p, uint32_t(table.size()), 2);
-        // every tone whose keys hold the note sounds (here one); full level, centre
+        // every tone whose keys hold the note sounds; full level, centre
         add(0x80 | int(tones.size() - 1)), add(127), add(64), add(0), add(prog.bend), add(0x7F), add(0, 2);
-        for (const auto& [r, sample] : tones)
+        for (const auto& [r, at] : tones)
         {
             const Region& g = regions[r];
-            const Envelope e = MakeEnvelope(g, (used[p][r].first + used[p][r].second) / 2);
-            // in 1/16 semitones: the key that plays the sample at 44100 Hz
-            const int pitch = int(std::lround(16 * g.unity - 192 * std::log2(sample.rate / 44100) - 16 * g.fine / 100.0));
-            const int centre = std::clamp((pitch + 8) >> 4, 0, 127), unit = int(sample.at / 16);
-            const double volume = level(r) / prog.scale;
-            add(g.lo), add(g.hi), add(centre), add(std::clamp(centre * 16 - pitch, -128, 127)), add(0x80), add(unit >> 16), add(unit, 2);
-            add(e.a1, 2), add(e.a2, 2), add(int(std::lround(127 * volume))), add(ToPan(RegionPan(g)).to), add(prog.bend), add(0x7F);
-            measures[p][r] = { sample.power * volume * volume, e.decay };
+            const int centre = std::clamp((g.pitch + 8) >> 4, 0, 127), unit = int(at / 16);
+            const double volume = g.gain / prog.scale;
+            add(g.lo), add(g.hi), add(centre), add(std::clamp(centre * 16 - g.pitch, -128, 127)), add(g.flags), add(unit >> 16), add(unit, 2);
+            add(g.a1, 2), add(g.a2, 2), add(std::clamp(int(std::lround(127 * volume)), 1, 127)), add(g.pan), add(prog.bend), add(0x7F);
         }
     }
     samples.resize((samples.size() + 63) / 64 * 64);
@@ -990,8 +936,19 @@ struct Levels // what a channel is set to
 };
 
 // How loud the song is at gain 1: the root mean square of its louder half
-double Loudness(const Song& s, const Measures& measures)
+double Loudness(const Song& s, Set& set)
 {
+    std::map<std::pair<int, int>, Curve> curves; // by program and key
+    for (const Note& n : s.notes) // each long enough for its longest note, to 3 seconds
+    {
+        Curve& c = curves[{ n.program, n.key }];
+        c.resize(std::max(c.size(), size_t(std::clamp((n.end - n.start) / kTicks, kStep, 3.0) / kStep + 0.999)));
+    }
+    for (auto& [at, curve] : curves)
+        for (const Region& g : s.programs[size_t(at.first)].instrument->regions)
+            if (g.lo <= at.second && at.second <= g.hi)
+                AddCurve(curve, g, set.waves[size_t(g.wave)], at.second);
+
     std::array<Levels, 16> ch;
     std::vector<double> seconds(size_t((s.end - s.start) / kTicks) + 2);
     size_t c = 0;
@@ -1000,17 +957,11 @@ double Loudness(const Song& s, const Measures& measures)
         for (; c < s.changes.size() && s.changes[c].time <= n.start; c++)
             ch[s.changes[c].channel].Apply(s.changes[c]);
         const Levels& l = ch[n.channel];
-        const Measure& m = measures[n.program][n.region];
-        const double a = Square(l.volume) * Square(l.expression) * Square(n.velocity) * s.programs[n.program].scale;
-        double left = (n.end - n.start) / kTicks, at = (n.start - s.start) / kTicks;
-        if (m.decay > 0)
-            left = m.decay / 2 * (1 - std::exp(-2 * left / m.decay));
-        while (left > 1e-6)
-        {
-            const double part = std::min(left, std::floor(at) + 1 - at);
-            seconds[std::min(size_t(at), seconds.size() - 1)] += a * a * m.power * part;
-            at += std::max(part, 1e-9), left -= part;
-        }
+        const double a = Square(l.volume) * Square(l.expression) * Square(n.velocity), at = (n.start - s.start) / kTicks;
+        const Curve& curve = curves[{ n.program, n.key }];
+        const size_t steps = size_t((n.end - n.start) / kTicks / kStep + 0.999);
+        for (size_t i = 0; i < steps; i++)
+            seconds[std::min(size_t(at + double(i) * kStep), seconds.size() - 1)] += a * a * curve[std::min(i, curve.size() - 1)];
     }
     std::sort(seconds.rbegin(), seconds.rend());
     seconds.resize((seconds.size() + 1) / 2);
@@ -1141,21 +1092,32 @@ Bytes MakeSequence(const Song& s, double gain)
 }
 }
 
-bool hal::MakeMidiSong(const Bytes& midi, const Bytes& dls, size_t maxSqt, GameSong& out, std::string& note)
+const char* hal::GameBankPath(size_t i)
+{
+    static const auto paths = [] {
+        std::array<std::string, std::tuple_size_v<GameBanks>> p;
+        for (size_t n = 0; n < p.size(); n++)
+            p[n] = std::string("music/us/") + midi_match::kBanks[n] + ".ins";
+        return p;
+    }();
+    return paths[i].c_str();
+}
+
+bool hal::MakeMidiSong(const Bytes& midi, const GameBanks& banks, size_t maxSqt, GameSong& out, std::string& note)
 {
     note.clear();
     try
     {
-        const Set set = ReadSet(dls);
-        Song s = Arrange(ReadMidi(midi), set);
+        const Midi m = ReadMidi(midi);
+        Set set = Choose(Instruments(m), banks, kRoom);
+        Song s = Arrange(m, set);
         for (int tries = 0;; tries++)
         {
             Fit(s, set);
             if (s.notes.empty())
                 throw Bad("it has no notes to play");
-            Measures measures;
-            out.ins = MakeBank(s, set, measures);
-            const double loud = Loudness(s, measures);
+            out.ins = MakeBank(s, set);
+            const double loud = Loudness(s, set);
             out.sqt = MakeSequence(s, loud > 0 ? kLoudness / loud : 1);
             if (out.sqt.size() <= maxSqt)
                 return true;

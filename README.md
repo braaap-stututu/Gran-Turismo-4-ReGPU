@@ -124,7 +124,7 @@ What works:
   and the launcher makes the songs from it. No GT2 music comes with the port. Not in Spec II.
 - **Your own MIDI songs:** put `.mid` files in a folder named `midi` beside `gt4pc.exe` and GT4 plays them on the World
   Map, GT Mode's main menu, every other time you open it. The other menus keep their own music. GT4's own music player
-  plays them, with the standard instruments Windows comes with. Not in races, and not in Spec II.
+  plays them, with GT4's own instruments, off your disc. Not in races, and not in Spec II.
 - **Updates** (Updates tab) and **bug reports** (Report tab).
 
 ## Gran Turismo 4 Spec II
