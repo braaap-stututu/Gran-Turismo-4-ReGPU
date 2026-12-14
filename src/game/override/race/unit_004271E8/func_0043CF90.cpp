@@ -13,6 +13,7 @@ extern "C" short func_0055EF50(void *, int);
 extern "C" int func_0055F048(void *, int);
 extern "C" int func_0055F0A0(void *, int);
 extern "C" void *func_0055F1F0(void *);
+extern "C" void gt4_pad_trigger_use(int l2, int r2) throw(); /* hal/iop_pad.cpp */
 extern "C" int gt4_pad_pressure_linear(void) throw(); /* hal/iop_pad.cpp: 0 with GT4_PS2_PRESSURE=1 */
 
 /* port: func_0043BBC0 (no decomp source; R5900 disassembly at 0x43BE90-0x43C064) maps each of a
@@ -25,6 +26,7 @@ extern "C" int gt4_pad_pressure_linear(void) throw(); /* hal/iop_pad.cpp: 0 with
  * Fully pressed buttons (255) read as before. */
 static const unsigned char kPressureChannel[12] = { 5, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }; /* D_006A64E0 */
 static void linear_pressures(char *cfg, void *state, char *words, int mode) {
+    gt4_pad_trigger_use(*(signed char *)(cfg + 0x1D + 10), *(signed char *)(cfg + 0x1D + 11)); /* what L2 and R2 do */
     if (!gt4_pad_pressure_linear()) return;
     char *out = *(char **)state;
     for (int k = 0; k < 12; k++) {

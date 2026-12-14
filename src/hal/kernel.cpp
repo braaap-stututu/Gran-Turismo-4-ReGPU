@@ -82,6 +82,7 @@ struct Thread
     int waitType = kWaitNone, waitId = 0;
     int wakeups = 0;
     bool suspended = false;
+    bool semaDeleted = false; // woken because the semaphore it waited on was deleted
     HANDLE event = nullptr; // set when this thread becomes g_current
     HANDLE host = nullptr;
     DWORD hostTid = 0; // the host thread's id (asking Windows for it is a system call)
@@ -180,6 +181,17 @@ int PickReady()
 
 void RunHandlers(uint32_t causes);
 
+// The calling game thread has interrupts off (di): nothing may be delivered on it until its ei. The game
+// guards its lists so, and one such lock (Spec II 0x00522A40) counts its nesting in the object: a handler's
+// wake-up that switched threads inside it left a thread's interrupts off for good, after which all its
+// locks and waits did nothing. Retail's native code has no di to ask.
+#if GT4_SPECII
+extern "C" int gt4s_interrupts_off(void); // src/specii/rt/specii_rt.c
+bool InterruptsOff() { return gt4s_interrupts_off() != 0; }
+#else
+constexpr bool InterruptsOff() { return false; }
+#endif
+
 // Give the CPU to the best ready thread and, if that is not `self`, wait until `self` is chosen
 // again. `self` must already be in its new state (ready, waiting, ...). Releases every level of g_k this thread holds while it waits.
 void Reschedule(int self)
@@ -194,7 +206,7 @@ void Reschedule(int self)
     }
     for (;;)
     {
-        if (g_pendingIntc && !g_inHandler)
+        if (g_pendingIntc && !g_inHandler && !(self && g_threads[self].status == kRun && InterruptsOff()))
         {
             const uint32_t c = g_pendingIntc;
             g_pendingIntc = 0;
@@ -468,10 +480,36 @@ uint32_t NativeCode(uint32_t f)
 
 std::map<int, bool> g_unknownSeen;
 
+// The EE kernel has 256 threads and 256 semaphores and reuses their numbers, and the game counts on
+// it: libstream keeps a 256-entry table of each by number (0x00874950 and 0x00874550, game_578968 and
+// func_005782E8). Every DelayThread makes a semaphore, so numbers that only went up ran off the
+// table's end, through the game's data, and from some 48000 on through the script names at the bottom
+// of the game heap. Returns the next free number after the last one given out, -1 with none left.
+template <class T> int FreeId(const std::map<int, T>& used, int& next)
+{
+    constexpr int kIds = 255; // 1..255
+    for (int n = 0; n < kIds; n++)
+    {
+        const int id = next;
+        next = id % kIds + 1;
+        if (!used.count(id))
+            return id;
+    }
+    return -1;
+}
+
 int CreateThreadK(const ThreadParam* p)
 {
+    const int id = FreeId(g_threads, g_nextThread);
+    if (id < 0)
+    {
+        static bool said = false;
+        if (!std::exchange(said, true))
+            Log("kernel: no thread number is free");
+        return -1;
+    }
     Thread t;
-    t.id = g_nextThread++;
+    t.id = id;
     t.func = NativeCode(p->func);
     t.stack = p->stack;
     t.stackSize = p->stackSize;
@@ -509,6 +547,14 @@ DWORD WINAPI ThreadMain(void* param)
     t->status = kDormant;
     Reschedule(0);
     return 0;
+}
+
+void DropThread(Thread& t)
+{
+    CloseHandle(t.event);
+    if (t.host)
+        CloseHandle(t.host);
+    g_threads.erase(t.id);
 }
 
 int StartThreadK(int id, uint32_t arg)
@@ -648,6 +694,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
             }
             Log("kernel: Exit stack%s", trace);
         }
+        PadStop();
         LogFlush();
         ExitProcess(a0);
     case 0x10: return AddHandler(g_intc, a0, uint32_t(a1), a2, uint32_t(a3)); // AddIntcHandler
@@ -682,7 +729,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         auto it = g_threads.find(a0);
         if (it == g_threads.end() || it->second.status != kDormant)
             return -1;
-        g_threads.erase(it);
+        DropThread(it->second);
         return 0;
     }
     case 0x22: // StartThread
@@ -698,6 +745,8 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         {
             me->status = kDormant;
             Reschedule(0);
+            if (c == 0x24)
+                DropThread(*me); // its number is free again
             UnlockAll(t_depth);
             ExitThread(0);
         }
@@ -870,13 +919,20 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
     case 0x3E: return 0;       // EndOfHeap
     case 0x40: // CreateSema
     {
+        const int id = FreeId(g_semas, g_nextSema);
+        if (id < 0)
+        {
+            static bool said = false;
+            if (!std::exchange(said, true))
+                Log("kernel: no semaphore number is free");
+            return -1;
+        }
         const SemaParam* p = Guest<SemaParam>(uint32_t(a0));
         Sema s;
         s.count = s.init = p->initCount;
         s.max = p->maxCount;
         s.attr = p->attr;
         s.option = p->option;
-        const int id = g_nextSema++;
         g_semas[id] = s;
         return id;
     }
@@ -886,7 +942,10 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         if (it == g_semas.end())
             return -1;
         for (int tid : it->second.waiters)
+        {
+            g_threads[tid].semaDeleted = true;
             Wake(g_threads[tid]);
+        }
         g_semas.erase(it);
         if (me)
             Reschedule(me->id);
@@ -911,8 +970,9 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
             return a0;
         }
         it->second.waiters.push_back(me->id);
+        me->semaDeleted = false;
         Block(*me, kWaitSema, a0);
-        return g_semas.count(a0) ? a0 : -1;
+        return me->semaDeleted ? -1 : a0; // (its number may be another semaphore's by now)
     }
     case 0x45: // PollSema
     case 0x46:
@@ -1046,16 +1106,17 @@ extern "C" int gt4_syscall(int number, int a0, int a1, int a2, int a3)
     g_syscallCount[number & 0xFF]++;
     g_lastCaller[number & 0xFF] = uint32_t(uintptr_t(_ReturnAddress()));
     KLock lock;
-    if (g_pendingIntc && !g_inHandler)
+    const bool deliver = !g_inHandler && !InterruptsOff();
+    if (g_pendingIntc && deliver)
     {
         const uint32_t c = std::exchange(g_pendingIntc, 0);
         RunHandlers(c & 0x7FFFFFFF);
         if (c & 0x80000000u)
             RunAlarms();
     }
-    if (g_pendingDmac && !g_inHandler)
+    if (g_pendingDmac && deliver)
         RunDmacHandlers(std::exchange(g_pendingDmac, 0));
-    if (!g_sifDone.empty() && !g_inHandler)
+    if (!g_sifDone.empty() && deliver)
         RunSifCallbacks();
     const int r = Dispatch(number, a0, a1, a2, a3);
     if (g_needResched && !g_inHandler && g_current)
@@ -1107,6 +1168,8 @@ void KernelPoll()
     const Thread& me = g_threads[g_current];
     if (!me.host || me.hostTid != GetCurrentThreadId())
         return; // not the running game thread (a device thread, or a thread waiting its turn)
+    if (InterruptsOff())
+        return;
     if (g_pendingIntc)
     {
         const uint32_t c = std::exchange(g_pendingIntc, 0);

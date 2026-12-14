@@ -52,6 +52,10 @@ bool PresenterGpuBound();
 // GT4_GPU_SECTIONS: a GPU timestamp tagged (source line << 16 | target), summed to the next one
 void PresenterGpuMark(uint32_t tag);
 void PresenterGpuSectionsLog();
+// list->DrawInstanced(vertices, 1, 0, 0), noted for the log a GPU hang leaves (LogDred): the caller's line and
+// what tells the draw apart (the GS renderer's: frame buffer, texture, pipeline, size in pixels)
+void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices, uint32_t fbp = 0, uint32_t tbp = 0, uint32_t pipeline = 0, uint32_t w = 0,
+                   uint32_t h = 0);
 void PresenterPaceLog(); // GT4_PROF: the time between presents
 // the GPU time of the last picture retired
 double PresenterLastGpuMs();
@@ -66,6 +70,9 @@ D3D12_CPU_DESCRIPTOR_HANDLE PresenterBackBufferRtv(); // its render target view
 int PresenterTakeWheel(bool horizontal);
 // the game window (an HWND), null before PresenterInit: the steering wheel needs it for force feedback
 void* PresenterWindow();
+// Borderless fullscreen on or off (Alt+Enter's), from any thread
+bool PresenterIsFullscreen();
+void PresenterSetFullscreen(bool on);
 unsigned PresenterMouseButtons();
 // Whether the game drew its own menu pointer lately (the left button is then the game's mouse click).
 bool PresenterGamePointerShown();

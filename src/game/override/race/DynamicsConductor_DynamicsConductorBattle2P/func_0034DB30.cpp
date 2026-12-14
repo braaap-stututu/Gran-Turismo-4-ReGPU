@@ -162,8 +162,8 @@ static void set_dt(Conductor *self, int first, int n) {
    last, _step the frame ticks between its own (func_00369DE8's history). Between the car passes
    (the collision, which sums each car's contacts over the frame's ticks) they are the frame's. */
 int gt4port_phys_step = 1;
-static int g_car_div = 1; /* the computer cars' ticks this frame (= div: all alike) */
-static inline int car_div(int i, int div) { return i == 0 ? div : g_car_div; }
+extern "C" { int gt4port_phys_ai_div = 1; } /* the computer cars' ticks this frame (= div: all alike) */
+static inline int car_div(int i, int div) { return i == 0 ? div : gt4port_phys_ai_div; }
 static inline int car_runs(int i, int k, int div) { return k % (div / car_div(i, div)) == 0; }
 static inline void car_ctx(int i, int k, int div) {
     const int d = car_div(i, div), step = div / d;
@@ -227,9 +227,9 @@ extern "C" void func_0034DB30(Conductor *self, int solitary) {
     if (solitary || div < 1 || func_003C0E78(self->race))
         div = 1;
 
-    g_car_div = div;
+    gt4port_phys_ai_div = div;
     if (self->count > GT4_GRID_GAME && div > 1 && !solitary && gt4_phys_car_div_env())
-        g_car_div = div % 2 == 0 ? 2 : 1;
+        gt4port_phys_ai_div = div % 2 == 0 ? 2 : 1;
     if (func_003C0E78(self->race))
         func_003F1148(self);
     {

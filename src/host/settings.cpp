@@ -88,6 +88,10 @@ float AspectOf(AspectMode mode, float native)
 
 Settings& GetSettings() { return g_settings; }
 
+// gt4.ini's keys for Settings::hud, in hud_show.h's order
+const char* const kHudKeys[] = { "hud_map", "hud_position", "hud_lap", "hud_clock", "hud_lap_times", "hud_speed", "hud_revs", "hud_gear",
+                                 "hud_g_meter", "hud_tyres", "hud_fuel", "hud_aids", "hud_pedals", nullptr };
+
 // ui_upscale: the display it is for (1080p: 3x the PS2's art, 1440p: 4x), or the factor itself (2-4)
 uint32_t ParseUiUpscale(std::string v)
 {
@@ -98,6 +102,12 @@ uint32_t ParseUiUpscale(std::string v)
         return 4;
     const unsigned long n = std::strtoul(v.c_str(), nullptr, 10);
     return n >= 2 && n <= 4 ? uint32_t(n) : 1;
+}
+
+uint32_t ParseCarDetail(std::string v)
+{
+    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return v == "original" ? 0 : v == "ultra" ? 2 : 1;
 }
 
 uint32_t ParseRaceGauge(std::string v)
@@ -160,11 +170,20 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "settings_version") version = std::strtoul(value.c_str(), nullptr, 10);
         else if (key == "physics_hz") s.physicsHz = std::clamp(uint32_t(std::strtoul(value.c_str(), nullptr, 10) + 30) / 60, 1u, 16u) * 60;
         else if (key == "grid_cars") s.gridCars = std::clamp(uint32_t(std::strtoul(value.c_str(), nullptr, 10)), 6u, 32u);
+        else if (key == "lap_multiplier") s.lapMultiplier = std::clamp(float(std::atof(value.c_str())), 1.0f, 10.0f);
+        else if (key == "sharp_ui") s.sharpHud = ParseBool(value);
         else if (key == "race_gauge") s.raceGauge = ParseRaceGauge(value);
         else if (key == "render_scale") s.renderScale = std::clamp(float(std::atof(value.c_str())), 0.25f, 8.0f);
+        else if (key == "car_detail") s.carDetail = ParseCarDetail(value);
+        else if (key == "texture_packs") s.texturePacks = ParseBool(value);
         else if (key == "clarity") s.clarity = ParseBool(value);
         else if (key == "deflicker") s.deflicker = ParseBool(value);
+        else if (key == "sound_filter") s.clearSound = value == "clear";
+        else if (key == "stick_deadzone_left") s.stickDeadzoneLeft = value == "auto" ? -1.0f : ParseFloat(value, 0.0f, 50.0f, -1.0f);
+        else if (key == "stick_deadzone_right") s.stickDeadzoneRight = value == "auto" ? -1.0f : ParseFloat(value, 0.0f, 50.0f, -1.0f);
+        else if (key == "trigger_effects") s.triggerEffects = ParseBool(value);
         else if (key == "look_camera") s.lookCamera = ParseBool(value);
+        else if (key == "showroom_rotate") s.showroomRotate = ParseBool(value);
         else if (key == "ui_upscale") s.uiUpscale = ParseUiUpscale(value);
         else if (key == "ui_font") s.uiFont = value;
         else if (key == "disc") s.disc = value;
@@ -182,6 +201,15 @@ void LoadSettings(const std::filesystem::path& ini)
             for (const ChaseKey& k : kChaseKeys)
                 if (key == k.name)
                     s.chase.*k.field = ParseFloat(value, k.lo, k.hi, s.chase.*k.field), known = true;
+            if (!known)
+                Log("settings: unknown key '%s'", key.c_str());
+        }
+        else if (key.rfind("hud_", 0) == 0)
+        {
+            bool known = false;
+            for (int i = 0; kHudKeys[i]; i++)
+                if (key == kHudKeys[i])
+                    s.hud[i] = ParseBool(value), known = true;
             if (!known)
                 Log("settings: unknown key '%s'", key.c_str());
         }
@@ -239,14 +267,16 @@ void LoadSettings(const std::filesystem::path& ini)
     if (const char* e = getenv("GT4_FULLSCREEN"); e && *e)
         s.fullscreen = ParseBool(e);
     // Before settings_version 2 the defaults were 60 Hz physics with frame interpolation, and the launcher
-    // wrote them out: such a file takes the new defaults (360 Hz, uncapped races). A version-2 file is
-    // as the player set it.
+    // wrote them out: such a file takes the new defaults (360 Hz, uncapped races). Before version 3 the
+    // same went for the PS2's sound filter; now it's the clear one. A version-3 file is as the player set it.
     if (version < 2)
     {
         if (s.physicsHz == 60)
             s.physicsHz = 360;
         s.frameInterpolation = false;
     }
+    if (version < 3)
+        s.clearSound = true;
     Log("settings: chase camera %s, orbit %d (0 rear, 1 middle, 2 front), fov %.0f, distance %.1f m, height %.1f m, tilt %.1f, swing %.0f %%, smoothing %.0f %%, look ahead %.2f m, speed fov %.0f, speed pull-back %.1f m, shake %.0f %%",
         s.chase.inCycle ? "in the view cycle" : "off", s.chase.orbit, s.chase.fov, s.chase.distance, s.chase.height, s.chase.tilt, s.chase.swing, s.chase.smoothing, s.chase.lookAhead, s.chase.speedFov,
         s.chase.speedDistance, s.chase.shake);
@@ -262,8 +292,14 @@ void LoadSettings(const std::filesystem::path& ini)
             s.triple.fov, s.triple.angle, s.triple.bezel, s.triple.diag, s.triple.dist, s.triple.bezelMm, s.triple.gapMm, s.triple.angleLeft, s.triple.angleRight);
     s.width = std::max<uint32_t>(s.width, 320);
     s.height = std::max<uint32_t>(s.height, 240);
-    Log("settings: %ux%u%s, aspect %s, vsync %d, max fps %u (0: none), frame interpolation %d, physics %u Hz, scale %.2f, ui upscale %ux, ui font '%s'", s.width, s.height, s.fullscreen ? " fullscreen" : "",
-        s.aspect == AspectMode::Native ? "native" : s.aspect == AspectMode::Wide ? "16:9" : "4:3", s.vsync, s.maxFps, s.frameInterpolation, s.physicsHz, s.renderScale, s.uiUpscale, s.uiFont.c_str());
+    Log("settings: %ux%u%s, aspect %s, vsync %d, max fps %u (0: none), frame interpolation %d, physics %u Hz, scale %.2f, sharp ui %d, clear sound %d, ui upscale %ux, ui font '%s'", s.width, s.height, s.fullscreen ? " fullscreen" : "",
+        s.aspect == AspectMode::Native ? "native" : s.aspect == AspectMode::Wide ? "16:9" : "4:3", s.vsync, s.maxFps, s.frameInterpolation, s.physicsHz, s.renderScale, s.sharpHud, s.clearSound, s.uiUpscale, s.uiFont.c_str());
+}
+
+// whether a race HUD element is shown (src/game/include/hud_show.h's ids)
+extern "C" int gt4_hud_show(int id)
+{
+    return id < 0 || id >= 16 || GetSettings().hud[id] ? 1 : 0;
 }
 
 // the race camera override asks (game code cannot include the host headers)
@@ -272,11 +308,9 @@ extern "C" int gt4_look_camera(void)
     return GetSettings().lookCamera ? 1 : 0;
 }
 
-// The chase camera's keys into gt4.ini: lines with those keys rewritten in place, missing ones added at
-// the end, everything else as it was (Win32 file I/O: no CRT stdio in host code)
-// Keys written into gt4.ini in place (each where it stands; ones not there yet at the end, under
-// header), the rest of the file as it was; what: for the log
-static bool SaveKeys(const std::vector<std::pair<std::string, std::string>>& want, const char* header, const char* what)
+// Keys into gt4.ini: lines with those keys rewritten in place, missing ones added at the end, everything
+// else as it was (Win32 file I/O: no CRT stdio in host code)
+bool SaveSettings(const std::vector<std::pair<std::string, std::string>>& want, const char* header)
 {
     if (g_iniPath.empty())
         return false;
@@ -324,12 +358,12 @@ static bool SaveKeys(const std::vector<std::pair<std::string, std::string>>& wan
         out += line;
         out += nl;
     }
-    bool wroteHeader = false;
+    bool headed = false;
     for (size_t i = 0; i < want.size(); i++)
         if (!done[i])
         {
-            if (!wroteHeader)
-                out += header ? header : "", out += nl, wroteHeader = true;
+            if (!headed)
+                out += header, out += nl, headed = true;
             out += want[i].first + " = " + want[i].second + nl;
         }
     // through a temporary file, so a failed write leaves the old gt4.ini
@@ -367,10 +401,11 @@ static bool SaveKeys(const std::vector<std::pair<std::string, std::string>>& wan
         }
         Log("settings: %s rewritten in place (its replace was refused: error %lu)", g_iniPath.string().c_str(), err);
     }
-    Log("settings: %s saved to %s", what, g_iniPath.string().c_str());
+    Log("settings: saved to %s", g_iniPath.string().c_str());
     return true;
 }
 
+// the chase camera's keys
 bool SaveChaseSettings()
 {
     const ChaseCamSettings& c = g_settings.chase;
@@ -379,7 +414,7 @@ bool SaveChaseSettings()
                                                            { "chase_orbit", kOrbit[std::clamp(c.orbit, 0, 2)] } };
     for (const ChaseKey& k : kChaseKeys)
         want.emplace_back(k.name, FloatText(c.*k.field));
-    return SaveKeys(want, "# the chase camera (its page: the race pause menu, Select / Tab)", "chase camera");
+    return SaveSettings(want, "# the chase camera (its page: the race pause menu, Select / Tab)");
 }
 
 // The triple screen layout as its in-game page (F7, hal/triple.cpp) left it (not triple itself: the
@@ -393,14 +428,14 @@ bool SaveTripleSettings()
         { "triple_bezel_mm", FloatText(t.bezelMm) },         { "triple_gap_mm", FloatText(t.gapMm) },     { "triple_angle_left", FloatText(t.angleLeft) },
         { "triple_angle_right", FloatText(t.angleRight) },
     };
-    return SaveKeys(want, "# triple screen layout (its in-game page: F7)", "triple screen layout");
+    return SaveSettings(want, "# triple screen layout (its in-game page: F7)");
 }
 
 bool SaveVrHudSettings()
 {
     const VrSettings& v = g_settings.vr;
     const std::vector<std::pair<std::string, std::string>> want{ { "vr_hud_distance", FloatText(v.hudDistance) }, { "vr_hud_size", FloatText(v.hudFov) } };
-    return SaveKeys(want, "# VR race HUD (its in-game adjust mode: F7)", "VR HUD");
+    return SaveSettings(want, "# VR race HUD (its in-game adjust mode: F7)");
 }
 
 // the game side asks (it cannot include the host headers): the chase camera's settings, read each picture

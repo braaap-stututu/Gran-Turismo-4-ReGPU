@@ -1,6 +1,7 @@
 # Copy to gt4.ini beside gt4pc.exe.
 # 2: the defaults below are 360 Hz physics without frame_interpolation (an older file without it is moved to them)
-settings_version = 2
+# 3: the clear sound filter is the default (an older file is moved to it once)
+settings_version = 3
 width = 2560
 height = 1080
 fullscreen = false
@@ -16,13 +17,36 @@ max_fps = 60
 # Above 60, races run uncapped (any frame rate, not a multiple of 60) and frame_interpolation is not used
 physics_hz = 360
 render_scale = 1.0
-# sharp UI: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
+# how far away race cars keep their detailed models: original (GT4's own distances), high (3 times them) or
+# ultra (10 times; costs speed with a big grid)
+car_detail = high
+# texture packs made for PCSX2: put the pack's folder (SCUS-97328, or its replacements folder) in a folder
+# named textures beside gt4pc.exe
+texture_packs = true
+# Sharp UI: the race HUD redrawn by hand, sharp at any resolution (not an upscale); false: GT4's original
+sharp_ui = true
+# a DualSense's triggers in races: brake resistance, ABS and wheelspin
+trigger_effects = true
+# the right stick turns the car on show in the dealerships, the garage and Arcade's car selection (it turns by
+# itself again two seconds after you let go); clicking the stick zooms in and out
+showroom_rotate = true
+# the controller sticks' deadzones, in % of their travel (0 to 50); auto: the usual size for the controller
+# (about 25 for an Xbox-style one, 10 for a DualShock 4 or DualSense)
+stick_deadzone_left = auto
+stick_deadzone_right = auto
+# the sound effects' and engines' filter: clear (the default: sharper highs than a PS2 plays) or ps2 (the PS2's own, soft)
+sound_filter = clear
+# the older upscaler, unfinished: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
 ui_upscale = off
 # with ui_upscale on: the game's text from this font (TeX Gyre Adventor comes with the port; an installed
 # family, or a .ttf/.otf file); empty: the PS2's lettering, upscaled
 ui_font = TeX Gyre Adventor
 # the chase view's revs, gear and speed: original (GT4's digital readout), console, sweep or heritage (analogue gauges)
 race_gauge = original
+# Extended Grid: the cars in every race (6 is GT4's own), and how many times their laps GT Mode events and
+# championships run, to the nearest lap (1 to 10; 1 is GT4's own)
+grid_cars = 6
+lap_multiplier = 1
 # the chase camera (an extra race view after GT4's chase view; its page: the race pause menu, Tab / View)
 chase_camera = true
 # the point the camera swings round: rear, middle or front

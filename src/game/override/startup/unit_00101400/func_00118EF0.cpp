@@ -65,6 +65,7 @@ int func_003EF330(Info *) throw();
 void func_0011A4C0(Run *,int) throw();
 float func_00110A80(char *) throw();
 void *func_004472A0(void *) throw();
+char *SPEC_DATABASE__RaceSpec__getRaceLabel(void *) throw();
 void func_00468710(Mat4 *,void *,float) throw();
 void func_00110AE8(Course *,Mat4 *) throw();
 int func_00468AF0(void *,void *,float) throw();
@@ -128,6 +129,7 @@ extern "C" void func_00118EF0() {
  func_001242B8(hud);
  Hud *mode=hud;
  Course *course=func_003B7850(info);
+ course->f0=gt4_career_laps(course->f0,SPEC_DATABASE__RaceSpec__getRaceLabel(course->p70)); /* GT4 port: Extended Grid's lap multiplier */
  CAR(course)->f345C=D_00622F4C->f3D0;
  void *mem=func_00575DC8(0x24140);
  Championship *initial=new(mem) Championship;
@@ -205,7 +207,7 @@ extern "C" void func_00118EF0() {
  func_003C0108(course);
  func_003BFD58(course,getl(info,0x10));
  func_003C0C20(course,getl(info,0x18));
- course->f0=get(info,0x38);
+ course->f0=gt4_career_laps(get(info,0x38),SPEC_DATABASE__RaceSpec__getRaceLabel(course->p70));
  course->fC4=get(info,0x40);
  course->fD0=get(info,0x48);
  void *track=course->p80;

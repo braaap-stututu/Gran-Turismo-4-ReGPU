@@ -92,6 +92,19 @@ public sealed class Bridge
                     s.Save();
                     return State();
                 }
+            // ---- the GT2 music pack (Gt2Music.cs)
+            case "gt2.state": return Gt2Music.State();
+            case "gt2.install": // null: cancelled
+                {
+                    var files = await _window.ShowOpenFileAsync("Choose your Gran Turismo 2 GT Mode (Simulation) disc image", null, false,
+                        [("PS1 disc images", ["*.cue", "*.bin", "*.iso", "*.img"]), ("All files", ["*.*"])]);
+                    if (files is not { Length: > 0 }) return null;
+                    await Task.Run(() => Gt2Music.Install(files[0]));
+                    return Gt2Music.State();
+                }
+            case "gt2.remove":
+                await Task.Run(Gt2Music.Remove);
+                return Gt2Music.State();
             case "wheel.probe": // the wheels; with seconds, the axis moved in them
                 return await Wheels.Probe(Math.Clamp(a?["seconds"]?.GetValue<double>() ?? 0, 0, 10));
             case "wheel.watch": // the Wheel tab shown (live inputs as "wheel" events) or left
@@ -116,6 +129,7 @@ public sealed class Bridge
                         "install" => Paths.Root,
                         "game" => Paths.GameDir,
                         "memcard" => Directory.CreateDirectory(Paths.MemoryCard).FullName,
+                        "textures" => Directory.CreateDirectory(Paths.Textures).FullName,
                         "specii" => Directory.CreateDirectory(SpecII.Dir).FullName,
                         "disc" => Path.GetDirectoryName(GameSettings.Load().Disc) is { Length: > 0 } d && Directory.Exists(d) ? d : throw new ArgumentException("No disc image picked."),
                         _ => throw new ArgumentException("Unknown folder."),
@@ -336,8 +350,10 @@ public sealed class Bridge
                 fps = Options.Fps,
                 physicsHz = Options.PhysicsHz,
                 gridCars = Options.GridCars,
+                lapMultipliers = Options.LapMultipliers,
                 raceGauges = Options.RaceGauges.Select(x => new { value = x.Value, name = x.Name, about = x.About }),
                 renderScale = scales,
+                carDetails = Options.CarDetails.Select(x => new { value = x.Value, name = x.Name }),
                 uiUpscale = Options.UiUpscale.Select(x => new { value = x.Value, name = x.Name, scale = x.Scale }),
                 fonts = Options.InstalledFonts().Where(f => f != Options.BundledFont),
                 bundledFont = Options.BundledFont,

@@ -90,6 +90,8 @@ extern "C" void func_0023DDF0(void*,int);
 extern "C" void func_0024D328(void*);
 extern "C" void gt4port_cross_load_wait(void*);
 extern "C" void gt4_title_quit_init(void*); /* GT4 port: the title menu's Quit entry (src/game/runtime/title_quit.c) */
+extern "C" void gt4_regpu_init(void*); /* GT4 port: the ReGPU option pages (src/game/runtime/regpu_options.c) */
+extern "C" void gt4_regpu_page_init(void*, int);
 extern "C" void gt4_page_init(void*); /* GT4 port: the Extended Grid entry list (src/game/runtime/grid_list.c) */
 struct MethodHandle { int p; int pad[3]; MethodHandle(){func_002FA120(this);} ~MethodHandle(){func_002F9B38(this,2);} };
 struct Value { int p; Value() {func_0030BB18(this);} };
@@ -119,6 +121,7 @@ extern "C" void mRootWindow__virtual_89(Obj *self,int arg1) {
     int *pr;
 
     gt4_title_quit_init(self);
+    gt4_regpu_init(self);
     if(func_00265D00(self)) {
         func_002FA120(h);
         pr=u.ret;
@@ -146,6 +149,7 @@ extern "C" void mRootWindow__virtual_89(Obj *self,int arg1) {
         func_002F9B38(h,2);
         gt4_page_init(self);
     }
+    gt4_regpu_page_init(self, arg1);
     RebuildPropagate__structor_0(self);
     pr=u.final;
     func_0023FB80(pr);

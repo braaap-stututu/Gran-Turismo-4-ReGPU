@@ -31,6 +31,8 @@ bool WheelRead(WheelInput& in);
 void WheelEffectSet(int id, const uint8_t* desc);
 void WheelEffectRun(int id, bool on);
 void WheelEffectDestroy(int id);
+// The settings' ffb_* changed while running: the effects are sent again
+void WheelSettingsChanged();
 
 // The wheels DirectInput lists (name, and whether it has force feedback), for the log and the launcher.
 struct WheelDeviceInfo

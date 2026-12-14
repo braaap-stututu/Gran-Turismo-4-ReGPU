@@ -6,8 +6,8 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.4.6 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.4.6-beta)**
-(11 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
+**Latest release: [0.6.0 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.6.0-beta)**
+(14 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
 
@@ -19,7 +19,7 @@ Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with C
 
 ## Screenshots
 
-Captured from 0.4.4 on 10 Dec 2026 at render scale 4 (internal 2560x1792), AI driving.
+Captured from 0.5.2 on 13 Dec 2026 at render scale 4, with GT4's own 16:9 option on and the AI driving.
 
 ![Nürburgring Nordschleife](docs/screenshots/nurburgring.jpg)
 
@@ -37,7 +37,7 @@ Ultrawide (21:9) at Special Stage Route 5:
 
 ## Status
 
-A playable beta. This page describes 0.4.6; the
+A playable beta. The
 [release notes](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases) say what changed in each
 version. Parts of the game that haven't been played through yet will have bugs: please send them from the
 launcher's Report tab, or open an [issue](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues).
@@ -60,13 +60,25 @@ What works:
 
 - **Resolution:** any window or screen size, and an internal resolution from 1x to 6x the PS2's.
 - **Ultrawide races:** on 21:9 and 32:9 screens, races fill the screen with a wider view. The HUD, mirror and
-  race menus stay in the middle at 16:9 (turn on GT4's own widescreen option for the 16:9 HUD). Menus and
-  movies are 16:9 with bars.
+  race menus stay in the middle at 16:9. Menus and movies are 16:9 with bars.
 - **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
   between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
   in-between pictures too, and the game still runs at its own speed.
+- **Car detail:** GT4 swaps rival cars for simpler models from about 8 metres away. High keeps the detailed ones three
+  times as far, Ultra ten times (it costs speed with a big grid). High by default; change it on the in-game ReGPU
+  Graphics screen or in the launcher. Not in Spec II yet.
+- **Texture packs made for PCSX2:** put a pack's folder (`SCUS-97328`, or its `replacements` folder) in a folder named
+  `textures` beside `gt4pc.exe`. PNG, JPG and DDS pictures are read. **Texture packs** on the in-game ReGPU Graphics
+  screen or in the launcher turns them off.
+- **Sharp UI:** the race HUD and the menus' lettering redrawn by hand to match GT4's, so they're sharp at any
+  resolution. It's a remake, not an upscale. On by default; the launcher's Enhancements tab turns it off.
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
 - Shaders are compiled once and cached, so races don't hitch on new effects.
+
+### Sound
+
+- **Clear sound:** effects and engines keep more of their high notes than on a PS2. On by default; Sound filter on
+  the in-game Enhancements screen, or Clear sound in the launcher, switches to the PS2's own softer filter.
 
 ### Driving
 
@@ -74,23 +86,40 @@ What works:
   they were recorded at. See [docs/PHYSICS-360HZ.md](docs/PHYSICS-360HZ.md).
 - **Extended Grid:** 6 (GT4's own) to 16 cars in Arcade races, GT Mode events and championships. The difficulty
   isn't rebalanced: you still start last, so every extra car is one more to pass.
+- **Career lap multiplier** (part of Extended Grid): GT Mode events and championships can run 1.25x to 10x their laps,
+  for more time to work up from the back. Endurance races, licences and missions keep their length, and prize money
+  doesn't change. Set it in the launcher or on the game's own Options screen.
 - **Steering wheels of any make,** with force feedback: Logitech, Thrustmaster, Fanatec, Simagic, Moza, Simucube
   and others. GT4 sees a Logitech Driving Force Pro, the wheel it was made for. Separate pedals, H-shifters,
   handbrakes and button boxes work alongside it, and every control can be bound in the launcher's Wheel tab.
   See [docs/WHEELS.md](docs/WHEELS.md).
-- **Controllers, keyboard and mouse:** XInput controllers with analogue triggers, keyboard driving, and the mouse
-  in the menus and the pause menu.
+- **Controllers, keyboard and mouse:** Xbox-style (XInput) controllers, the DualShock 4 and the DualSense, all
+  with analogue triggers; keyboard driving, and the mouse in the menus and the pause menu. The sticks' deadzones can
+  be set under Controller on the launcher's Enhancements tab.
 - **Ultracam:** an extra chase view in the style of Forza Motorsport's, after GT4's own in the change-view cycle.
   Its settings page opens from the race pause menu and changes the view live.
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off
   by default, on the launcher's Enhancements tab. Not in Spec II yet.
 - **Look around** in races with the right stick.
+- **Turn the cars in the showrooms**, the garage and Arcade's car selection with the right stick, and click
+  it to zoom in or out. Two seconds after you let go, the car turns by itself again. Not in Spec II yet.
+- **Rumble**, from GT4's own DualShock 2 vibration (Options > Vibration turns it off).
+- **DualSense triggers:** the brake trigger stiffens with speed and throbs as the ABS works, and the throttle buzzes
+  as the driven wheels slip. They work on L2 and R2 when GT4's controller options have the brake and the throttle
+  there. Trigger effects on the launcher's Enhancements tab turns them off. Not in Spec II yet.
+- **Settings in the game:** the game's own Options screen has a ReGPU section: graphics, enhancements and the wheel,
+  most of it changing at once. Not in Spec II yet.
+- **A race HUD of your own:** Race HUD and Race meters on that screen show or hide each part of it: course map,
+  position, lap counter, lap times, speedometer, rev counter, gear, G meter, tyres, fuel and more.
 
 ### Launcher
 
 - Graphics, enhancement, wheel and game settings in one place.
 - **Memory cards** (Saves tab): any number of cards, with backups, export, and copying a save from card to card.
   It imports PCSX2 memory cards and `.psu` saves, so a save from PCSX2 or a real PS2 carries on here.
+- **Gran Turismo 2 music** (Enhancements tab): an optional pack that adds GT2's nine menu songs to GT4's menus,
+  beside GT4's own. Choose your own GT2 disc image, the GT Mode (Simulation) disc, as a `.cue`, `.bin` or `.iso`,
+  and the launcher makes the songs from it. No GT2 music comes with the port. Not in Spec II.
 - **Updates** (Updates tab) and **bug reports** (Report tab).
 
 ## Gran Turismo 4 Spec II
@@ -119,8 +148,8 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
-  0.4.5 fixes the likely cause, not yet confirmed by the player who reported it. If yours still does, please send a
-  report from the Report tab.
+  0.5.2 works around memory that Kaspersky reserves inside the game. Not yet confirmed on a PC with Kaspersky. If
+  yours still closes, please send a report from the Report tab.
 - **Extended Grid:**
   - You hear the engines of the six cars nearest you.
   - Saved replays keep the first eight cars; pit crews and B-spec show the first six.
@@ -131,7 +160,6 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - **Wheels:** not every brand has been tried. If yours pulls the wrong way, turn on **Invert force feedback** in the
   Wheel tab; if a pedal, button or shifter is wrong, please send a report and say which devices you have.
 - **Ultrawide:** split screen and photo mode stay 16:9.
-- **Sharp UI,** the redrawn menus and HUD, is unfinished and hidden from the launcher.
 - **Picture:** the brightest highlights are a few levels darker than on PCSX2, and some very minor graphical glitches
   remain.
 - **Speed:** the fly-by before a race can drop frames on slower CPUs.
@@ -149,8 +177,13 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   port also uses (the GT4 volume format, for one).
 - **[ReGPU](https://github.com/zer0ducksgiven/ReGPU)** (MIT): the renderer's design and code
   ([third_party/regpu](third_party/regpu)).
+- **[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)** (MIT), the engine of
+  [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design,
+  how PCSX2 names the pictures of a texture pack, and what the DualSense's triggers do
+  ([third_party/gt3-revisited](third_party/gt3-revisited)).
 - [PCSX2](https://pcsx2.net/): the reference the picture and sound were checked against. No PCSX2 code is
   used.
+- [xxHash](https://github.com/Cyan4973/xxHash) by Yann Collet (BSD 2-Clause, [third_party/xxhash](third_party/xxhash)).
 - [zlib](https://zlib.net/) (zlib licence), [Photino.NET](https://www.tryphotino.io/) (Apache 2.0) for
   the launcher.
 - [TeX Gyre Adventor](https://www.gust.org.pl/projects/e-foundry/tex-gyre) by the GUST e-foundry (GUST Font
@@ -243,10 +276,15 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | Key | Values | |
 |---|---|---|
 | `render_scale` | 1 to 6 | internal resolution, times the PS2's 640x448 |
+| `car_detail` | `original`, `high` (default), `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
 | `physics_hz` | 60 to 960, a multiple of 60 (default 360) | car physics steps a second; above 60, races run uncapped |
 | `ultrawide` | `true`, `false` | races fill a screen wider than 16:9 |
 | `race_gauge` | `original`, `console`, `sweep`, `heritage` | the chase view's revs, gear and speed: GT4's digital readout or an analogue gauge |
+| `hud_map`, `hud_position`, `hud_lap`, `hud_clock`, `hud_lap_times`, `hud_speed`, `hud_revs`, `hud_gear`, `hud_g_meter`, `hud_tyres`, `hud_fuel`, `hud_aids`, `hud_pedals` | `true`, `false` | each part of the race HUD, shown or hidden |
 | `grid_cars` | 6 to 16 (default 6) | Extended Grid: cars in every race |
+| `lap_multiplier` | 1 to 10 (default 1) | Extended Grid: GT Mode events and championships run this many times their laps, to the nearest lap |
+| `showroom_rotate` | `true` (default), `false` | the right stick turns the car on show in the dealerships, the garage and Arcade's car selection; clicking it zooms |
+| `stick_deadzone_left`, `stick_deadzone_right` | `auto` (default), or 0 to 50 | a controller stick's deadzone, in % of its travel; `auto` is about 25 for Xbox-style controllers and 10 for PlayStation ones |
 
 Ultracam's keys (its pause-menu page writes them; values outside the ranges are clamped):
 
@@ -286,11 +324,13 @@ Wheel, pedal, shifter and handbrake bindings are in `wheel_bindings.ini`, beside
 |---|---|---|
 | Menus | Arrows / WASD move, Enter or Space Cross, X Circle, Esc or Backspace Triangle, F Square, Q/E L1/R1, Tab Select, P Start; the mouse points and clicks (a first click switches to it from the keyboard or controller), the wheel scrolls lists | D-pad and buttons |
 | Driving | W / Up accelerate, S / Down brake, A / D or Left / Right steer, Space handbrake, E or Shift shift up, Q or Ctrl shift down, R reverse, C look back, V or Tab change view | Triggers (analogue), left stick |
-| Look around | | Right stick |
+| Look around; turn a showroom car (click to zoom) | | Right stick |
 | Pause | Esc, P or Pause; then the mouse picks an option | Start |
 | Ultracam page | In the pause menu: Tab opens it; Up/Down choose, Left/Right change, F resets a row, Esc or X goes back | View opens it; d-pad or left stick, X (Square) resets a row, B or Y goes back |
 
-Any XInput controller works as a DualShock 2. A steering wheel drives as a Driving Force Pro: plug it in
+Any XInput controller, a DualShock 4 or a DualSense works as a DualShock 2. The PlayStation ones need no other
+program, by USB or Bluetooth; with Steam or DS4Windows running they work through it as before, without the trigger
+effects if that program hides the controller. With two controllers connected, the one you last used counts. A steering wheel drives as a Driving Force Pro: plug it in
 before starting the game, and set it up on the launcher's Wheel tab. F9 saves the last pictures shown (a capture aid).
 
 ### Linux

@@ -615,11 +615,11 @@ std::shared_ptr<const GsTexture> DialTexture(uint64_t tex0, const std::shared_pt
 // gt4.ini race_gauge (GT4_RACE_GAUGE over it): 0 the game's own readout, 1 Console, 2 Sweep, 3 Heritage
 extern "C" int gt4_dial_style(void)
 {
-    static const int v = [] {
+    static const int forced = [] {
         const char* e = getenv("GT4_RACE_GAUGE");
-        return e ? int(ParseRaceGauge(e)) : int(GetSettings().raceGauge);
+        return e ? int(ParseRaceGauge(e)) : -1;
     }();
-    return v;
+    return forced >= 0 ? forced : int(GetSettings().raceGauge);
 }
 // the lettering has been read
 extern "C" int gt4_dial_ready(void) { return g_have == 15; }

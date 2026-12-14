@@ -44,8 +44,7 @@ const WM_AXIS_IDS = ["x", "y", "z", "rx", "ry", "rz", "s0", "s1"]
 const WM_DIRS = { u: "up", d: "down", l: "left", r: "right" }
 
 let wmDevices = []          // from --wheel-watch: id, name, wheel, forceFeedback, axes (indices), buttons, hats
-let wmLive = new Map()      // id -> { a: [8], b: "0101...", h: [hundredths of a degree or -1] }
-const wmSettled = new Map() // id -> each axis's rest once the device has reported (as the game's SettleRest)
+let wmLive = new Map()      // id -> { a: [8], r: [8] where each rests (the game's SettleRest), b: "0101...", h: [hundredths of a degree or -1] }
 let wmBindings = {}         // control -> ["<device>/<input>", ...]
 let wmNames = {}            // device -> its name (kept for devices not plugged in)
 let wmShown = null          // the device whose inputs are drawn
@@ -170,28 +169,11 @@ function wmDrawDevice() {
   }
 }
 
-// a device's axes at rest: each follows its axis until the device has reported it (0 for 3 s means not yet)
-function wmRest(id, s) {
-  if (!wmSettled.has(id)) wmSettled.set(id, { since: Date.now(), known: [], rest: [] })
-  const st = wmSettled.get(id)
-  s.a.forEach((v, i) => {
-    if (st.known[i]) {
-      // a pedal pressed at the start: its rest moves out as it's let go
-      if (Math.abs(st.rest[i]) > 4096 && (v > 0) === (st.rest[i] > 0) && Math.abs(v) > Math.abs(st.rest[i]) + 256) st.rest[i] = v
-      return
-    }
-    st.rest[i] = v
-    st.known[i] = v !== 0 || Date.now() - st.since > 3000
-  })
-  return st.rest
-}
-
 function wmOnState(states) {
   wmLive = new Map(Object.entries(states))
-  for (const [id, s] of wmLive) wmRest(id, s)
   const s = wmLive.get(wmShown)
   if (s) {
-    const rest = wmSettled.get(wmShown).rest
+    const rest = s.r || []
     s.a.forEach((v, i) => {
       const row = $("wm-ax" + i)
       if (!row) return
@@ -203,7 +185,9 @@ function wmOnState(states) {
       fill.style.left = a + "%"
       fill.style.width = Math.max(b - a, 0.6) + "%"
       row.querySelector(".rest").style.left = (from + 32768) / 65535 * 100 + "%"
-      row.querySelector(".val").textContent = v
+      // an axis resting at an end is a pedal or lever: how far it's pressed, not its raw number (a released one
+      // reads 32767 on most wheels, which looks floored)
+      row.querySelector(".val").textContent = from ? Math.round(Math.min(Math.abs(v - from) / 65535, 1) * 100) + "%" : v
       row.classList.toggle("hot", Math.abs(v - r) > 3000)
     })
     for (let i = 0; i < s.b.length; i++) { const e = $("wm-bt" + i); if (e) e.classList.toggle("down", s.b[i] === "1") }
@@ -353,6 +337,8 @@ function wmCheckListen() {
     const base = wmListen.baseline.get(id)
     if (!base) { wmListen.baseline.set(id, JSON.parse(JSON.stringify(s))); continue } // plugged in while listening
     let found = null
+    // a wheel not touched yet reads 0 everywhere, then jumps to its real positions: not a press
+    if (s.r && base.r) s.r.forEach((r, i) => { if (Math.abs(r - base.r[i]) > 1000) { base.r[i] = r; base.a[i] = s.a[i] } })
     // the axis that moved most, once past a tenth of its range: a direct drive base set to 900 degrees or more
     // moves little for a normal turn, and some pedals don't reach their full range (the PGR4 port's numbers)
     let most = 6500

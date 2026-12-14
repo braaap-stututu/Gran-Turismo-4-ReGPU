@@ -21,6 +21,10 @@ public static class Paths
     public static string SettingsFile => Path.Combine(GameDir, "gt4.ini");
     /// <summary>The memory card folders (src/hal/iop_mc.cpp: memcard\port0 beside gt4pc.exe).</summary>
     public static string MemoryCard => Path.Combine(GameDir, "memcard");
+    /// <summary>Texture packs made for PCSX2 (src/hal/texpack.h).</summary>
+    public static string Textures => Path.Combine(GameDir, "textures");
+    /// <summary>Extra menu songs (src/hal/music_pack.h); Gt2Music.cs makes some.</summary>
+    public static string Music => Path.Combine(GameDir, "music");
     public static string Log => Path.Combine(GameDir, "gt4.log");
 
     static string FindExe()
@@ -65,17 +69,34 @@ public sealed class GameSettings
     public string Aspect { get; set; } = "native";
     public double RenderScale { get; set; } = 1;
     public bool Clarity { get; set; } = true;
+    public bool TexturePacks { get; set; } = true;
+    /// <summary>Graphics, Car detail: how far away race cars keep their detailed models (car_detail; src/host/settings.h).</summary>
+    public string CarDetail { get; set; } = "high";
     public bool Ultrawide { get; set; } = true;
     public bool Deflicker { get; set; }
-    /// <summary>Enhancements, sharp UI: off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
+    /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
+    public bool TriggerEffects { get; set; } = true;
+    /// <summary>Enhancements, Turn showroom cars: the right stick turns the car on show in the dealerships, the garage and Arcade (showroom_rotate).</summary>
+    public bool ShowroomRotate { get; set; } = true;
+    /// <summary>Enhancements, Controller: the sticks' deadzones, % of their travel; -1 is each controller's usual one
+    /// (stick_deadzone_left / _right = auto | 0..50).</summary>
+    public double StickDeadzoneLeft { get; set; } = -1;
+    public double StickDeadzoneRight { get; set; } = -1;
+    /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
+    public bool ClearSound { get; set; } = true;
+    /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
+    public bool SharpUi { get; set; } = true;
+    /// <summary>The older upscaler, not on any page now (kept as the file has it): off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
     public string UiUpscale { get; set; } = "off";
-    /// <summary>Enhancements, PC font: an installed font family or a font file; empty: the game's own lettering (uiFont).</summary>
+    /// <summary>The upscaler's PC font, not on any page now: an installed font family or a font file; empty: the game's own lettering (uiFont).</summary>
     public string UiFont { get; set; } = Options.BundledFont;
     /// <summary>Enhancements, Ultracam: the chase camera in the change-view cycle (chase_camera; its own settings,
     /// chase_*, are set in the game's race pause menu and kept as they are here).</summary>
     public bool ChaseCamera { get; set; } = true;
     /// <summary>Enhancements, Extended Grid: the cars on the grid in every race (grid_cars; 6 is GT4's own grid).</summary>
     public int GridCars { get; set; } = 6;
+    /// <summary>Enhancements, Extended Grid: GT Mode events and championships run this many times their laps (lap_multiplier; 1 is GT4's own).</summary>
+    public double LapMultiplier { get; set; } = 1;
     /// <summary>Enhancements, race gauge: the chase view's revs, gear and speed, GT4's own or an analogue gauge (race_gauge).</summary>
     public string RaceGauge { get; set; } = "original";
     /// <summary>Wheel page: the steering wheel (wheel = auto | off | part of its name) and its set-up, wheel_* and ffb_*
@@ -147,13 +168,22 @@ public sealed class GameSettings
                     s.RenderScale = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var r) ? Math.Clamp(r, 0.25, 8) : 1;
                     break;
                 case "clarity": s.Clarity = Bool(v); break;
+                case "texture_packs": s.TexturePacks = Bool(v); break;
+                case "car_detail": s.CarDetail = Options.CarDetailOf(v); break;
                 case "ultrawide": s.Ultrawide = Bool(v); break;
                 case "deflicker": s.Deflicker = Bool(v); break;
+                case "trigger_effects": s.TriggerEffects = Bool(v); break;
+                case "showroom_rotate": s.ShowroomRotate = Bool(v); break;
+                case "stick_deadzone_left": s.StickDeadzoneLeft = Num(v, 0, 50, -1); break;
+                case "stick_deadzone_right": s.StickDeadzoneRight = Num(v, 0, 50, -1); break;
+                case "sound_filter": s.ClearSound = v == "clear"; break;
+                case "sharp_ui": s.SharpUi = Bool(v); break;
                 case "ui_upscale": s.UiUpscale = Options.UiUpscaleOf(v); break;
                 case "ui_font": s.UiFont = v; break;
                 case "chase_camera": s.ChaseCamera = Bool(v); break;
                 case "race_gauge": s.RaceGauge = Options.RaceGaugeOf(v); break;
                 case "grid_cars": s.GridCars = (int)Num(v, 6, Options.GridCarsMax, 6); break;
+                case "lap_multiplier": s.LapMultiplier = Num(v, 1, Options.LapMultiplierMax, 1); break;
                 case "wheel": s.Wheel = v; break;
                 case "wheel_rotation": s.WheelRotation = Num(v, 90, 2520, 900); break;
                 case "wheel_deadzone": s.WheelDeadzone = Num(v, 0, 20, 0); break;
@@ -194,6 +224,7 @@ public sealed class GameSettings
             if (s.PhysicsHz == 60) s.PhysicsHz = 360;
             s.FrameInterpolation = false;
         }
+        if (version < 3) s.ClearSound = true; // before 3 the PS2's filter was the default, written out the same way
         s.Resolution = $"{(int.TryParse(w, out var wi) ? Math.Max(320, wi) : 1920)}x{(int.TryParse(h, out var hi) ? Math.Max(240, hi) : 1080)}";
         return s;
     }
@@ -208,7 +239,7 @@ public sealed class GameSettings
         var disc = Disc.Contains('#') || Disc.Any(char.IsControl) ? null : Disc.Trim();
         var values = new List<(string Key, string Value)>
         {
-            ("settings_version", "2"),
+            ("settings_version", "3"),
             ("width", w.ToString(CultureInfo.InvariantCulture)),
             ("height", h.ToString(CultureInfo.InvariantCulture)),
             ("fullscreen", B(Fullscreen)),
@@ -219,14 +250,23 @@ public sealed class GameSettings
             ("aspect", Aspect is "16:9" or "4:3" ? Aspect : "native"),
             ("render_scale", Math.Clamp(RenderScale, 0.25, 8).ToString(CultureInfo.InvariantCulture)),
             ("clarity", B(Clarity)),
+            ("texture_packs", B(TexturePacks)),
+            ("car_detail", Options.CarDetailOf(CarDetail)),
             ("ultrawide", B(Ultrawide)),
             ("deflicker", B(Deflicker)),
+            ("trigger_effects", B(TriggerEffects)),
+            ("showroom_rotate", B(ShowroomRotate)),
+            ("stick_deadzone_left", StickDeadzoneLeft < 0 ? "auto" : N(Math.Clamp(StickDeadzoneLeft, 0, 50))),
+            ("stick_deadzone_right", StickDeadzoneRight < 0 ? "auto" : N(Math.Clamp(StickDeadzoneRight, 0, 50))),
+            ("sound_filter", ClearSound ? "clear" : "ps2"),
+            ("sharp_ui", B(SharpUi)),
             ("ui_upscale", Options.UiUpscaleOf(UiUpscale)),
             // (the game cuts a line at '#')
             ("ui_font", UiFont.Contains('#') || UiFont.Any(char.IsControl) ? "" : UiFont.Trim()),
             ("chase_camera", B(ChaseCamera)),
             ("race_gauge", Options.RaceGaugeOf(RaceGauge)),
             ("grid_cars", Math.Clamp(GridCars, 6, Options.GridCarsMax).ToString(CultureInfo.InvariantCulture)),
+            ("lap_multiplier", N(Math.Clamp(LapMultiplier, 1, Options.LapMultiplierMax))),
             ("wheel", string.IsNullOrWhiteSpace(Wheel) || Wheel.Contains('#') || Wheel.Any(char.IsControl) ? "auto" : Wheel.Trim()),
             ("wheel_rotation", N(Math.Clamp(WheelRotation, 90, 2520))),
             ("wheel_deadzone", N(Math.Clamp(WheelDeadzone, 0, 20))),
@@ -354,6 +394,13 @@ public static class Options
     /// <summary>Race grid sizes offered (Extended Grid): 6 is GT4's own; 16 the most for now.</summary>
     public const int GridCarsMax = 16;
     public static readonly int[] GridCars = Enumerable.Range(6, GridCarsMax - 5).ToArray();
+    /// <summary>Career lap multipliers offered (Extended Grid): 1 is GT4's own lap counts.</summary>
+    public const double LapMultiplierMax = 10;
+    public static readonly double[] LapMultipliers = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, LapMultiplierMax];
+    /// <summary>How far away race cars keep their detailed models (car_detail).</summary>
+    public static readonly (string Value, string Name)[] CarDetails = [("original", "Original (PS2)"), ("high", "High"), ("ultra", "Ultra")];
+    public static string CarDetailOf(string v) =>
+        CarDetails.Select(d => d.Value).FirstOrDefault(d => d == v.Trim().ToLowerInvariant()) ?? "high";
     /// <summary>The chase view's gauges (race_gauge); each has a preview, wwwroot/gauge_(value).jpg.</summary>
     public static readonly (string Value, string Name, string About)[] RaceGauges =
         [("original", "Original", "GT4's own digital readout"), ("console", "Console", "A smoked dial with a gear console"),

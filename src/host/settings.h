@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
+#include <vector>
 
 enum class AspectMode
 {
@@ -101,13 +103,25 @@ struct Settings
     // grid_cars = 6..32: the most cars a race holds (the launcher's Fun stuff option; GT4_GRID_CARS overrides it).
     // 6 is GT4's own grid; more needs the port's grid extension (src/game/include/grid_ext.h).
     uint32_t gridCars = 6;
+    // lap_multiplier = 1..10 (Extended Grid): GT Mode events and championships run this many times their laps, to the
+    // nearest lap (gt4_career_laps, src/game/include/grid_ext.h); GT4_LAP_MULTIPLIER overrides it. 1 is GT4's own.
+    float lapMultiplier = 1.0f;
     // race_gauge = original | console | sweep | heritage: the chase view's revs, gear and speed, the game's own digital
     // readout or one of the analogue gauges (src/game/runtime/dial_hud.c); GT4_RACE_GAUGE overrides it
     uint32_t raceGauge = 0;
+    // Enhancements, Sharp UI (sharp_ui = true | false): the race HUD's own pictures and all lettering redrawn by hand as shapes, sharp at any
+    // render scale (src/hal/hud_art.h), not upscaled; GT4_SHARP_HUD overrides it. (0.4.7's sharp_hud and 0.4.8's
+    // sharp_hud_preview, from before it was finished, are no longer read.)
+    bool sharpHud = true;
     AspectMode aspect = AspectMode::Native;
     // ultrawide: on a window wider than 16:9 (aspect native), races widen the 3D view to the window and keep
     // the HUD in the middle 16:9 (src/hal/ultrawide.cpp); off: pillarboxed to 16:9 like the other screens
     bool ultrawide = true;
+    // Texture packs made for PCSX2, from the textures folder beside the exe (src/hal/texpack.h)
+    bool texturePacks = true;
+    // car_detail = original | high | ultra: how far away race cars keep their detailed models, GT4's own distances,
+    // three times them (the default: no measurable cost), or ten (src/game/runtime/car_detail.c); GT4_CAR_DETAIL overrides it
+    uint32_t carDetail = 1;
     float renderScale = 1.0f; // internal resolution relative to the output (GS targets scale with it)
     // Clarity: GT4's full-screen passes (the field copy, the colour curves) read every sample of the
     // upscaled targets instead of one per GS pixel, and the picture reaches the window filtered
@@ -116,18 +130,33 @@ struct Settings
     // GT4's flicker filter (the field buffer blended with itself a line lower): softens the picture
     // for an interlaced TV; off on a progressive screen.
     bool deflicker = false;
+    // sound_filter = ps2 | clear: how the sound chip's voices are smoothed (src/hal/spu2_filter.h). ps2:
+    // the SPU2's own soft filter. clear: a sharper one, with more of the highs than a PS2 plays.
+    bool clearSound = true;
+    // a DualSense's adaptive triggers in races: the brake's resistance and ABS, the throttle's wheelspin
+    // (src/hal/iop_pad.cpp); GT4's own Vibration option turns them off too
+    bool triggerEffects = true;
+    // stick_deadzone_left / _right = auto | 0..50: a controller stick's round deadzone, % of its travel. auto (-1):
+    // the controller's usual one (src/hal/iop_pad.cpp, StickDeadzone)
+    float stickDeadzoneLeft = -1.0f, stickDeadzoneRight = -1.0f;
     // the right stick (or J/L/I/K) turns the race camera: in-car about the eye, the chase views
     // round the car (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp); off for GT4's
     // right-stick throttle option
     bool lookCamera = true;
-    // Enhancements, sharp UI (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
+    // showroom_rotate: the right stick turns the car on GT4's showroom turntable, which starts turning by
+    // itself again two seconds after the stick is let go; clicking the stick zooms (src/hal/look_camera.cpp)
+    bool showroomRotate = true;
+    // The older upscaler, in no menu (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
     // redrawn this many times larger on the GPU when first drawn (gs_renderer.cpp, UpscaledFor), from
     // the textures the game reads off the disc: 1 off, 3 for 1080p, 4 for 1440p
     uint32_t uiUpscale = 1;
-    // Enhancements, PC font (ui_font = a font family, bundled in fonts beside the exe or installed, or a
-    // .ttf/.otf file): with the sharp UI on, the game's text drawn from this font in place of the
+    // Its PC font (ui_font = a font family, bundled in fonts beside the exe or installed, or a
+    // .ttf/.otf file): with ui_upscale on, the game's text drawn from this font in place of the
     // upscaled glyphs (ui_font.cpp). Empty: off. TeX Gyre Adventor comes with the port.
     std::string uiFont = "TeX Gyre Adventor";
+    // hud_<name> = true | false: each race HUD element shown or hidden (the Race HUD pages of the game's own
+    // Options; src/game/include/hud_show.h names them, kHudKeys the keys)
+    bool hud[16] = { true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true };
     ChaseCamSettings chase;
     WheelSettings wheel;
     TripleSettings triple;
@@ -150,7 +179,13 @@ void LoadSettings(const std::filesystem::path& ini);
 bool SaveChaseSettings();
 bool SaveTripleSettings(); // the triple screen layout keys (its in-game page)
 bool SaveVrHudSettings();  // vr_hud_distance and vr_hud_size (VR's F7 adjust mode)
+// Writes keys into it: lines with those keys rewritten, missing ones added at the end after the comment header
+extern const char* const kHudKeys[]; // gt4.ini's keys for Settings::hud (null-terminated)
+bool SaveSettings(const std::vector<std::pair<std::string, std::string>>& want, const char* header);
 // ui_upscale's value (off, 1080p, 1440p, or 2-4) as the factor: 1 off
 uint32_t ParseUiUpscale(std::string v);
+// car_detail's value: 0 original, 1 high, 2 ultra
+uint32_t ParseCarDetail(std::string v);
+
 // race_gauge's value: 0 original, 1 console, 2 sweep, 3 heritage
 uint32_t ParseRaceGauge(std::string v);

@@ -20,6 +20,7 @@ void func_00427698(void*); void func_00427820(void*); void GT4_Motion__MotionSet
 int func_004278B8(void*,int); void func_00427A70(void*,int,float,int,float); int func_00427E18(void*,int); int func_00428298(void*,void*,int,int,float,float); int func_004283D0(void*,int); void func_00428670(void*,int,void*,int,float,float);
 int func_00429360(void*,int,void*,float*,float,float); float func_0042A100(void*,int); float func_0042A190(void*,int);
 void func_004A53F8(...); void func_004A5400(); void func_004A7454(); void func_004A7550(void*);
+float gt4_showroom_fov(float fov);
 void mCarModelPS2__virtual_57(char *self,int a1,int a2,int a3,char *a4,char *a5,char *a6,int a7) {
  func_00154BB8(self+0x1b4);
  if(I(self,0x94)) { func_00157378(self,a3,I(a4,4)); return; }
@@ -67,7 +68,14 @@ void mCarModelPS2__virtual_57(char *self,int a1,int a2,int a3,char *a4,char *a5,
   }
  }
  Context ctx(self,a6);
+ /* GT4 port: a click of the right stick zooms in on the car on the showroom turntable (gt4_showroom_zoom,
+    src/hal/look_camera.cpp): the camera's field of view, for this draw only. Here and not in mCarFace's draw,
+    as an animated camera has only just had its own from the motion above */
+ float own=F(a5,4);
+ bool turntable=I(self,0x10)==1;
+ if(turntable) F(a5,4)=gt4_showroom_fov(own);
  CompatibleModel__structor_0(a1,a2,a3,a4,a5,a6,func_00156698,&ctx,func_001567F8,self,a7,func_00156A80,self,F(self,0x4c),fade);
+ if(turntable) F(a5,4)=own;
  func_00154CA8(self+0x164,0);
  if(I(self,0x188)) func_00154CA8(self+0x178,1); else func_00154BB8(self+0x178);
  if(I(self,0x860)) func_00154CA8(self+0x18c,1); else func_00154BB8(self+0x18c);

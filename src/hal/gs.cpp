@@ -8,6 +8,7 @@
 #include <iterator>
 #include <bit>
 #include "hal/dial_art.h"
+#include "hal/texpack.h"
 #include "hal/gs.h"
 #include "hal/triple.h"
 #include "hal/gs_mem.h"
@@ -790,6 +791,18 @@ void BackPrim(const hal::GsPrim& src)
     if (!hit && tme && !hal::DialTex0(p.tex0)) // (a hit's memo holds all this already: built and copied over again it stalled store forwarding)
         memo = { p.tex0, p.texa, p.frame, g_uploadCount, g_clutVersion, g_fbDrawnVersion, g_buildSerial, tme, p.tex, p.fbTex,
                  p.memIdxFbp, p.memClutFbp, p.memIdxFbw, p.memClutFbw, p.memIdx, p.memPal, true };
+    // texture packs (texpack.h): PCSX2's name for this texture, from local memory as this draw sees it
+    if (tme && p.tex >= 0 && hal::PackOn() && !hal::DialTex0(p.tex0))
+    {
+        static uint64_t lastClamp = 0, lastSerial = ~0ull;
+        static int lastTex = -1, pack = -1;
+        if (p.tex != lastTex || p.clamp != lastClamp || g_buildSerial != lastSerial)
+        {
+            lastTex = p.tex, lastClamp = p.clamp, lastSerial = g_buildSerial;
+            pack = hal::PackFind(g_mem, g_clut, p.tex0, p.clamp, g_building.textures[size_t(p.tex)]->hash);
+        }
+        p.pack = pack;
+    }
     if (uint32_t(p.frame >> 32) != 0xFFFFFFFFu && g_fbDrawn[p.frame & 0x1FF] != g_uploadCount + 1)
         g_fbDrawn[p.frame & 0x1FF] = g_uploadCount + 1, g_fbDrawnVersion++;
     if (p.Mem())
@@ -1049,7 +1062,7 @@ void GsPacked(int reg, uint64_t lo, uint64_t hi)
 // in its pixel format. Frame buffers are drawn by the renderer, not into this memory: for a
 // rectangle the renderer has drawn, what it drew there last (a few frames late) is read instead
 // of the bytes last uploaded (the sun's visibility test in a race, read back every frame).
-bool SyncReadback(std::unique_lock<std::mutex>& lock, uint32_t sbp);
+bool SyncReadback(std::unique_lock<std::mutex>& lock, const hal::GsReadbackRect& rect);
 
 // GT4's light flares: each frame every lamp (and the sun) draws a 10 x 10 test patch at its own depth
 // into the scene (an untextured sprite writing alpha alone, Z test GEQUAL), its share that passed goes
@@ -1167,7 +1180,8 @@ void GsReadback(uint8_t* dst, uint32_t qwc)
     // the frame so far goes to the renderer now, and this waits for what it drew there. Rectangles
     // read again (the sun's test, every frame) keep the copy from a few frames back: waiting for
     // the renderer every frame halved the race's frame rate.
-    if (fresh && bytes != 1 && SyncReadback(lock, sbp))
+    // (a car's picture is always a new one, the rectangle's place in memory or not)
+    if ((fresh || rect.Car()) && bytes != 1 && SyncReadback(lock, rect))
         if (static int told = 0; told < 20) // (every frame in a race: the sun's test)
             told++, Log("gs readback: drawn this frame, waited for the renderer");
     const RbDrawn* drawn = nullptr;
@@ -1233,8 +1247,9 @@ std::vector<std::vector<hal::GsPrim>> g_primPool;
 // A readback of a frame buffer the frame being built draws into: that frame goes to the renderer
 // early (shown with the last VBLANK's display registers) and this waits until it has been drawn
 // and its readbacks handed over (GsSyncDone). false: nothing drawn there, or no renderer running.
-bool SyncReadback(std::unique_lock<std::mutex>& lock, uint32_t sbp)
+bool SyncReadback(std::unique_lock<std::mutex>& lock, const hal::GsReadbackRect& rect)
 {
+    const uint32_t sbp = rect.bp;
     if (std::chrono::steady_clock::now() - g_lastTake > std::chrono::seconds(1))
         return false;
     // drawn in the frame being built, or in an earlier one with no upload there since (a sync
@@ -1250,6 +1265,7 @@ bool SyncReadback(std::unique_lock<std::mutex>& lock, uint32_t sbp)
     g_building.display = g_lastPriv[3];
     g_building.number = g_frameNumber++;
     const uint64_t want = g_building.sync = ++g_syncWant;
+    g_building.syncRect = rect;
     hal::WaitLog waited("readback sync", true);
     FinishBuilding(lock);
     GsBusyPause();
@@ -1507,8 +1523,8 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     // with nothing drawn (a car thumbnail drawn the frame before its readback) was replaced here
     // unseen, its readback waited the full second, past the game's own DMA timeout, and the race
     // load hung with ch 1 and ch 2 timeouts (Speed 4 route, since 11468d2).
-    if (g_haveDone)
-        g_building.sync = std::max(g_building.sync, g_done.sync);
+    if (g_haveDone && g_done.sync > g_building.sync)
+        g_building.sync = g_done.sync, g_building.syncRect = g_done.syncRect;
     if (merge)
     {
         const int base = int(g_done.textures.size());
@@ -1661,8 +1677,8 @@ extern "C" int gt4_trace_race(void)
 extern "C" int gt4_race_free(void);
 extern "C" int gt4_hfr_on(void)
 {
-    static const int on = (getenv("GT4_HFR") ? atoi(getenv("GT4_HFR")) != 0 : GetSettings().frameInterpolation) && !gt4_race_free();
-    return on;
+    static const int forced = getenv("GT4_HFR") ? atoi(getenv("GT4_HFR")) != 0 : -1;
+    return (forced >= 0 ? forced != 0 : GetSettings().frameInterpolation) && !gt4_race_free();
 }
 extern "C" int gt4_hfr_fixed(void) // GT4_HFR_PICTURES (test runs): that many pictures every step
 {
@@ -1797,14 +1813,15 @@ extern "C" unsigned gt4_hfr_display_cap(void) { return PresenterPicturesPerFrame
 extern "C" int gt4_phys_div_env(void);
 extern "C" int gt4_race_free(void)
 {
-    static const int on = getenv("GT4_RACE_FREE") ? atoi(getenv("GT4_RACE_FREE")) != 0 : gt4_phys_div_env() > 1;
-    return on;
+    static const int forced = getenv("GT4_RACE_FREE") ? atoi(getenv("GT4_RACE_FREE")) != 0 : -1;
+    return forced >= 0 ? forced : gt4_phys_div_env() > 1;
 }
 namespace
 {
 double g_freeLead = 4e6;   // ns from a picture's start to it being shown (smoothed time between pictures)
 int64_t g_freeStart = 0;   // the last picture's start
 double g_freeCost = 3e6, g_freeDev = 1e6; // a later picture's EE time (ns), smoothed, and its spread
+bool g_freeLater = false;  // a later picture was drawn since the last step
 int64_t SteadyNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }
 // a race picture starting now: how far back (t, 0..1 of a step) the world is drawn, so that when it is
@@ -1922,6 +1939,13 @@ extern "C" int gt4_race_free_wait(unsigned vs)
         const auto now = std::chrono::steady_clock::now();
         if (now + cost > next)
         {
+            // The estimate is measured on later pictures alone: left as it is while none is drawn, one
+            // hitch in such a picture (45 ms makes it over a whole step) held every race after it at one
+            // picture a step. A step without one lets it back down, so the loop tries again.
+            static const bool latch = getenv("GT4_FREE_TEST_LATCH") != nullptr; // (test: the old way)
+            if (!g_freeLater && !latch)
+                g_freeCost += (3e6 - g_freeCost) * 0.1, g_freeDev += (1e6 - g_freeDev) * 0.1;
+            g_freeLater = false;
             while (unsigned(hal::VsyncCount()) == vs)
             {
                 if (next - std::chrono::steady_clock::now() > std::chrono::milliseconds(2))
@@ -1947,7 +1971,13 @@ extern "C" void gt4_race_free_shown(int first)
     g_hfrRaceAt.store(now, std::memory_order_relaxed);
     if (!first && g_freeStart && now - g_freeStart < 50000000)
     {
-        const double c = double(now - g_freeStart);
+        double c = double(now - g_freeStart);
+        // GT4_FREE_TEST_HITCH=n (test): the n-th later picture counts as a hitch
+        static const unsigned hitchAt = getenv("GT4_FREE_TEST_HITCH") ? unsigned(atoi(getenv("GT4_FREE_TEST_HITCH"))) : 0u;
+        static unsigned later = 0;
+        if (hitchAt && ++later == hitchAt)
+            c = 49e6;
+        g_freeLater = true;
         g_freeDev += (std::fabs(c - g_freeCost) - g_freeDev) * 0.1;
         g_freeCost += (c - g_freeCost) * 0.1;
     }

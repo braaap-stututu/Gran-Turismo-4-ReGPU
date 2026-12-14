@@ -1,6 +1,8 @@
-extern void SPEC_DATABASE__RaceSpec__setCourse(...);
+extern "C" int SPEC_DATABASE__RaceSpec__setCourse(void *, long long);
 
-void RaceSinglePlayerInformation__setCourseCode(int gt4_a0, int gt4_a1)
+/* GT4 port: the course id is 64 bits (its table in the high word). setCourse turns down an id without
+ * it and the race keeps its default course. */
+extern "C" void RaceSinglePlayerInformation__setCourseCode(void *self, long long id)
 {
-    SPEC_DATABASE__RaceSpec__setCourse(gt4_a0, gt4_a1);
+    SPEC_DATABASE__RaceSpec__setCourse(self, id);
 }

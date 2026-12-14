@@ -22,6 +22,9 @@
 #include "host/gs_renderer.h"
 #include "hal/dmac.h"
 #include "hal/gs.h"
+#include "hal/music_pack.h"
+#include "hal/texpack.h"
+#include "hal/iop.h"
 #include "hal/kernel.h"
 #include "hal/vu0.h"
 #include "hal/memory.h"
@@ -1238,10 +1241,20 @@ int wmain(int argc, wchar_t** argv)
         LoadSettings(std::filesystem::path(ini));
     else
         LoadSettings(ExeDir() / "gt4.ini");
+    {
+        const char* e = getenv("GT4_PACK_DIR"); // test runs: another folder of texture packs
+        hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
+    }
+    {
+        const char* e = getenv("GT4_MUSIC_DIR"); // test runs: another folder of extra menu songs
+        hal::MusicPackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "music");
+    }
     if (const char* e = getenv("GT4_RENDER_SCALE")) // test runs: a scale without editing gt4.ini
         GetSettings().renderScale = std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
     if (const char* e = getenv("GT4_CLARITY")) // test runs: clarity and deflicker on or off (1/0)
         GetSettings().clarity = atoi(e) != 0, Log("settings: clarity %d (GT4_CLARITY)", int(GetSettings().clarity));
+    if (const char* e = getenv("GT4_SOUND_FILTER")) // test runs: ps2 or clear
+        GetSettings().clearSound = !strcmp(e, "clear"), Log("settings: sound filter %s (GT4_SOUND_FILTER)", GetSettings().clearSound ? "clear" : "ps2");
     if (const char* e = getenv("GT4_DEFLICKER"))
         GetSettings().deflicker = atoi(e) != 0, Log("settings: deflicker %d (GT4_DEFLICKER)", int(GetSettings().deflicker));
     for (int i = 1; i < argc; i++)
@@ -1292,6 +1305,7 @@ int wmain(int argc, wchar_t** argv)
                     hal::KernelDescribe();
                     Log("boot: stopping after GT4_RUN_SECONDS");
                     AudioStop(); // closes GT4_AUDIO_WAV
+                    hal::PadStop();
                     LogFlush();
                     TerminateProcess(GetCurrentProcess(), 0);
                 }
@@ -1307,6 +1321,7 @@ int wmain(int argc, wchar_t** argv)
                     GsRendererFrame();
                 }
             }
+            hal::PadStop();
             AudioStop();
             Log("boot: game thread ended, %u stub calls", hal::StubCalls());
             LogFlush();

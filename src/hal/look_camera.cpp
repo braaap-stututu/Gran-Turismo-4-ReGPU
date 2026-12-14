@@ -10,9 +10,12 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include "hal/kernel.h"
 #include "host/log.h"
+#include "host/settings.h"
 
 extern "C" void gt4_pad_look(float* x, float* y); // iop_pad.cpp
+extern "C" unsigned gt4_pad_look_clicks(void);    // iop_pad.cpp
 extern "C" int gt4_look_camera(void);             // host/settings.cpp
 
 namespace
@@ -163,4 +166,61 @@ extern "C" void gt4_look_view(float* m, int kind, const float* pivot, unsigned s
 extern "C" int gt4_look_hides_mirror(void)
 {
     return gt4_look_camera() && std::fabs(g_look.turn) > kLookMirror;
+}
+
+// The showroom turntable (func_00153BB8 asks each frame a car turns on it): whether the right stick has it,
+// with the stick's push left (-1) to right (1) in *x. It keeps the car for a few seconds after it is let go,
+// with a push of 0, and then GT4's own turning takes over again.
+extern "C" int gt4_showroom_stick(float* x)
+{
+    constexpr double kFrom = 0.1;  // the stick's reach: below this it is at rest (a worn stick, no deadzone set)
+    constexpr double kWait = 2.0;  // seconds from letting go to turning by itself
+    static double until = -1;
+    *x = 0;
+    if (!GetSettings().showroomRotate)
+        return 0;
+    float sx = 0, sy = 0;
+    gt4_pad_look(&sx, &sy);
+    const double now = hal::GameSeconds(), m = std::fabs(double(sx));
+    if (m > kFrom)
+    {
+        const double push = std::min((m - kFrom) / (1 - kFrom), 1.0);
+        *x = float(std::copysign(push, double(sx)));
+        until = now + kWait;
+    }
+    return now < until;
+}
+
+// The showroom camera's zoom, as a car on the turntable is drawn (mCarModelPS2__virtual_57, or func_001D5C00 in
+// Arcade's car selection): how much larger the car is than the game has it. A click of the right stick (R3) zooms in on the car, another back out, each eased over
+// kTime. Another car keeps the zoom; leaving the turntable for a moment puts it back.
+extern "C" float gt4_showroom_zoom(void)
+{
+    constexpr double kZoom = 1.6;  // how much larger the car is, zoomed in
+    constexpr double kTime = 0.6;  // seconds from one to the other
+    constexpr double kGone = 0.75; // seconds without a turntable: the next one starts zoomed out
+    static double last = -10, at = 0;
+    static unsigned clicks = 0;
+    static bool in = false;
+    const double now = hal::GameSeconds();
+    const unsigned n = gt4_pad_look_clicks();
+    if (!GetSettings().showroomRotate || now - last > kGone || now < last)
+        in = false, at = 0, clicks = n;
+    if ((n - clicks) & 1)
+        in = !in;
+    clicks = n;
+    const double step = std::clamp(now - last, 0.0, 0.1) / kTime;
+    last = now;
+    at = std::clamp(at + (in ? step : -step), 0.0, 1.0);
+    if (at == 0)
+        return 1;
+    const double s = at * at * at * (at * (at * 6 - 15) + 10); // (still at both ends)
+    return float(std::pow(kZoom, s));
+}
+
+// The same as a field of view, from the game's own (degrees)
+extern "C" float gt4_showroom_fov(float fov)
+{
+    const double zoom = gt4_showroom_zoom();
+    return zoom == 1 ? fov : float(std::atan(std::tan(fov * kPi / 360) / zoom) * 360 / kPi);
 }

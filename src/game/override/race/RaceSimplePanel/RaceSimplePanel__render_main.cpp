@@ -1,3 +1,4 @@
+#include "hud_show.h" /* port: each element can be hidden (Options, Race HUD) */
 /* The callees are declared throw(): the original translation unit defined them above this
  * function, which marks them nothrow for g++ 2.96 and lets reorg fill the branch delay slots
  * across their calls (knowledge/ee-gcc-2.96.md, "throw() on the declarations"). */
@@ -121,16 +122,16 @@ extern "C" void RaceSimplePanel__render_main(char *arg0, s32 arg1) {
     ((struct RaceSimplePanel__virtual_05_temp_s0 *)temp_s0)->unkC = (f32) ((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unkC;
     ((struct RaceSimplePanel__virtual_05_temp_s3 *)temp_s3)->unkC = (f32) ((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unkC;
     ((struct RaceSimplePanel__virtual_05_temp_s4 *)temp_s4)->unkC = (f32) ((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unkC;
-    int dial = gt4_dial_draw(arg0, arg1);
+    int dial = gt4_hud_show(HUD_REVS) && gt4_dial_draw(arg0, arg1);
     if (!dial) {
-    RaceTexturePanel__render_main(temp_s2);
-    RaceDigitalSpeedmeter__render_main(temp_s0);
+    if (gt4_hud_show(HUD_SPEED) || gt4_hud_show(HUD_GEAR)) RaceTexturePanel__render_main(temp_s2);
+    if (gt4_hud_show(HUD_SPEED)) RaceDigitalSpeedmeter__render_main(temp_s0);
     }
     if (((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk19 != 0) {
         if (((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk1B != 0) {
-            RaceFuelMeter__render_main(temp_s3, arg1);
+            if (gt4_hud_show(HUD_FUEL)) RaceFuelMeter__render_main(temp_s3, arg1);
         }
-        RaceTireWearDisplay__render_main(temp_s4, arg1);
+        if (gt4_hud_show(HUD_TYRES)) RaceTireWearDisplay__render_main(temp_s4, arg1);
     }
     if (((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk18 == 0) {
         temp_v0 = arg0 + 0xA8;
@@ -156,24 +157,26 @@ extern "C" void RaceSimplePanel__render_main(char *arg0, s32 arg1) {
         ((struct RaceSimplePanel__virtual_05_temp_fp *)temp_fp)->unkC = (f32) ((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unkC;
         ((struct RaceSimplePanel__virtual_05_temp_v0_2 *)temp_v0_2)->unkC = (f32) ((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unkC;
         if (!dial) {
-        RaceBattleTachometer__render_main(temp_a0, arg1);
-        RaceShiftPositionDisplay__render_main(temp_s0_2);
-        if (((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk17C != 0) {
+        if (gt4_hud_show(HUD_REVS)) RaceBattleTachometer__render_main(temp_a0, arg1);
+        if (gt4_hud_show(HUD_GEAR)) RaceShiftPositionDisplay__render_main(temp_s0_2);
+        if (gt4_hud_show(HUD_GEAR) && ((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk17C != 0) {
             RaceSuggestedGearDisplay__render_main(temp_s2_2);
         }
-        RaceShiftTimingLampDisplay__render_main(temp_s4_2);
+        if (gt4_hud_show(HUD_REVS)) RaceShiftTimingLampDisplay__render_main(temp_s4_2);
         }
-        RaceABMonitor__render_main(temp_s6);
+        if (gt4_hud_show(HUD_PEDALS)) RaceABMonitor__render_main(temp_s6);
         if ((((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk290) && (((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk388 == 0)) {
-            RaceSideGravityMeter__render_main(temp_s3_2);
+            if (gt4_hud_show(HUD_G_METER)) RaceSideGravityMeter__render_main(temp_s3_2);
         }
         if (((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk19 != 0) {
             if (((struct RaceSimplePanel__virtual_05_arg0 *)arg0)->unk1C != 0) {
-                RaceFuelMeter__render_main(sp0, arg1);
+                if (gt4_hud_show(HUD_FUEL)) RaceFuelMeter__render_main(sp0, arg1);
             }
+            if (gt4_hud_show(HUD_AIDS)) {
             RaceIndicator__render_main(temp_s7);
             RaceIndicator__render_main(temp_fp);
             RaceIndicator__render_main(sp4);
+            }
         }
     }
 }

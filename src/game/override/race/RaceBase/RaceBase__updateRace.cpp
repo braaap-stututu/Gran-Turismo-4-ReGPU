@@ -18,6 +18,7 @@ extern "C" int gt4port_hfr_steps; /* startup func_001016E8 */
 extern "C" unsigned gt4port_hfr_serial;
 extern "C" void gt4_pad_race_step(int mode); /* port: hal/iop_pad.cpp (the PC driving keys) */
 extern "C" void gt4_phys_trace(const void *conductor,unsigned frame); /* port: hal/phys_trace.cpp (GT4_PHYS_TRACE) */
+extern "C" void gt4_pad_feel_step(void *conductor); /* port: runtime/pad_feel.c (a DualSense's triggers) */
 extern "C" void gt4_phys_time(int end); /* port: the same (the step's cost) */
 extern "C" int gt4_phys_probe_begin(const void *conductor,unsigned frame); /* port: the same (GT4_PHYS_PROBE) */
 extern "C" void gt4_phys_probe_mid(void *conductor);
@@ -51,6 +52,7 @@ extern "C" void RaceBase__updateRace(char *s) {
   gt4_phys_time(1);
   }
   gt4_phys_trace(F(s,void *,0x70),gt4port_hfr_serial);
+  if((unsigned)F(s,int,0xcc8)<2) gt4_pad_feel_step(F(s,void *,0x70)); /* port: driven, not a replay */
   VF *ef=(VF *)(F(s,char *,0x64)+0x158); ef->fn(s+ef->delta,dt);
   RaceDisplayLapDiffEvent__structor_2(race);
   char *replay=get(s,0x240,0x100);

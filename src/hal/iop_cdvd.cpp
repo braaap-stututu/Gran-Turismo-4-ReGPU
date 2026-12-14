@@ -23,15 +23,8 @@ IsoImage g_iso;
 bool g_open = false;
 std::mutex g_mutex;
 
-// A guest pointer as a host pointer: guest RAM is identity-mapped, so only the EE's uncached
-// mirrors (0x2xxxxxxx, 0x3xxxxxxx) need their top bits stripped. Buffers on the game's native stack
-// or heap are host addresses already and pass through.
-uint8_t* Ee(uint32_t address)
-{
-    if ((address >> 28) == 2 || (address >> 28) == 3)
-        address &= 0x0FFFFFFF;
-    return reinterpret_cast<uint8_t*>(uintptr_t(address));
-}
+// A guest pointer as a host pointer.
+uint8_t* Ee(uint32_t address) { return reinterpret_cast<uint8_t*>(uintptr_t(hal::EeAddress(address))); }
 
 void Dump(const char* what, const void* p, uint32_t n)
 {

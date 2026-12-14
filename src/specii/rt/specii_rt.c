@@ -20,6 +20,7 @@ extern void *gt4s_tls_get(void);
 extern void gt4s_tls_set(void *p);
 extern uint32_t gt4s_alloc_guest(uint32_t bytes); /* zeroed host memory below 4 GB, 16-byte aligned */
 extern uint32_t gt4s_cop0_count(void);
+extern void gt4_kernel_poll(void);
 extern void gt4s_fatal(const char *what, uint32_t a, uint32_t b);
 
 #define GT4S_GP 0x0073C1F0u /* the image's $gp (0x0065FBB8) */
@@ -80,6 +81,7 @@ uint32_t gt4s_host_call(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint
     }
     EeCtx save;
     __builtin_memcpy(&save, c, sizeof save);
+    const uint32_t di = ((RtState *)c->host)->di;
     GP(4) = SX(a0);
     GP(5) = SX(a1);
     GP(6) = SX(a2);
@@ -90,6 +92,7 @@ uint32_t gt4s_host_call(uint32_t fn, uint32_t a0, uint32_t a1, uint32_t a2, uint
     gt4s_call(c, fn);
     const uint32_t v0 = G32(2);
     __builtin_memcpy(c, &save, sizeof save);
+    ((RtState *)c->host)->di = di; /* handlers end in ei */
     return v0;
 }
 
@@ -146,6 +149,25 @@ void gt4s_bad_jump(EeCtx *c, uint32_t pc, uint32_t target)
     gt4s_fatal("jump through a register to an address with no translation", pc, target);
 }
 
+/* The main thread's stack is the last 32 KB of the PS2's RAM and the game heap ends under it
+   (0x00681970: 0x01FF8000). When another program owns a block up there (gt4_guest_hole), both move down
+   below the lowest one. crt0 asks for the stack before the heap is set up. */
+extern int gt4_guest_hole(int n, unsigned *lo, unsigned *hi); /* hal/memory.cpp */
+static uint32_t g_main_top = 0x02000000u;
+static uint32_t main_stack_top(void)
+{
+    uint32_t *heap_end = (uint32_t *)(uintptr_t)0x00681970u;
+    unsigned lo, hi;
+    if (!gt4_guest_hole(0, &lo, &hi) || lo >= 0x02000000u)
+        return 0x02000000u;
+    if (*heap_end != 0x01FF8000u)
+        gt4s_fatal("the game heap's end is not where it was expected", (uint32_t)(uintptr_t)heap_end, *heap_end);
+    *heap_end = lo - 0x8000u;
+    gt4_dbg("specii: the main stack and the game heap end at %08X, below another program's memory", lo);
+    g_main_top = lo;
+    return lo;
+}
+
 void gt4s_syscall(EeCtx *c, uint32_t code)
 {
     (void)code;
@@ -166,7 +188,9 @@ void gt4s_syscall(EeCtx *c, uint32_t code)
     switch (n) {
     case 0x3C: { /* SetupThread(gp, stack, size, args, root): the main thread's stack top */
         const uint32_t stack = G32(5), size = G32(6);
-        r = (int)(stack == 0xFFFFFFFFu ? 0x02000000u - 0x40u : stack + size);
+        r = (int)(stack == 0xFFFFFFFFu ? main_stack_top() - 0x40u : stack + size);
+        if (stack != 0xFFFFFFFFu && stack + size == 0x02000000u)
+            r = (int)main_stack_top(); /* what Spec II's crt0 asks for: 0x01FF8000, 32 KB */
         break;
     }
     /* the SDK's alarms (libkernl's alarm patch): crt0 copies a kernel routine to 0x80076000 (0x5A) and
@@ -206,16 +230,26 @@ uint32_t gt4s_mfc0(EeCtx *c, uint32_t reg)
     }
 }
 
+/* The kernel asks before it runs interrupt handlers on a game thread (kernel.cpp): with the thread's
+   interrupts off they wait, as on the PS2. */
+int gt4s_interrupts_off(void)
+{
+    const EeCtx *c = (const EeCtx *)gt4s_tls_get();
+    return c && ((const RtState *)c->host)->di;
+}
+
 void gt4s_mtc0(EeCtx *c, uint32_t reg, uint32_t value) { (void)c; (void)reg; (void)value; }
-/* ei / di only flip Status.EIE as the game reads it back (interrupts are the kernel's: kernel.cpp runs
-   handlers at kernel entries and on its timer); eret, tlb*: nothing to do natively */
+/* ei / di flip Status.EIE as the game reads it back, and kernel.cpp runs no handler on a thread that has
+   it cleared; eret, tlb*: nothing to do natively */
 void gt4s_cop0(EeCtx *c, uint32_t pc, uint32_t word)
 {
     (void)pc;
     if (word == 0x42000039u)
         ((RtState *)c->host)->di = 1;
-    else if (word == 0x42000038u)
+    else if (word == 0x42000038u && ((RtState *)c->host)->di) {
         ((RtState *)c->host)->di = 0;
+        gt4_kernel_poll(); /* what waited meanwhile comes now */
+    }
 }
 
 /* VU0 micro mode on the shared register file: the macro-mode registers live in the context, the
@@ -257,7 +291,9 @@ void gt4s_describe_host(uint32_t tid)
         char line[400];
         int n = 0;
         const uint32_t sp = rs->sys_sp;
-        for (uint32_t a = sp; a && a < sp + 0x1000 && n < 360; a += 4) {
+        /* nothing above the main thread's stack may be read */
+        const uint32_t end = sp < g_main_top && sp + 0x1000 > g_main_top ? g_main_top : sp + 0x1000;
+        for (uint32_t a = sp; a && a < end && n < 360; a += 4) {
             const uint32_t v = *(const uint32_t *)E_PTR(a);
             if ((v & 3) || v < 0x00100008u || v >= 0x0065D5E0u)
                 continue;
@@ -290,7 +326,6 @@ void gt4s_describe_host(uint32_t tid)
 
 /* E_SPIN: a thread polling memory or a device register. Interrupts run at kernel calls here, so a poll
    without one would hold off the VBLANK and every other handler it may be waiting on. */
-extern void gt4_kernel_poll(void);
 void gt4s_spin(EeCtx *c)
 {
     (void)c;

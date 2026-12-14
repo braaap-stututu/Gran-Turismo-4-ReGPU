@@ -2,7 +2,8 @@
 // lets the EE library start: 0x80001300 function 0x80001363 reports the module version the
 // library checks for ((version >> 4) == 0x31); every other call answers success and is logged
 // once. A controller in port 0 is fed from the keyboard (KeyboardButtons has the key map) and an
-// XInput controller (XInputPad: Xbox-style pads, the PS2 layout position for position).
+// XInput controller (XInputPad: Xbox-style pads, the PS2 layout position for position) or a
+// PlayStation one (host/ps_pad.h).
 #include <windows.h>
 #include <xinput.h>
 
@@ -25,6 +26,8 @@
 #include "triple.h"
 #include "host/log.h"
 #include "host/presenter.h"
+#include "host/ps_pad.h"
+#include "host/settings.h"
 
 namespace
 {
@@ -478,7 +481,8 @@ uint16_t KeyboardButtons(int& steer)
 // A Cross, B Circle, X Square, Y Triangle (the face buttons by position), LB L1, RB R1, LT L2,
 // RT R2 (analog: their pressure as the DualShock 2's pressure-sensitive L2/R2, the button itself
 // pressed past a small deadzone), View/Back Select, Menu/Start Start, the stick
-// clicks L3/R3, the d-pad, both sticks (analog, a round deadzone at XInput's recommended sizes).
+// clicks L3/R3, the d-pad, both sticks (analog, a round deadzone: gt4.ini's stick_deadzone_*, else XInput's
+// recommended sizes).
 // GT4's own controller options then work as on the PS2 (the right stick for throttle/brake, say).
 // The first connected controller, while the game window has focus; never in hidden runs, and
 // GT4_XINPUT=0 turns it off. xinput1_4.dll (Windows 8 and later) or xinput9_1_0.dll, loaded when
@@ -517,6 +521,12 @@ void StickBytes(SHORT x, SHORT y, int deadzone, uint8_t& bx, uint8_t& by)
     bx = byte(std::clamp(fx * scale, -1.0, 1.0)), by = byte(std::clamp(fy * scale, -1.0, 1.0));
 }
 
+// A stick's deadzone: gt4.ini's (% of the travel), or with auto the controller's usual one
+int StickDeadzone(float percent, int usual)
+{
+    return percent < 0.0f ? usual : int(std::lround(percent * 327.67f));
+}
+
 XPad FromXInput(const XINPUT_GAMEPAD& g)
 {
     static const struct { WORD x; int bit; } kButtons[] = {
@@ -534,31 +544,39 @@ XPad FromXInput(const XINPUT_GAMEPAD& g)
         p.buttons |= 1u << 8; // L2
     if (p.r2)
         p.buttons |= 1u << 9; // R2
-    StickBytes(g.sThumbRX, g.sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, p.sticks[0], p.sticks[1]);
-    StickBytes(g.sThumbLX, g.sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, p.sticks[2], p.sticks[3]);
+    StickBytes(g.sThumbRX, g.sThumbRY, StickDeadzone(GetSettings().stickDeadzoneRight, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE), p.sticks[0], p.sticks[1]);
+    StickBytes(g.sThumbLX, g.sThumbLY, StickDeadzone(GetSettings().stickDeadzoneLeft, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE), p.sticks[2], p.sticks[3]);
     return p;
 }
 
-// The controller's state now; false when there is none (or it does not count: see above)
-bool XInputPad(XPad& out)
+// XInput's function name (null: no library, or controllers are off: GT4_XINPUT=0, hidden test runs)
+FARPROC XInputProc(const char* name)
 {
-    using GetState = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
-    static const GetState get = []() -> GetState {
+    static const HMODULE lib = []() -> HMODULE {
         const char* e = getenv("GT4_XINPUT");
         if ((e && e[0] == '0') || getenv("GT4_HIDDEN"))
             return nullptr;
         for (const wchar_t* dll : { L"xinput1_4.dll", L"xinput9_1_0.dll" })
             if (HMODULE m = LoadLibraryW(dll))
-                if (auto f = reinterpret_cast<GetState>(GetProcAddress(m, "XInputGetState")))
-                    return f;
+                return m;
         Log("pad: no XInput library; controllers are not read");
         return nullptr;
     }();
+    return lib ? GetProcAddress(lib, name) : nullptr;
+}
+
+int g_xuser = -1; // the controller slot in use (XInputPad)
+
+// The controller's state now; false when there is none (or it does not count: see above)
+bool XInputPad(XPad& out)
+{
+    using GetState = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+    static const GetState get = [] { return reinterpret_cast<GetState>(XInputProc("XInputGetState")); }();
     if (!get)
         return false;
     // the slot in use is read every poll; empty slots are slow to ask, so they are looked
     // through every 2 s until a controller turns up
-    static int user = -1;
+    int& user = g_xuser;
     static ULONGLONG nextScan = 0;
     XINPUT_STATE st{};
     if (user >= 0 && get(DWORD(user), &st) != ERROR_SUCCESS)
@@ -585,6 +603,109 @@ bool XInputPad(XPad& out)
     return true;
 }
 
+// A DualShock 4 or DualSense (host/ps_pad.h), each button where the PS2 pad has it, with the triggers as
+// above. Its sticks rest closer to their middle than XInput's deadzones allow for: a tenth of the travel.
+constexpr int kPsDeadzone = 3277;
+bool PsPad(XPad& out)
+{
+    PsPadInput in;
+    if (!PsPadRead(in))
+        return false;
+    XPad p;
+    p.buttons = uint16_t(in.buttons & ~0x300);
+    p.l2 = TriggerPressure(in.l2), p.r2 = TriggerPressure(in.r2);
+    if (p.l2)
+        p.buttons |= 1u << 8;
+    if (p.r2)
+        p.buttons |= 1u << 9;
+    const auto axis = [](uint8_t b) { return SHORT((int(b) - 128) * 32767 / (b < 128 ? 128 : 127)); };
+    StickBytes(axis(in.rx), SHORT(-axis(in.ry)), StickDeadzone(GetSettings().stickDeadzoneRight, kPsDeadzone), p.sticks[0], p.sticks[1]);
+    StickBytes(axis(in.lx), SHORT(-axis(in.ly)), StickDeadzone(GetSettings().stickDeadzoneLeft, kPsDeadzone), p.sticks[2], p.sticks[3]);
+    static const bool logged = getenv("GT4_PSPAD_LOG") != nullptr; // test runs
+    static uint8_t last[4] = {};
+    if (logged && memcmp(last, p.sticks, 4))
+    {
+        memcpy(last, p.sticks, 4);
+        Log("pad: sticks left %d,%d -> %d,%d, right %d,%d -> %d,%d", in.lx, in.ly, p.sticks[2], p.sticks[3], in.rx, in.ry, p.sticks[0], p.sticks[1]);
+    }
+    out = p;
+    return true;
+}
+
+// The controller that counts: the only one there is, else the one last used (the other takes over while
+// this one is let go). Never both at once: a program such as Steam or DS4Windows gives a PlayStation
+// controller as an XInput one as well.
+enum class Source { None, X, Ps };
+Source g_source = Source::None;
+bool AnyPad(XPad& out)
+{
+    XPad x, ps;
+    const bool hasX = XInputPad(x), hasPs = PsPad(ps);
+    const auto used = [](const XPad& p) {
+        return p.buttons || std::any_of(std::begin(p.sticks), std::end(p.sticks), [](uint8_t s) { return s < 0x60 || s > 0xA0; });
+    };
+    if (!hasX || !hasPs)
+        g_source = hasX ? Source::X : hasPs ? Source::Ps : Source::None;
+    else if (g_source == Source::None)
+        g_source = Source::X;
+    else if (g_source == Source::X ? !used(x) && used(ps) : !used(ps) && used(x))
+        g_source = g_source == Source::X ? Source::Ps : Source::X;
+    if (g_source == Source::None)
+        return false;
+    out = g_source == Source::X ? x : ps;
+    return true;
+}
+
+// Rumble: the DualShock 2's motors as GT4 sets them (func_0043D520's override, which leaves them off when
+// the Options' Vibration is): the small one on or off, the big one 0-255. On the controller the big one
+// is the left (low) motor, the small one the right; the big one's values are mostly low (11-37 on grass,
+// a DualShock 2 motor barely turns below about 64), so they go through a square root. They stop when
+// the game stops setting them (menus that never do), the window loses focus, or the game ends.
+std::atomic<uint32_t> g_rumble{ 0 };   // Vibration on << 16 | small << 8 | big
+std::atomic<ULONGLONG> g_rumbleAt{ 0 }; // when it was set
+void Rumble(int user, WORD left, WORD right)
+{
+    using SetState = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
+    static const SetState set = [] { return reinterpret_cast<SetState>(XInputProc("XInputSetState")); }();
+    static int lastUser = -1;
+    static WORD lastLeft = 0, lastRight = 0;
+    if (!set || user < 0 || (user == lastUser && left == lastLeft && right == lastRight))
+        return;
+    XINPUT_VIBRATION v{ left, right };
+    if (set(DWORD(user), &v) == ERROR_SUCCESS)
+        lastUser = user, lastLeft = left, lastRight = right;
+}
+
+// A DualSense's triggers in a race (gt4_pad_feel): on the triggers GT4's controller set-up gives the brake
+// and the throttle, while the car is driven, with GT4's Vibration on and trigger_effects not off.
+std::atomic<uint32_t> g_triggerUse{ 0 };                                   // what L2 and R2 do (GT4's function ids): L2 << 8 | R2
+std::atomic<float> g_feelSpeed{ 0 }, g_feelAbs{ 0 }, g_feelTraction{ 0 };
+std::atomic<ULONGLONG> g_feelAt{ 0 };
+void UpdateTriggers(bool on)
+{
+    if (!on || !GetSettings().triggerEffects || GetTickCount64() - g_feelAt.load() >= 200)
+        return PsPadDriveStop();
+    const uint32_t use = g_triggerUse;
+    const int l2 = int(use >> 8 & 0xFF), r2 = int(use & 0xFF);
+    const auto side = [&](int id) { return l2 == id ? 0 : r2 == id ? 1 : -1; };
+    PsPadDrive({ g_feelSpeed, g_feelAbs, g_feelTraction }, side(5), side(4)); // (ids: func_0043CF90's override)
+}
+void UpdateRumble(bool padIn)
+{
+    const uint32_t m = g_rumble.load();
+    const bool live = padIn && GetTickCount64() - g_rumbleAt.load() < 200;
+    const int big = live ? int(m & 0xFF) : 0, small = live ? int(m >> 8 & 0xFF) : 0;
+    const double left = big ? std::sqrt(big / 255.0) : 0.0;
+    const bool ps = g_source == Source::Ps;
+    Rumble(g_xuser, WORD(ps ? 0 : std::lround(65535.0 * left)), WORD(small && !ps ? 0xC000 : 0));
+    PsPadRumble(uint8_t(ps ? std::lround(255.0 * left) : 0), small && ps ? 0xC0 : 0);
+    UpdateTriggers(live && ps && (m >> 16 & 1));
+}
+struct RumbleOff
+{
+    ~RumbleOff() { Rumble(g_xuser, 0, 0); }
+} g_rumbleOff;
+
 // func_0043CF90's override: whether pressures count linearly over their whole range (1, the
 // default: PC triggers) or as on the PS2, full at a fifth to a third of it (GT4_PS2_PRESSURE=1)
 extern "C" int gt4_pad_pressure_linear(void)
@@ -603,6 +724,11 @@ extern "C" int gt4_pad_pressure_linear(void)
 // you look back; look_camera = false in gt4.ini gives it back to the game.
 extern "C" int gt4_look_camera(void); // host/settings.cpp
 std::atomic<uint32_t> g_look{ 0 }; // x and y in 1/32767 (int16 each), y towards the player
+std::atomic<unsigned> g_lookClicks{ 0 }; // port 0's right stick, clicked in (R3) this many times
+extern "C" unsigned gt4_pad_look_clicks(void)
+{
+    return g_lookClicks.load(std::memory_order_relaxed);
+}
 void NoteLook(uint8_t rx, uint8_t ry)
 {
     const auto axis = [](uint8_t b) { return b == 0x80 ? 0.0 : std::clamp((double(b) - 127.5) / 127.5, -1.0, 1.0); };
@@ -732,7 +858,9 @@ void WriteReport(uint32_t socket)
     // the controller (read while focused, as the keyboard): its buttons with the keyboard's, its
     // sticks unless a key or a scripted push says otherwise
     XPad pad;
-    const bool padIn = Focused() && XInputPad(pad);
+    const bool padIn = (Focused() || PsPadTest()) && AnyPad(pad);
+    if (socket == 0)
+        UpdateRumble(padIn);
     if (padIn)
     {
         static uint16_t lastPad = 0;
@@ -764,6 +892,11 @@ void WriteReport(uint32_t socket)
     const uint16_t buttons = uint16_t(~pressed); // (the report's bits are set when released)
     if (socket == 0)
     {
+        static bool r3 = false;
+        const bool r3Now = (pressed >> 2) & 1;
+        if (r3Now && !r3)
+            g_lookClicks.fetch_add(1, std::memory_order_relaxed);
+        r3 = r3Now;
         NoteLook(sticks[0], sticks[1]);
         if (gt4_look_camera() && Driving())
             sticks[0] = sticks[1] = 0x80; // the look's alone (not GT4's right-stick throttle as well)
@@ -872,6 +1005,50 @@ void PadInit()
     RegisterRpcServer(0x8000131E, Port0);
     RegisterRpcServer(0x8000131F, Port1);
 }
+
+void PadStop()
+{
+    Rumble(g_xuser, 0, 0);
+    PsPadStop();
+}
+}
+
+// What a pad's L2 and R2 do in GT4's controller set-up (func_0043CF90's override): 4 accelerate, 5 brake
+extern "C" void gt4_pad_trigger_use(int l2, int r2) { g_triggerUse = uint32_t((l2 & 0xFF) << 8 | (r2 & 0xFF)); }
+
+// The player's car this simulation step (src/game/runtime/pad_feel.c): m/s, and 0..1 the ABS at work and
+// the driven wheels' slip. Both flicker from step to step at the limit, and every start of an effect moves
+// the trigger, so the finger gets them eased: the ABS at once, gone in 0.15 s; the slip in over 0.1 s, out
+// over 0.25 s, held for 0.3 s once begun.
+extern "C" void gt4_pad_feel(float speed, float abs, float traction)
+{
+    constexpr float dt = 1 / 60.0f, kFloor = 0.125f;
+    static float a = 0, t = 0, hold = 0;
+    if (GetTickCount64() - g_feelAt.load() > 500)
+        a = t = hold = 0; // another race, or back from the pause
+    a = std::max(std::clamp(abs, 0.0f, 1.0f), a - dt / 0.15f);
+    traction = std::clamp(traction, 0.0f, 1.0f);
+    t = traction > t ? std::min(traction, t + dt / 0.1f) : std::max(traction, t - dt / 0.25f);
+    hold = traction > 0 ? 0.3f : std::max(hold - dt, 0.0f);
+    g_feelSpeed = speed, g_feelAbs = std::max(a, 0.0f);
+    g_feelTraction = hold > 0 && t >= kFloor / 2 ? std::max(t, kFloor) : t < kFloor ? 0.0f : t;
+    g_feelAt = GetTickCount64();
+    static const bool logged = getenv("GT4_PSPAD_LOG") != nullptr; // test runs: four times a second
+    static unsigned n = 0;
+    if (logged && ++n % 15 == 0)
+        Log("pad: feel %.0f km/h, abs %.2f (%.2f), slip %.2f (%.2f), L2 %d R2 %d", speed * 3.6f, abs, g_feelAbs.load(), traction, g_feelTraction.load(),
+            int(g_triggerUse >> 8 & 0xFF), int(g_triggerUse & 0xFF));
+}
+
+// GT4's DualShock 2 motors (func_0043D520): on: the Options' Vibration; small on/off, big 0-255
+extern "C" void gt4_pad_rumble(int on, int small, int big)
+{
+    const uint32_t m = uint32_t((on ? 1 : 0) << 16 | (small ? 1 : 0) << 8 | (big & 0xFF));
+    static const bool logged = getenv("GT4_RUMBLE_LOG") != nullptr; // test runs: each change
+    if (logged && m != g_rumble.load())
+        Log("pad: rumble small %d big %d", small ? 1 : 0, big & 0xFF);
+    g_rumble = m;
+    g_rumbleAt = GetTickCount64();
 }
 
 extern "C" void gt4_pad_tap_cross()

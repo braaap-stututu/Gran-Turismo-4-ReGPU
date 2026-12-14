@@ -116,8 +116,10 @@ static inline void set_arg(Value *dst, s32 *p0, s32 *tv) {
 
 extern "C" int gt4_title_quit_activate(Obj *widget, s32 context); /* GT4 port: the title menu's Quit (src/game/runtime/title_quit.c) */
 
+extern "C" int gt4_regpu_activate(Obj *widget, s32 context); /* GT4 port: the ReGPU option pages (src/game/runtime/regpu_options.c) */
+
 extern "C" s32 mWidget__onActivate(Obj *self, s32 arg1, s32 arg2) {
-    if (gt4_title_quit_activate(self, arg1)) return 2;
+    if (gt4_title_quit_activate(self, arg1) || gt4_regpu_activate(self, arg1)) return 2;
     if (func_00265D00(self) != 0) {
         MethodHandle h;
         s32 ret[4];

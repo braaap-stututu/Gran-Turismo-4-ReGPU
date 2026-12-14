@@ -18,6 +18,8 @@
 
 #include "host/log.h"
 
+extern "C" unsigned gt4_guest_ram_top(void); // hal/memory.cpp
+
 namespace
 {
 std::mutex g_mutex;
@@ -49,14 +51,23 @@ uint8_t* IopRam()
     return ram;
 }
 
+uint32_t EeAddress(uint32_t address)
+{
+    if ((address >> 28) != 2 && (address >> 28) != 3)
+        return address;
+    const NT_TIB* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    if (address >= uintptr_t(tib->StackLimit) && address < uintptr_t(tib->StackBase))
+        return address;
+    const uint32_t ram = address & 0x0FFFFFFF;
+    return ram < gt4_guest_ram_top() ? ram : address;
+}
+
 void SifSetDma(const uint32_t* t, uint32_t n)
 {
     uint8_t* ram = IopRam();
     for (uint32_t i = 0; i < n; i++, t += 4)
     {
-        uint32_t ee = t[0];
-        if (ee >= 0x20000000 && ee < 0x40000000)
-            ee &= 0x1FFFFFFF; // uncached / accelerated mirrors of main RAM
+        const uint32_t ee = EeAddress(t[0]);
         const uint32_t iop = t[1] & (kIopRamBytes - 1), size = std::min(t[2], kIopRamBytes - iop);
         memcpy(ram + iop, reinterpret_cast<const uint8_t*>(uintptr_t(ee)), size); // guest memory is mapped at its own addresses
     }
