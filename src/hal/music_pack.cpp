@@ -5,10 +5,9 @@
 // The page loader (src/game/override/engine/unit_00457510/GTSOUNDINSTRUMENTJAM__structor_0.cpp)
 // asks here; the two banks are never in sound RAM together, so each can be as big as the page allows.
 //
-// MIDI files in the "midi" folder play too, on every other opening. One lying loose there can play on
-// any page, one in a folder named after a page (midi/home) only on that. They are made into the game's
-// own form (src/hal/midi_song.cpp) by a thread, one ahead for each folder: the folder is looked at
-// again for each, so files can come and go while the game runs.
+// MIDI files in the "midi" folder play too, on every other opening of the World Map and no other page.
+// They are made into the game's own form (src/hal/midi_song.cpp) by a thread, one ahead: the folder is
+// looked at again for each, so files can come and go while the game runs.
 #include "hal/music_pack.h"
 
 #include <algorithm>
@@ -16,7 +15,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <map>
 #include <mutex>
 #include <random>
 #include <set>
@@ -73,44 +71,37 @@ std::vector<uint8_t> ReadAll(const std::filesystem::path& p)
     return d;
 }
 
-const char* Problem(const Pack& p)
+const char* Problem(const std::vector<uint8_t>& sqt, const std::vector<uint8_t>& ins)
 {
-    if (p.ins.size() < 0x40 || memcmp(p.ins.data(), "INST", 4))
+    if (ins.size() < 0x40 || memcmp(ins.data(), "INST", 4))
         return "its .ins is missing or not an instrument bank";
-    const uint32_t head = U32(p.ins, 8), samples = U32(p.ins, 0x10);
-    if (head < 0x40 || head > kMaxHeader || U32(p.ins, 0x14) != head || samples > kMaxSamples || uint64_t(head) + samples > p.ins.size())
+    const uint32_t head = U32(ins, 8), samples = U32(ins, 0x10);
+    if (head < 0x40 || head > kMaxHeader || U32(ins, 0x14) != head || samples > kMaxSamples || uint64_t(head) + samples > ins.size())
         return "its .ins is too big or cut short";
-    if (p.sqt.size() < 16 || memcmp(p.sqt.data(), "Ssqt", 4))
+    if (sqt.size() < 16 || memcmp(sqt.data(), "Ssqt", 4))
         return "its .sqt is not a song file";
-    if (p.sqt.size() > kMaxSqt)
+    if (sqt.size() > kMaxSqt)
         return "its .sqt is too big";
-    const uint32_t last = U32(p.sqt, 4);
-    if (last > 255 || 12 + 4 * size_t(last) > p.sqt.size())
+    const uint32_t last = U32(sqt, 4);
+    if (last > 255 || 12 + 4 * size_t(last) > sqt.size())
         return "its .sqt is cut short";
     for (uint32_t i = 0; i <= last; i++)
-        if (const uint32_t at = U32(p.sqt, 8 + 4 * i); at > p.sqt.size() - 8 || memcmp(p.sqt.data() + at, "Sssq", 4))
+        if (const uint32_t at = U32(sqt, 8 + 4 * i); at > sqt.size() - 8 || memcmp(sqt.data() + at, "Sssq", 4))
             return "its .sqt is damaged";
     return nullptr;
 }
 
 // ---- MIDI files
 
-struct Folder
-{
-    std::filesystem::path path;
-    std::vector<std::filesystem::path> left; // still to play, in this order, before any plays again
-    std::filesystem::path last;
-    bool ready = false; // song is the next one
-    std::string name;
-    hal::GameSong song;
-};
-std::mutex g_midiLock; // ready, name and song of each folder
-std::condition_variable g_midiTaken;
-std::map<std::string, Folder> g_midi; // by page, "" for the loose files; set up before the thread starts
-std::map<std::string, bool> g_midiLast; // page -> its last opening had one
-hal::GameSong g_midiPlaying;
+constexpr const char* kMidiPage = "map"; // the World Map
 
-constexpr const char* kPages[] = { "", "home", "map", "arcade", "hall", "license", "mission", "powerspeed", "race", "gtauto", "replaytheater" };
+std::mutex g_midiLock; // the four below
+std::condition_variable g_midiTaken;
+bool g_midiAsked = false; // the page opened since the thread last looked at the folder
+bool g_midiReady = false; // the next song, and the file it is from
+std::string g_midiName;
+hal::GameSong g_midiNext;
+hal::GameSong g_midiPlaying;
 
 std::string Utf8(const std::filesystem::path& p)
 {
@@ -150,88 +141,73 @@ void MidiThread(std::filesystem::path dir)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     std::minstd_rand rng{ uint32_t(GetTickCount64()) };
     std::set<std::filesystem::path> bad;
+    std::vector<std::filesystem::path> left; // still to play, the last first, before any plays again
+    std::filesystem::path last;
     for (;;)
     {
-        for (auto& [page, f] : g_midi)
+        std::vector<std::filesystem::path> files = MidiFiles(dir);
+        std::erase_if(files, [&](const auto& p) { return bad.contains(p); });
+        std::erase_if(left, [&](const auto& p) { return std::find(files.begin(), files.end(), p) == files.end(); });
+        while (!files.empty())
         {
+            if (left.empty())
             {
-                std::lock_guard lock(g_midiLock);
-                if (f.ready)
-                    continue;
+                left = files;
+                std::shuffle(left.begin(), left.end(), rng);
+                if (left.size() > 1 && left.back() == last)
+                    std::swap(left.front(), left.back());
             }
-            std::vector<std::filesystem::path> files = MidiFiles(f.path);
-            std::erase_if(files, [&](const auto& p) { return bad.contains(p); });
-            std::erase_if(f.left, [&](const auto& p) { return std::find(files.begin(), files.end(), p) == files.end(); });
-            while (!files.empty())
+            const std::filesystem::path file = left.back();
+            left.pop_back();
+            const std::vector<uint8_t> instruments = Instruments(dir);
+            if (instruments.empty())
             {
-                if (f.left.empty())
-                {
-                    f.left = files;
-                    std::shuffle(f.left.begin(), f.left.end(), rng);
-                    if (f.left.size() > 1 && f.left.back() == f.last)
-                        std::swap(f.left.front(), f.left.back());
-                }
-                const std::filesystem::path file = f.left.back();
-                f.left.pop_back();
-                Pack made;
-                hal::GameSong song;
-                std::string note;
-                const std::vector<uint8_t> instruments = Instruments(dir);
-                if (instruments.empty())
-                {
-                    Log("music: no MIDI songs: Windows' gm.dls is missing (one in the midi folder does as well)");
-                    return;
-                }
-                bool ok = hal::MakeMidiSong(ReadAll(file), instruments, kMaxSqt, song, note);
-                if (ok)
-                {
-                    made.sqt = std::move(song.sqt), made.ins = std::move(song.ins);
-                    if (const char* why = Problem(made))
-                        ok = false, note = why;
-                }
-                if (!ok)
-                {
-                    Log("music: %s skipped: %s", Utf8(file).c_str(), note.c_str());
-                    bad.insert(file);
-                    std::erase(files, file);
-                    continue;
-                }
-                Log("music: %s is ready%s%s", Utf8(file).c_str(), note.empty() ? "" : ": ", note.c_str());
-                f.last = file;
-                std::lock_guard lock(g_midiLock);
-                f.name = Utf8(file);
-                f.song = { std::move(made.sqt), std::move(made.ins) };
-                f.ready = true;
-                break;
+                Log("music: no MIDI songs: Windows' gm.dls is missing (one in the midi folder does as well)");
+                return;
             }
+            hal::GameSong song;
+            std::string note;
+            bool ok = hal::MakeMidiSong(ReadAll(file), instruments, kMaxSqt, song, note);
+            if (ok)
+                if (const char* why = Problem(song.sqt, song.ins))
+                    ok = false, note = why;
+            if (!ok)
+            {
+                Log("music: %s skipped: %s", Utf8(file).c_str(), note.c_str());
+                bad.insert(file);
+                std::erase(files, file);
+                continue;
+            }
+            Log("music: %s is ready%s%s", Utf8(file).c_str(), note.empty() ? "" : ": ", note.c_str());
+            last = file;
+            std::lock_guard lock(g_midiLock);
+            g_midiName = Utf8(file);
+            g_midiNext = std::move(song);
+            g_midiReady = true;
+            break;
         }
         std::unique_lock lock(g_midiLock);
-        g_midiTaken.wait(lock);
+        g_midiTaken.wait(lock, [] { return g_midiAsked && !g_midiReady; });
+        g_midiAsked = false;
     }
 }
 
 // The page's opening goes to a MIDI file when the last one didn't: puts it in g_midiPlaying
 bool TakeMidi(const char* page)
 {
-    if (g_midi.empty())
+    static bool last = false;
+    if (strcmp(page, kMidiPage))
         return false;
-    bool& last = g_midiLast[page];
     if (last)
-    {
-        last = false;
-        return false;
-    }
+        return last = false;
     std::lock_guard lock(g_midiLock);
-    static bool loose = false; // the page's own files and the loose ones take turns
-    Folder* own = g_midi.contains(page) ? &g_midi[page] : nullptr;
-    Folder* any = &g_midi[""];
-    Folder* f = own && own->ready && (!any->ready || !(loose = !loose)) ? own : any;
-    g_midiTaken.notify_one(); // even with nothing ready: there may be files by now
-    if (!f->ready)
+    g_midiAsked = true; // even with nothing ready: there may be files by now
+    g_midiTaken.notify_one();
+    if (!g_midiReady)
         return false;
-    Log("music: %s page: %s", page, f->name.c_str());
-    g_midiPlaying = std::move(f->song);
-    f->ready = false;
+    Log("music: %s page: %s", page, g_midiName.c_str());
+    g_midiPlaying = std::move(g_midiNext);
+    g_midiReady = false;
     return last = true;
 }
 
@@ -256,7 +232,7 @@ void hal::MusicPackStart(const std::filesystem::path& dir)
             p.page += c < 128 ? char(c) : '?';
         p.sqt = ReadAll(e.path());
         p.ins = ReadAll(std::filesystem::path(e.path()).replace_extension(L".ins"));
-        if (const char* why = Problem(p))
+        if (const char* why = Problem(p.sqt, p.ins))
             Log("music: %s skipped: %s", p.page.c_str(), why);
         else
             Log("music: %u extra song(s) for the %s page", U32(p.sqt, 4) + 1, p.page.c_str()), g_packs.push_back(std::move(p));
@@ -264,8 +240,6 @@ void hal::MusicPackStart(const std::filesystem::path& dir)
 #ifndef GT4_SPECII // its pages don't ask here
     const char* e = getenv("GT4_MIDI_DIR");
     const std::filesystem::path midi = e && *e ? std::filesystem::path(e) : dir.parent_path() / "midi";
-    for (const char* page : kPages)
-        g_midi[page].path = *page ? midi / page : midi;
     std::thread(MidiThread, midi).detach();
 #endif
 }
