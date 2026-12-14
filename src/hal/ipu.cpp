@@ -7,6 +7,7 @@
 // few forms compiled code uses on them: mov, cmp, test, and, movzx, SSE moves), does the register
 // access, sets the result register or flags, and steps past it. clang splits a 128-bit FIFO store
 // into four 32-bit ones in any lane order, so a FIFO qword moves once all four lanes have.
+#include "hal/low_memory.h"
 #include "hal/game_abi.h"
 #include <algorithm>
 #include <vector>
@@ -973,8 +974,8 @@ void IpuInit()
         !VirtualProtect(Ptr(kDmacCtl), 0x1000, PAGE_NOACCESS, &old) || !VirtualProtect(Ptr(kChanPage), 0x1000, PAGE_NOACCESS, &old))
         Log("ipu: cannot protect the register pages (error %lu): the IPU will not work", GetLastError());
     g_signalEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    CloseHandle(CreateThread(nullptr, 0, SignalThread, nullptr, 0, nullptr));
-    CloseHandle(CreateThread(nullptr, 0, IpuThread, nullptr, 0, nullptr));
+    CloseHandle(hal::CreateGameThread(1u << 20, SignalThread, nullptr));
+    CloseHandle(hal::CreateGameThread(1u << 20, IpuThread, nullptr));
 }
 }
 

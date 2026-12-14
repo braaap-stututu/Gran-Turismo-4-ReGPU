@@ -11,10 +11,10 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(WARNING "Building with ${CMAKE_CXX_COMPILER_ID}; install Visual Studio's C++ Clang tools for clang-cl")
 endif()
 # The 64-bit build (build64.cmd, docs/X64.md): 64-bit code throughout, the game side keeping its 4-byte
-# pointers, so everything stays below 2 GB (/LARGEADDRESSAWARE:NO).
+# pointers: what it can see stays below 2 GB (src/hal/low_memory.cpp), the host's own memory goes anywhere.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     set(GT4_X64 ON)
-    set(GT4_ADDRESSES /LARGEADDRESSAWARE:NO)
+    set(GT4_ADDRESSES /LARGEADDRESSAWARE /HIGHENTROPYVA)
     set(GT4_SYM "")
     set(GT4_LINK_EXTRA /errorlimit:0)
     set(GT4_VU1_TARGET --target=x86_64-pc-windows-msvc)

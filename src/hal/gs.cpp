@@ -5,6 +5,7 @@
 // gathered per frame and handed to the D3D12 renderer at each VBLANK; uploads (BITBLTBUF/TRXPOS/
 // TRXREG/TRXDIR + HWREG) go into a host copy of the GS's 4 MB local memory in its own block
 // layout, from which the renderer decodes textures.
+#include "hal/low_memory.h"
 #include "hal/packed_args.h"
 #include <iterator>
 #include <bit>
@@ -623,7 +624,7 @@ struct DecodePool
             const unsigned cpus = std::thread::hardware_concurrency();
             workers = e ? std::clamp(atoi(e), 0, 8) : cpus >= 12 ? 3 : cpus >= 8 ? 2 : cpus >= 6 ? 1 : 0;
             for (int i = 0; i < workers; i++)
-                CloseHandle(CreateThread(nullptr, 0, Thread, this, 0, nullptr));
+                CloseHandle(hal::CreateGameThread(1u << 20, Thread, this));
         }
         uint32_t n = 0;
         for (const uint64_t w : marked)
@@ -1696,7 +1697,7 @@ void GsFlushFront()
     if (!g_bq.started)
     {
         g_bq.started = true;
-        CloseHandle(CreateThread(nullptr, 0, GsBackThread, nullptr, 0, nullptr));
+        CloseHandle(hal::CreateGameThread(1u << 20, GsBackThread, nullptr));
     }
     if (g_bq.bytes >= kBackLimit)
     {

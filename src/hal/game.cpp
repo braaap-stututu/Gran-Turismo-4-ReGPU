@@ -9,6 +9,7 @@
 //    (gt4-decomp knowledge/architecture.md, section 1), run on a thread with a 16 MB stack.
 extern "C" void gt4_fpe_thread_init();
 extern "C" void gt4_watch_enter(const char* name); // main.cpp: GT4_WATCH=abs:<addr>@@start arms on the game thread at start-up
+#include "hal/low_memory.h"
 #include "hal/packed_args.h"
 #include "hal/iop.h"
 #include "hal/game.h"
@@ -522,7 +523,7 @@ HANDLE g_thread = nullptr;
 
 bool StartGame()
 {
-    g_thread = CreateThread(nullptr, 16u << 20, GameThread, nullptr, GT4_GAME_STACK, nullptr);
+    g_thread = CreateGameThread(16u << 20, GameThread, nullptr);
     return g_thread != nullptr;
 }
 

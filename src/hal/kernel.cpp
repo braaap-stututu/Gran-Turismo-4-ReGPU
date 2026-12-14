@@ -14,6 +14,7 @@
 // i-variants (negative numbers), which never block; a reschedule they cause waits until the
 // handler chain is done.
 extern "C" void gt4_fpe_thread_init();
+#include "hal/low_memory.h"
 #include "hal/game_abi.h"
 #include "hal/cpu_context.h"
 #include "hal/kernel.h"
@@ -588,8 +589,7 @@ int StartThreadK(int id, uint32_t arg)
     if (t.host)
         CloseHandle(t.host);
     // host stack: generous, the native code's frames are larger than the EE's
-    t.host = CreateThread(nullptr, std::max<SIZE_T>(1u << 20, SIZE_T(t.stackSize) * 8), ThreadMain, (void*)uintptr_t(id),
-                          GT4_GAME_STACK, nullptr);
+    t.host = CreateGameThread(std::max<SIZE_T>(1u << 20, SIZE_T(t.stackSize) * 8), ThreadMain, (void*)uintptr_t(id));
     t.hostTid = GetThreadId(t.host);
     MakeReady(t);
     return 0;
@@ -1418,7 +1418,7 @@ void KernelInit()
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t.host, 0, FALSE, DUPLICATE_SAME_ACCESS);
     g_threads[t.id] = t;
     g_current = t.id;
-    CloseHandle(CreateThread(nullptr, 0, TimerThread, nullptr, 0, nullptr));
+    CloseHandle(hal::CreateGameThread(1u << 20, TimerThread, nullptr));
     DmacStart();
 }
 

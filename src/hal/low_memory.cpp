@@ -1,0 +1,66 @@
+#include "hal/low_memory.h"
+#include "hal/game_abi.h"
+#include "host/log.h"
+
+namespace hal
+{
+#if GT4_X64
+namespace
+{
+constexpr uintptr_t kTop = 0x80000000u;
+constexpr size_t kHeapSize = 64u << 20; // reserved; committed as it fills
+
+HANDLE LowHeap()
+{
+    static const HANDLE heap = [] {
+        MEM_ADDRESS_REQUIREMENTS where = { nullptr, reinterpret_cast<void*>(kTop - 1), 0 };
+        MEM_EXTENDED_PARAMETER p = {};
+        p.Type = MemExtendedParameterAddressRequirements;
+        p.Pointer = &where;
+        // (both looked up: VirtualAlloc2 is not in kernel32's import library, RtlCreateHeap in none we link)
+        using Alloc2 = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
+        using Create = PVOID(NTAPI*)(ULONG, PVOID, SIZE_T, SIZE_T, PVOID, PVOID);
+        const auto alloc = reinterpret_cast<Alloc2>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "VirtualAlloc2"));
+        const auto create = reinterpret_cast<Create>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlCreateHeap"));
+        void* base = alloc ? alloc(GetCurrentProcess(), nullptr, kHeapSize, MEM_RESERVE, PAGE_READWRITE, &p, 1) : nullptr;
+        const HANDLE h = base && create ? create(0, base, kHeapSize, 0, nullptr, nullptr) : nullptr;
+        if (!h)
+            Log("low memory: no heap below 2 GB (block %p, error %lu)", base, GetLastError());
+        return h;
+    }();
+    return heap;
+}
+}
+
+void* LowAlloc(size_t n) { return LowHeap() ? HeapAlloc(LowHeap(), 0, n) : nullptr; }
+void LowFree(void* p)
+{
+    if (p)
+        HeapFree(LowHeap(), 0, p);
+}
+
+HANDLE CreateGameThread(size_t stack, LPTHREAD_START_ROUTINE entry, void* param)
+{
+    // CreateThread has no say in where the stack goes. Its own system call does: ZeroBits, as a mask of the
+    // address bits allowed.
+    using Create = LONG(NTAPI*)(HANDLE*, ACCESS_MASK, void*, HANDLE, void*, void*, ULONG, SIZE_T, SIZE_T, SIZE_T, void*);
+    static const auto create = reinterpret_cast<Create>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateThreadEx"));
+    HANDLE h = nullptr;
+    // all of it committed from the start: 64-bit game code grows its stack without touching each page in turn
+    const LONG status = create ? create(&h, THREAD_ALL_ACCESS, nullptr, GetCurrentProcess(), reinterpret_cast<void*>(entry), param,
+                                        0, kTop - 1, stack, stack, nullptr)
+                               : -1;
+    if (status < 0)
+    {
+        Log("low memory: no thread with a stack below 2 GB (status %08lX)", status);
+        return nullptr;
+    }
+    return h;
+}
+#else
+HANDLE CreateGameThread(size_t stack, LPTHREAD_START_ROUTINE entry, void* param)
+{
+    return CreateThread(nullptr, stack, entry, param, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+}
+#endif
+}

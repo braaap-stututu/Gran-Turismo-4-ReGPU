@@ -384,7 +384,6 @@ void func_004AA350(int buf, int size);
 int func_005AD980(int cause, void (*handler)(void), int arg); /* AddIntcHandler */
 void func_005AE7E8(int cause);                                 /* EnableIntc */
 void func_004A02A0(int state);
-void func_004A12B8(int a, int b, int c, int d);
 void func_004AB430(void);
 void func_004AB548(void);
 void func_004AB668(void);
@@ -426,8 +425,10 @@ int game_4A03C0(int interlace, int a1, int a2, int a3)
     func_005AE7E8(5);
     func_005AE7E8(0);
     func_004A02A0(0x70002000);
-    func_004A12B8(0, 0, 0xA80, 0x006D3280);
-    func_004A12B8(1, 0, 0x3FF0, 0x00624DD0);
+    /* The EE uploads the VU0 and VU1 micro images here (0x004A12B8: 0xA80 bytes at 0x006D3280, 0x3FF0
+     * at 0x00624DD0). Left out: the DMA list is on the stack, a host address that the walker folded into
+     * the 32 MB of RAM, so it sent nothing at all, or whatever lay there, and no code here needs them
+     * (the VU0 programs are native, the race's VU1 code comes with its own display lists). */
     *done = 1;
     return 1;
 }

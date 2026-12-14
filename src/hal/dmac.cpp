@@ -6,6 +6,7 @@
 // (normal or source-chain mode), hands the data to the device on that channel (the GIF path to
 // the GS back end; VIF1 to the VIF unpacker) and completes it: STR clear, D_STAT CIS set, DMAC
 // handlers run.
+#include "hal/low_memory.h"
 #include "hal/game_abi.h"
 #include "hal/dmac.h"
 
@@ -316,7 +317,7 @@ namespace hal
 {
 void DmacStart()
 {
-    CloseHandle(CreateThread(nullptr, 0, DmacThread, nullptr, 0, nullptr));
+    CloseHandle(hal::CreateGameThread(1u << 20, DmacThread, nullptr));
 }
 void DmacIdle(unsigned& spins)
 {
