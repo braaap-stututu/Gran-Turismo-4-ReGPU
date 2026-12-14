@@ -1245,9 +1245,8 @@ int wmain(int argc, wchar_t** argv)
         hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
     }
     {
-        const char* e = getenv("GT4_MUSIC_DIR"); // test runs: other folders of extra menu songs
-        const char* m = getenv("GT4_MIDI_DIR");
-        hal::MusicPackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "music", m && *m ? std::filesystem::path(m) : ExeDir() / "midi");
+        const char* e = getenv("GT4_MUSIC_DIR"); // test runs: another folder of extra menu songs
+        hal::MusicPackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "music");
     }
     if (const char* e = getenv("GT4_RENDER_SCALE")) // test runs: a scale without editing gt4.ini
         GetSettings().renderScale = std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);

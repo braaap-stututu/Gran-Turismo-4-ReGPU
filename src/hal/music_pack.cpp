@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -243,7 +244,7 @@ Pack* Find(const char* page)
 }
 }
 
-void hal::MusicPackStart(const std::filesystem::path& dir, const std::filesystem::path& midi)
+void hal::MusicPackStart(const std::filesystem::path& dir)
 {
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(dir, ec))
@@ -261,11 +262,11 @@ void hal::MusicPackStart(const std::filesystem::path& dir, const std::filesystem
             Log("music: %u extra song(s) for the %s page", U32(p.sqt, 4) + 1, p.page.c_str()), g_packs.push_back(std::move(p));
     }
 #ifndef GT4_SPECII // its pages don't ask here
+    const char* e = getenv("GT4_MIDI_DIR");
+    const std::filesystem::path midi = e && *e ? std::filesystem::path(e) : dir.parent_path() / "midi";
     for (const char* page : kPages)
         g_midi[page].path = *page ? midi / page : midi;
     std::thread(MidiThread, midi).detach();
-#else
-    (void)midi;
 #endif
 }
 
