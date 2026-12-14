@@ -187,6 +187,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "ui_font") s.uiFont = value;
         else if (key == "disc") s.disc = value;
         else if (key == "memory_card") s.memoryCard = value;
+        else if (key == "gt3_camera") s.gt3Camera = ParseBool(value);
         else if (key == "chase_camera") s.chase.inCycle = ParseBool(value);
         else if (key == "chase_orbit")
         {
@@ -261,6 +262,13 @@ extern "C" int gt4_hud_show(int id)
 extern "C" int gt4_look_camera(void)
 {
     return GetSettings().lookCamera ? 1 : 0;
+}
+
+// GT4's chase view with GT3's slower follow (game code asks each step, so a change shows at once)
+extern "C" int gt4_gt3_camera(void)
+{
+    static const int forced = [] { const char* e = std::getenv("GT4_GT3_CAMERA"); return e ? (ParseBool(e) ? 1 : 0) : -1; }();
+    return forced >= 0 ? forced : GetSettings().gt3Camera ? 1 : 0;
 }
 
 // Keys into gt4.ini: lines with those keys rewritten in place, missing ones added at the end, everything

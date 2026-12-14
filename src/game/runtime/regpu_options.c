@@ -282,8 +282,8 @@ void gt4_regpu_init(char *root)
     for (p = 0; p < GT_GROUPS; p++) {
         k = add_group(order, k, used, n, gt_groups[p][0], gt_groups[p] + 1, pages);
         if (p == 0) { /* ReGPU, after General */
-            signed char own[PER_ROW + 1];
-            for (i = 0; i < pages && i < PER_ROW; i++) own[i] = (signed char)(GT_OPTIONS + 1 + i);
+            signed char own[2 * PER_ROW + 1];
+            for (i = 0; i < pages && i < 2 * PER_ROW; i++) own[i] = (signed char)(GT_OPTIONS + 1 + i);
             own[i] = 0;
             k = add_group(order, k, used, n, GT_OPTIONS, own, pages);
         }

@@ -92,6 +92,8 @@ public sealed class GameSettings
     public string UiUpscale { get; set; } = "off";
     /// <summary>The upscaler's PC font, not on any page now: an installed font family or a font file; empty: the game's own lettering (uiFont).</summary>
     public string UiFont { get; set; } = Options.BundledFont;
+    /// <summary>Enhancements, GT3 camera: GT4's own chase view follows the car as loosely as GT3's did (gt3_camera).</summary>
+    public bool Gt3Camera { get; set; }
     /// <summary>Enhancements, Ultracam: the chase camera in the change-view cycle (chase_camera; its own settings,
     /// chase_*, are set in the game's race pause menu and kept as they are here).</summary>
     public bool ChaseCamera { get; set; } = true;
@@ -159,6 +161,7 @@ public sealed class GameSettings
                 case "sharp_ui": s.SharpUi = Bool(v); break;
                 case "ui_upscale": s.UiUpscale = Options.UiUpscaleOf(v); break;
                 case "ui_font": s.UiFont = v; break;
+                case "gt3_camera": s.Gt3Camera = Bool(v); break;
                 case "chase_camera": s.ChaseCamera = Bool(v); break;
                 case "race_gauge": s.RaceGauge = Options.RaceGaugeOf(v); break;
                 case "grid_cars": s.GridCars = (int)Num(v, 6, Options.GridCarsMax, 6); break;
@@ -224,6 +227,7 @@ public sealed class GameSettings
             ("ui_upscale", Options.UiUpscaleOf(UiUpscale)),
             // (the game cuts a line at '#')
             ("ui_font", UiFont.Contains('#') || UiFont.Any(char.IsControl) ? "" : UiFont.Trim()),
+            ("gt3_camera", B(Gt3Camera)),
             ("chase_camera", B(ChaseCamera)),
             ("race_gauge", Options.RaceGaugeOf(RaceGauge)),
             ("grid_cars", Math.Clamp(GridCars, 6, Options.GridCarsMax).ToString(CultureInfo.InvariantCulture)),

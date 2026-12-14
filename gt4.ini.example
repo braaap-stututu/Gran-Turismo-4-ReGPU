@@ -47,6 +47,8 @@ race_gauge = original
 # championships run, to the nearest lap (1 to 10; 1 is GT4's own)
 grid_cars = 6
 lap_multiplier = 1
+# GT4's own chase view follows the car's heading as loosely as GT3's did: the car turns further in front of the camera
+gt3_camera = false
 # the chase camera (an extra race view after GT4's chase view; its page: the race pause menu, Tab / View)
 chase_camera = true
 # the point the camera swings round: rear, middle or front

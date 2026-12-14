@@ -128,6 +128,9 @@ struct Settings
     // hud_<name> = true | false: each race HUD element shown or hidden (the Race HUD pages of the game's own
     // Options; src/game/include/hud_show.h names them, kHudKeys the keys)
     bool hud[16] = { true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true };
+    // gt3_camera: GT4's own chase view follows the car's heading as loosely as GT3's did
+    // (src/game/override/race/unit_00343220/func_00345658.cpp); GT4_GT3_CAMERA overrides it
+    bool gt3Camera = false;
     ChaseCamSettings chase;
     WheelSettings wheel;
     std::filesystem::path disc; // the user's own GT4 disc image (SCUS-97328)
