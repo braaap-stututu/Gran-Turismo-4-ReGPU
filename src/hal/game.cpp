@@ -469,6 +469,7 @@ void ApplyRcx()
 
 DWORD WINAPI GameThread(void*)
 {
+    hal::BusyThread();
     ApplyRcx();
     gt4_fpe_thread_init();
     gt4_watch_enter("@start");

@@ -139,7 +139,7 @@ void GifData(GifState& s, const uint8_t* data, uint32_t qwc, bool toEop = false)
 // The GS thread. The GIF paths and VBLANK queue their data here, copied, in order; one thread
 // feeds it to the GS back end (src/hal/gs.cpp), which then has a single owner. The DMA thread
 // goes on with VIF1/VU1 meanwhile (the GS used to be half its time).
-enum : uint32_t { kRecPath1, kRecPath2, kRecPath3, kRecEndFrame, kRecPresentTick, kRecPresentMid };
+enum : uint32_t { kRecPath1, kRecPath2, kRecPath3, kRecEndFrame, kRecPresentTick, kRecPresentMid, kRecLamp };
 // kind | kRecRef: the record's 16 bytes hold a pointer to its data instead of the data (the VU1
 // thread's PATH2/PATH3 records, left in the ring buffer they came in: GsQueue::holds)
 constexpr uint32_t kRecRef = 0x100;
@@ -197,6 +197,8 @@ void RunRecords(const uint8_t* p, const uint8_t* end)
             memcpy(&presentAt, data - 8, 8); // the record's tag (GsEndFrame)
             hal::GsCloseFrame(priv, kind == kRecEndFrame ? hal::GsClose::Vblank : kind == kRecPresentTick ? hal::GsClose::Tick : hal::GsClose::Mid, presentAt);
         }
+        else if (kind == kRecLamp)
+            hal::GsLampRecord();
         else if (kind == kRecPath1)
         {
             uint64_t tag;
@@ -243,6 +245,7 @@ thread_local bool t_vuThread = false; // the VU1 thread (GT4_MTVU)
 DWORD WINAPI GsThread(void*)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    hal::BusyThread();
     hal::OwnCore(2);
     t_busy = &g_busyGs;
     std::deque<Bytes> local;
@@ -416,33 +419,77 @@ struct VuRing
     bool busy = false, started = false, waiting = false;
 } g_vr;
 constexpr size_t kRingLimit = 16u << 20;
+// A picture's chain is thousands of small records: the thread that walks it gathers them in a buffer of its
+// own and hands them over this much at a time, when VIF1 stays stopped and at the chain's end (RingKick).
+// A lock and, with the VU1 side waiting, a wake-up for each was much of its time.
+constexpr size_t kRingBatch = 64u << 10;
+thread_local bool t_ringLazy = false;
+thread_local Bytes t_ring;
 const bool g_mtvu = !getenv("GT4_MTVU") || atoi(getenv("GT4_MTVU")) != 0;
 
 DWORD WINAPI VuThread(void*);
 
 // a record: type, two values and the payload size in bytes, a tag, then the payload (to 16 bytes)
-void RingPush(uint32_t type, uint32_t a, uint32_t b, uint64_t tag, const void* data, uint32_t bytes, bool wait)
+void RingRecord(Bytes& buf, uint32_t type, uint32_t a, uint32_t b, uint64_t tag, const void* data, uint32_t bytes)
 {
-    std::unique_lock lock(g_vr.m);
-    if (!g_vr.started)
-    {
-        g_vr.started = true;
-        CloseHandle(CreateThread(nullptr, 0, VuThread, nullptr, 0, nullptr));
-    }
-    if (wait && g_vr.buf.size() >= kRingLimit)
-    {
-        hal::WaitLog waited("VU1 ring full", true);
-        g_vr.space.wait(lock, [] { return g_vr.buf.size() < kRingLimit; });
-    }
-    const size_t at = g_vr.buf.size();
-    g_vr.buf.resize(at + 32 + ((size_t(bytes) + 15) & ~size_t(15)));
-    uint8_t* r = g_vr.buf.data() + at;
+    const size_t at = buf.size();
+    buf.resize(at + 32 + ((size_t(bytes) + 15) & ~size_t(15)));
+    uint8_t* r = buf.data() + at;
     const uint32_t head[4] = { type, a, b, bytes };
     memcpy(r, head, 16);
     memcpy(r + 16, &tag, 8);
     memset(r + 24, 0, 8);
     if (bytes)
         memcpy(r + 32, data, bytes);
+}
+void RingStart() // (g_vr.m held)
+{
+    if (g_vr.started)
+        return;
+    g_vr.started = true;
+    CloseHandle(CreateThread(nullptr, 0, VuThread, nullptr, 0, nullptr));
+}
+// the VIF1 walker's own records to the ring
+void RingKick()
+{
+    if (t_ring.empty())
+        return;
+    std::unique_lock lock(g_vr.m);
+    RingStart();
+    if (g_vr.buf.size() >= kRingLimit)
+    {
+        hal::WaitLog waited("VU1 ring full", true);
+        g_vr.space.wait(lock, [] { return g_vr.buf.size() < kRingLimit; });
+    }
+    if (g_vr.buf.empty())
+        std::swap(g_vr.buf, t_ring);
+    else
+    {
+        const size_t at = g_vr.buf.size();
+        g_vr.buf.resize(at + t_ring.size());
+        memcpy(g_vr.buf.data() + at, t_ring.data(), t_ring.size());
+    }
+    t_ring.clear();
+    if (g_vr.waiting)
+        g_vr.work.notify_one();
+}
+void RingPush(uint32_t type, uint32_t a, uint32_t b, uint64_t tag, const void* data, uint32_t bytes, bool wait)
+{
+    if (t_ringLazy)
+    {
+        RingRecord(t_ring, type, a, b, tag, data, bytes);
+        if (t_ring.size() >= kRingBatch)
+            RingKick();
+        return;
+    }
+    std::unique_lock lock(g_vr.m);
+    RingStart();
+    if (wait && g_vr.buf.size() >= kRingLimit)
+    {
+        hal::WaitLog waited("VU1 ring full", true);
+        g_vr.space.wait(lock, [] { return g_vr.buf.size() < kRingLimit; });
+    }
+    RingRecord(g_vr.buf, type, a, b, tag, data, bytes);
     if (g_vr.waiting)
         g_vr.work.notify_one();
 }
@@ -494,12 +541,11 @@ void RunVuRecords(const uint8_t* p, const uint8_t* end, bool& referenced)
 // follows them in a shadow and hands each picture its own. A worker whose last picture was not the
 // one before last takes the other's state first, and the picture after that one waits for it.
 // Each segment's GS records go to the GS queue in order (CommitSegment).
-// Off by default: offline (a prototype over race recordings) two workers ran 1.7-2.0x
-// the one thread with no kick different, but in game they gave 4.2-4.7 pictures a step against
-// 5.97 (2026-11-28, scale 1, an idle machine). Not cores: the workers sat idle two thirds of the
-// time while the DMA thread spun in the VIF1 interrupt stall. GT4 holds VIF1 until the previous
-// frame's FINISH reaches the GS, so the game itself takes pictures one after another, and the
-// dispatch -> worker -> ordered commit path only delays that FINISH.
+// Off by default. Offline (a prototype over race recordings) two workers ran 1.7-2.0x the one thread with
+// no kick different. In game they were slower until 2026-12-14: each waited for its turn to commit after
+// every segment, so they never overlapped (g_vuDone), and VIF1's stops waited for the game thread
+// (kernel.cpp gt4_irq_take). Now, 16 cars at 3440x1440: up to a fifth more pictures where VU1 is the limit
+// (looking at the pack), but longer slowest frames elsewhere (p99 15-20 ms for 10-12).
 const int g_vuWorkers = [] {
     const char* e = getenv("GT4_VU_WORKERS");
     return e && atoi(e) == 2 && g_mtvu ? 2 : 0;
@@ -589,8 +635,21 @@ void CommitSegment(std::vector<Bytes>& out, const VuSeg& seg)
     g_gsq.work.notify_one();
 }
 
+// Segments run and not committed yet: whichever worker finishes one commits all whose turn has come,
+// and goes on with its next. (Each worker used to wait for its own turn after every segment, and a
+// picture is many: the second picture's worker ran one segment and slept until the first was through.)
+struct VuDone
+{
+    std::vector<Bytes> out;
+    VuSeg seg;
+    VuDone(std::vector<Bytes>&& o, VuSeg&& s) : out(std::move(o)), seg(std::move(s)) {}
+    VuDone(VuDone&&) = default;
+};
+std::map<uint64_t, VuDone> g_vuDone; // by sequence number (g_commitM)
+
 DWORD WINAPI VuWorkerThread(void* arg)
 {
+    hal::BusyThread();
     const int w = int(reinterpret_cast<intptr_t>(arg));
     VuWorker& me = g_vw[w];
     t_vuThread = true;
@@ -627,16 +686,16 @@ DWORD WINAPI VuWorkerThread(void* arg)
         FlushStage();
         me.busy.Stop();
         {
-            std::unique_lock lock(g_commitM);
-            g_commitCv.wait(lock, [&] { return g_commitSeq == s.seq; });
-        }
-        const size_t bytes = s.to - s.from;
-        CommitSegment(out, s);
-        s.batch.reset();
-        {
             std::lock_guard lock(g_commitM);
-            g_commitSeq++;
-            g_segBytes -= bytes;
+            const uint64_t seq = s.seq;
+            g_vuDone.emplace(std::piecewise_construct, std::forward_as_tuple(seq), std::forward_as_tuple(std::move(out), std::move(s)));
+            out.clear();
+            for (auto it = g_vuDone.begin(); it != g_vuDone.end() && it->first == g_commitSeq; it = g_vuDone.erase(it))
+            {
+                CommitSegment(it->second.out, it->second.seg);
+                g_segBytes -= it->second.seg.to - it->second.seg.from;
+                g_commitSeq++;
+            }
         }
         g_commitCv.notify_all();
     }
@@ -734,6 +793,8 @@ DWORD WINAPI VuThread(void*)
     t_vuThread = true;
     t_busy = &g_busyVu;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    if (!g_vuWorkers) // (else it only hands out the work)
+        hal::BusyThread();
     hal::OwnCore(0);
     Bytes local;
     for (;;)
@@ -841,6 +902,8 @@ void Vif1Interrupt(uint32_t code)
             Log("vif1: interrupt %08X not acknowledged in 3 s, resuming (ch2 chcr %08X tadr %08X, %s)", code, IoReg(0x1000A000), IoReg(0x1000A030), hal::DmacPath3Held() ? "held" : "free");
             break;
         }
+        if (spins == 400)
+            RingKick();
         hal::DmacIdle(spins);
     }
     hal::DmacVif1Stall(false);
@@ -947,8 +1010,9 @@ WaitLog::~WaitLog()
     QueryPerformanceFrequency(&f);
     const double ms = double(t.QuadPart - from) * 1000.0 / double(f.QuadPart);
     static std::atomic<int> told{ 0 };
-    if (ms >= g_waitLogMs && told.fetch_add(1) < 500)
-        Log("wait: %s %.0f ms", what, ms);
+    static const int told_max = getenv("GT4_WAIT_LOG_MAX") ? atoi(getenv("GT4_WAIT_LOG_MAX")) : 500;
+    if (ms >= g_waitLogMs && told.fetch_add(1) < told_max)
+        Log("wait: %s %.2f ms", what, ms);
 }
 void Vif1RefSource(uint32_t addr, uint32_t qwc)
 {
@@ -1070,6 +1134,11 @@ void GsEndFrame(GsClose why, int64_t afterVblankNs)
         presentAt = std::chrono::duration_cast<std::chrono::nanoseconds>(LastVblankTime().time_since_epoch()).count();
     Queue(why == GsClose::Vblank ? kRecEndFrame : why == GsClose::Tick ? kRecPresentTick : kRecPresentMid, reinterpret_cast<const uint8_t*>(regs), 2, false, uint64_t(presentAt));
 }
+void GifLampRecord()
+{
+    static const uint8_t none[16] = {};
+    Queue(kRecLamp, none, 1);
+}
 void GsDrain()
 {
     // GT4_PROF: how often the DMA side waits for the GS thread to catch up, and for how long
@@ -1080,6 +1149,7 @@ void GsDrain()
     hal::WaitLog waited("GS drain", true);
     if (g_mtvu)
     {
+        RingKick(); // (called by the walker itself: what it holds comes first)
         std::unique_lock vl(g_vr.m);
         g_vr.idle.wait(vl, [] { return g_vr.buf.empty() && !g_vr.busy; });
     }
@@ -1119,6 +1189,15 @@ void GsBusyResume()
 {
     if (t_busy)
         t_busy->Start();
+}
+void Vif1Chain(bool on)
+{
+    static const bool off = getenv("GT4_RING_BATCH") && !atoi(getenv("GT4_RING_BATCH")); // (test: the old way)
+    if (!g_mtvu || off)
+        return;
+    t_ringLazy = on;
+    if (!on)
+        RingKick();
 }
 void Vif1Data(const uint8_t* data, uint32_t qwc) { VifWords(reinterpret_cast<const uint32_t*>(data), qwc * 4); }
 void Vif1Tag(const uint8_t* upper) { VifWords(reinterpret_cast<const uint32_t*>(upper), 2); }

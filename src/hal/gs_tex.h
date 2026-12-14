@@ -177,7 +177,9 @@ inline void HashTexture(GsTexture& out)
         h1 = (h1 ^ px[0]) * 16777619u;
     out.hash = (uint64_t(h1) << 32 | h2) ^ (uint64_t(tw) << 20) ^ th;
 }
-inline bool DecodeTexture(const uint8_t* mem, uint64_t tex0, uint64_t texa, GsTexture& out, const uint32_t* pal = nullptr)
+// (at(address): local memory from there to the end of its 256-byte block; mem: for the CLUT at CBP alone)
+template <class At>
+inline bool DecodeTextureAt(const At& at, const uint8_t* mem, uint64_t tex0, uint64_t texa, GsTexture& out, const uint32_t* pal)
 {
     const uint32_t tbp = uint32_t(tex0 & 0x3FFF), tbw = uint32_t((tex0 >> 14) & 0x3F), psm = uint32_t((tex0 >> 20) & 0x3F);
     const uint32_t tw = 1u << std::min<uint32_t>(10, uint32_t((tex0 >> 26) & 0xF)), th = 1u << std::min<uint32_t>(10, uint32_t((tex0 >> 30) & 0xF));
@@ -235,68 +237,91 @@ inline bool DecodeTexture(const uint8_t* mem, uint64_t tex0, uint64_t texa, GsTe
     if (indexed)
         for (uint32_t& c : clut)
             c = fix(c);
-    // row by row, with the page and block parts of the swizzled address taken out of the pixel loop
+    // row by row, and a block's width at a time: its address worked out once (a block is contiguous and
+    // aligned, so only its start wraps), its pixels then follow from the column table. Worked out for
+    // each pixel, a stretch of road that brings 300-470 textures at once (the Nurburgring, Hong Kong) held
+    // the GS thread 11 ms in one picture.
     const uint32_t pw = tbw ? tbw : 1, ppr = tbw >= 2 ? tbw / 2 : 1, base = tbp * 64;
     using namespace gsmem;
-    for (uint32_t y = 0; y < th; y++)
-    {
-        uint32_t* o = &out.pixels[size_t(y) * tw];
-        switch (psm)
+    const auto rows32 = [&](auto&& pixel) {
+        for (uint32_t y = 0; y < th; y++)
         {
-        case 0x00: case 0x01: case 0x1B: case 0x24: case 0x2C:
-        {
+            uint32_t* o = &out.pixels[size_t(y) * tw];
             const uint32_t row = base + (y / 32) * pw * 2048;
             const uint8_t* blk = kBlock32[(y / 8) & 3];
             const uint8_t* col = kColumn32[y & 7];
-            for (uint32_t x = 0; x < tw; x++)
+            for (uint32_t x = 0; x < tw; x += 8)
             {
-                const uint32_t raw = Load32(mem, ((row + (x / 64) * 2048 + blk[(x / 8) & 7] * 64 + col[x & 7]) * 4) & kMemMask);
-                switch (psm)
-                {
-                case 0x00: o[x] = fix(raw); break;
-                case 0x01: o[x] = fix((raw & 0xFFFFFF) | (aem && !(raw & 0xFFFFFF) ? 0 : ta0 << 24)); break; // TA0 for 24-bit
-                case 0x1B: o[x] = clut[raw >> 24]; break;
-                case 0x24: o[x] = clut[(raw >> 24) & 0xF]; break;
-                default: o[x] = clut[raw >> 28]; break;
-                }
+                const uint8_t* b = at(((row + (x / 64) * 2048 + blk[(x / 8) & 7] * 64) * 4) & kMemMask);
+                const uint32_t n = std::min(8u, tw - x);
+                for (uint32_t k = 0; k < n; k++)
+                    o[x + k] = pixel(Load32(b, col[k] * 4u));
             }
-            break;
         }
-        case 0x02: case 0x0A:
+    };
+    switch (psm)
+    {
+    case 0x00: rows32([&](uint32_t raw) { return fix(raw); }); break;
+    case 0x01: rows32([&](uint32_t raw) { return fix((raw & 0xFFFFFF) | (aem && !(raw & 0xFFFFFF) ? 0 : ta0 << 24)); }); break; // TA0 for 24-bit
+    case 0x1B: rows32([&](uint32_t raw) { return clut[raw >> 24]; }); break;
+    case 0x24: rows32([&](uint32_t raw) { return clut[(raw >> 24) & 0xF]; }); break;
+    case 0x2C: rows32([&](uint32_t raw) { return clut[raw >> 28]; }); break;
+    case 0x02: case 0x0A:
+        for (uint32_t y = 0; y < th; y++)
         {
+            uint32_t* o = &out.pixels[size_t(y) * tw];
             const uint32_t row = base + (y / 64) * pw * 2048;
             const uint8_t* blk = psm == 0x0A ? kBlock16S[(y / 8) & 7] : kBlock16[(y / 8) & 7];
             const uint8_t* col = kColumn16[y & 7];
-            for (uint32_t x = 0; x < tw; x++)
-                o[x] = fix(expand16(Load16(mem, ((row + (x / 64) * 2048 + blk[(x / 16) & 3] * 64) * 4 + col[x & 15] * 2) & kMemMask)));
-            break;
+            for (uint32_t x = 0; x < tw; x += 16)
+            {
+                const uint8_t* b = at(((row + (x / 64) * 2048 + blk[(x / 16) & 3] * 64) * 4) & kMemMask);
+                const uint32_t n = std::min(16u, tw - x);
+                for (uint32_t k = 0; k < n; k++)
+                    o[x + k] = fix(expand16(Load16(b, col[k] * 2u)));
+            }
         }
-        case 0x13:
+        break;
+    case 0x13:
+        for (uint32_t y = 0; y < th; y++)
         {
+            uint32_t* o = &out.pixels[size_t(y) * tw];
             const uint32_t row = base + (y / 64) * ppr * 2048;
             const uint8_t* blk = kBlock32[(y / 16) & 3];
             const uint8_t* col = kColumn8[y & 15];
-            for (uint32_t x = 0; x < tw; x++)
-                o[x] = clut[mem[((row + (x / 128) * 2048 + blk[(x / 16) & 7] * 64) * 4 + col[x & 15]) & kMemMask]];
-            break;
+            for (uint32_t x = 0; x < tw; x += 16)
+            {
+                const uint8_t* b = at(((row + (x / 128) * 2048 + blk[(x / 16) & 7] * 64) * 4) & kMemMask);
+                const uint32_t n = std::min(16u, tw - x);
+                for (uint32_t k = 0; k < n; k++)
+                    o[x + k] = clut[b[col[k]]];
+            }
         }
-        case 0x14:
+        break;
+    case 0x14:
+        for (uint32_t y = 0; y < th; y++)
         {
+            uint32_t* o = &out.pixels[size_t(y) * tw];
             const uint32_t row = base + (y / 128) * ppr * 2048;
             const uint8_t* blk = kBlock16[(y / 16) & 7];
             const uint8_t* col = kColumn4[y & 7];
-            const uint32_t hi = (y & 8) ? 256 : 0;
-            for (uint32_t x = 0; x < tw; x++)
+            const uint32_t hi = (y & 8) ? 128 : 0;
+            for (uint32_t x = 0; x < tw; x += 32)
             {
-                const uint32_t n = ((row + (x / 128) * 2048 + blk[(x / 32) & 3] * 64) * 8 + col[x & 31] + hi) & (kMemMask * 2 + 1);
-                o[x] = clut[(mem[n >> 1] >> ((n & 1) * 4)) & 0xF];
+                const uint8_t* b = at(((row + (x / 128) * 2048 + blk[(x / 32) & 3] * 64) * 4) & kMemMask) + hi;
+                const uint32_t n = std::min(32u, tw - x);
+                for (uint32_t k = 0; k < n; k++)
+                    o[x + k] = clut[(b[col[k] >> 1] >> ((col[k] & 1) * 4)) & 0xF];
             }
-            break;
         }
-        default: break;
-        }
+        break;
+    default: break;
     }
     HashTexture(out);
     return true;
+}
+inline bool DecodeTexture(const uint8_t* mem, uint64_t tex0, uint64_t texa, GsTexture& out, const uint32_t* pal = nullptr)
+{
+    return DecodeTextureAt([mem](uint32_t a) { return mem + a; }, mem, tex0, texa, out, pal);
 }
 }

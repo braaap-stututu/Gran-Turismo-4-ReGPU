@@ -3,6 +3,9 @@
 //
 // Servers (libcdvd): 0x80000592 init, 0x80000593 S-commands (clock, media mode, ...),
 // 0x80000595 N-commands (read), 0x80000596 file search, 0x80000597 disk ready.
+#include <thread>
+#include <memory>
+#include <atomic>
 #include <windows.h>
 
 #include <cstdio>
@@ -512,9 +515,39 @@ int Strp(uint32_t fno, void* send, uint32_t ssize, void* recv, uint32_t rsize)
 // chunks, each holding one video PES packet's body as a record {len, skip, pesLen, 0} + data,
 // which the EE's feeder (func_0054F420) turns back into a PES packet. The module demultiplexes the
 // MPEG program stream; the soundtrack is played here (MovieAudio below), never sent to the EE.
+//
+// A menu's clip (open flag 0x10) is 20-36 MB and plays from its start while the rest is still read, on a thread
+// of its own: read whole at the open, each course picked on the Arcade page held every game thread up, sound
+// too, for 60-85 ms from the disc and 10 from Windows' cache.
+struct MovieFile
+{
+    std::unique_ptr<uint8_t[]> bytes; // (not cleared: the loader writes it all)
+    size_t size = 0;
+    std::atomic<size_t> ready{ 0 };  // read so far
+    std::atomic<bool> dropped{ false }, failed{ false };
+};
+struct MovieData // the open movie's file; asking past what is read so far waits for it
+{
+    std::shared_ptr<MovieFile> file;
+    const uint8_t* data() const { return file ? file->bytes.get() : nullptr; }
+    size_t size() const { return file ? file->size : 0; }
+    bool Have(size_t end) const
+    {
+        if (!file)
+            return false;
+        end = std::min(end, file->size);
+        while (file->ready.load(std::memory_order_acquire) < end)
+        {
+            if (file->failed)
+                return false;
+            SwitchToThread(); // (the first piece, a millisecond or two from the disc: Sleep may take 15)
+        }
+        return true;
+    }
+};
 struct Movie
 {
-    std::vector<uint8_t> data;
+    MovieData data;
     size_t pos = 0;
     const uint8_t* rest = nullptr; // the unsent payload of a PES too big for one sector
     uint32_t restLen = 0;
@@ -544,7 +577,7 @@ uint32_t PesHeaderLen(const uint8_t* b, uint32_t n, bool& mpeg2)
 bool NextVideo(const uint8_t*& body, uint32_t& len)
 {
     auto& d = g_movie.data;
-    while (g_movie.pos + 6 <= d.size())
+    while (g_movie.pos + 6 <= d.size() && d.Have(g_movie.pos + 14))
     {
         const uint8_t* p = d.data() + g_movie.pos;
         if (p[0] != 0 || p[1] != 0 || p[2] != 1)
@@ -570,7 +603,7 @@ bool NextVideo(const uint8_t*& body, uint32_t& len)
         }
         const uint32_t n = uint32_t(p[4]) << 8 | p[5];
         g_movie.pos += 6 + n;
-        if (id == 0xE0 && g_movie.pos <= d.size())
+        if (id == 0xE0 && g_movie.pos <= d.size() && d.Have(g_movie.pos))
         {
             body = p + 6;
             len = n;
@@ -600,9 +633,10 @@ struct MovieAudio
 constexpr uint64_t kMovieStallMs = 1500;
 
 // The tracks' bytes, by track number, from the program stream's private stream 1 packets.
-std::vector<std::vector<uint8_t>> MovieTracks(const std::vector<uint8_t>& d)
+std::vector<std::vector<uint8_t>> MovieTracks(const MovieFile& f)
 {
     std::vector<std::vector<uint8_t>> tracks;
+    const struct { const uint8_t* p; size_t n; const uint8_t* data() const { return p; } size_t size() const { return n; } } d{ f.bytes.get(), f.size };
     size_t pos = 0;
     while (pos + 6 <= d.size())
     {
@@ -678,9 +712,10 @@ std::vector<int16_t> DecodeMovieTrack(const std::vector<uint8_t>& t)
     return out;
 }
 
-void MovieAudioOpen(const std::vector<uint8_t>& data, bool loop)
+// the open movie's soundtrack (file null: none yet)
+void MovieAudioOpen(const MovieFile* file, bool loop)
 {
-    const auto tracks = MovieTracks(data);
+    const auto tracks = file ? MovieTracks(*file) : std::vector<std::vector<uint8_t>>();
     std::vector<int16_t> pcm = tracks.empty() ? std::vector<int16_t>() : DecodeMovieTrack(tracks[0]);
     if (tracks.size() >= 2 && !pcm.empty())
     {
@@ -692,6 +727,8 @@ void MovieAudioOpen(const std::vector<uint8_t>& data, bool loop)
     if (!tracks.empty())
         Log("mpg: soundtrack %u track(s), %.1f s", unsigned(tracks.size()), pcm.size() / 2 / 48000.0);
     std::lock_guard lock(g_movieAudio.mutex);
+    if (file && file->dropped)
+        return; // (another movie was opened while this one's was decoded)
     g_movieAudio.pcm = std::move(pcm);
     g_movieAudio.pos = 0;
     g_movieAudio.started = false;
@@ -727,6 +764,23 @@ void MovieAudioPull(int16_t* out, uint32_t frames)
     }
 }
 
+void MovieLoad(const std::shared_ptr<MovieFile>& f, uint64_t at, bool loop)
+{
+    for (size_t pos = 0; pos < f->size && !f->dropped;)
+    {
+        const size_t n = std::min<size_t>(f->size - pos, 512u << 10);
+        if (!g_iso.ReadBehind(at + pos, f->bytes.get() + pos, n))
+        {
+            Log("mpg: reading the movie failed %zu bytes in", pos);
+            f->failed = true;
+            return;
+        }
+        f->ready.store(pos += n, std::memory_order_release);
+    }
+    if (!f->dropped)
+        MovieAudioOpen(f.get(), loop);
+}
+
 int Mpg1(uint32_t fno, void* send, uint32_t ssize, void* recv, uint32_t rsize)
 {
     const uint32_t* s = static_cast<const uint32_t*>(send);
@@ -736,18 +790,32 @@ int Mpg1(uint32_t fno, void* send, uint32_t ssize, void* recv, uint32_t rsize)
     if (fno == 1)
     {
         const uint64_t bytes = uint64_t(s[2]) * 2048;
-        g_movie.data.assign(size_t(bytes), 0);
+        if (g_movie.data.file)
+            g_movie.data.file->dropped = true; // (its loader stops after the piece it is reading)
+        auto f = std::make_shared<MovieFile>();
+        g_movie.data.file = f;
         g_movie.pos = 0;
         g_movie.restLen = 0;
         g_movie.loop = (s[0] & 0x10) != 0;
-        const bool ok = g_open && bytes && g_iso.Read(uint64_t(s[1]) * 2048, g_movie.data.data(), size_t(bytes));
-        Log("mpg: open flags %X sector %u (%u sectors)%s, starts %02X %02X %02X %02X", s[0], s[1], s[2], ok ? "" : " FAILED",
-            bytes ? g_movie.data[0] : 0, bytes > 1 ? g_movie.data[1] : 0, bytes > 2 ? g_movie.data[2] : 0, bytes > 3 ? g_movie.data[3] : 0);
-        if (!ok)
-            g_movie.data.clear();
-        if (const char* cut = getenv("GT4_MOVIE_CUT"); cut && !g_movie.loop) // test runs: end a one-shot movie after N MB
-            g_movie.data.resize(std::min(g_movie.data.size(), size_t(atoi(cut)) << 20));
-        MovieAudioOpen(g_movie.data, g_movie.loop);
+        if (g_open && bytes)
+        {
+            f->bytes.reset(new uint8_t[size_t(bytes)]);
+            f->size = size_t(bytes);
+        }
+        MovieAudioOpen(nullptr, g_movie.loop);
+        const uint64_t at = uint64_t(s[1]) * 2048;
+        if (g_movie.loop && f->size)
+            std::thread([f, at] { MovieLoad(f, at, true); }).detach();
+        else if (f->size) // (one with a soundtrack: that starts with the first chunk, so it is read and decoded first)
+        {
+            if (const char* cut = getenv("GT4_MOVIE_CUT")) // test runs: end a one-shot movie after N MB
+                f->size = std::min(f->size, size_t(atoi(cut)) << 20);
+            MovieLoad(f, at, false);
+        }
+        const bool ok = f->size && f->ready >= 4; // (a clip still on its way is not waited for)
+        const uint8_t* b = f->bytes.get();
+        Log("mpg: open flags %X sector %u (%u sectors)%s, starts %02X %02X %02X %02X", s[0], s[1], s[2], ok ? "" : g_movie.loop && f->size ? ", loading" : " FAILED",
+            ok ? b[0] : 0, ok ? b[1] : 0, ok ? b[2] : 0, ok ? b[3] : 0);
         return 0;
     }
     if (fno == 2)

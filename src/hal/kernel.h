@@ -14,8 +14,15 @@ constexpr int kIntcGs = 0, kIntcSbus = 1, kIntcVblankStart = 2, kIntcVblankEnd =
 // leaves the others at least 4 cores. Off by default: the render thread then fell behind the
 // pictures VU1 made, and fewer were shown (GPU "pictures in 5 s"), not more.
 void OwnCore(int rank);
+// One of the threads a race keeps busy (the game's, VIF1's, VU1's, the two GS ones, the renderer's) calls this:
+// it then runs on the first logical processor of any core, so no two of them share a core through SMT.
+// Windows mostly spreads them by itself, and then nothing changes; at times it keeps four of them on two
+// cores for a whole run with the rest idle (a Ryzen 5800X: 145 pictures a second for 206). They stay free to
+// move, so another program's busy core is left alone. With fewer than 6 cores nothing is set. GT4_SPREAD=0: off.
+void BusyThread();
 void KernelPoll(); // a game thread busy on a device: take pending interrupts now, as the EE would
 bool IntcEnabled(int cause); // the cause's INTC mask bit (EnableIntc / DisableIntc)
+bool DmacPending(); // a DMAC interrupt raised and not handled yet
 void KernelBarrier(); // returns once no interrupt handler or kernel call is in progress
 void RaiseIntc(int cause); // from a device thread: the game's INTC handlers run at the next kernel entry or tick
 

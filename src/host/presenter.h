@@ -53,6 +53,10 @@ void PresenterGpuSectionsLog();
 void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices, uint32_t fbp = 0, uint32_t tbp = 0, uint32_t pipeline = 0, uint32_t w = 0,
                    uint32_t h = 0);
 void PresenterPaceLog(); // GT4_PROF: the time between presents
+// GT4_FRAMELOG=file.csv: a line for every picture of an uncapped race (tools/framelog.py reads it)
+struct FrameLogLine { uint64_t n = 0; int64_t start = 0, end = 0, world = 0, closed = 0, taken = 0; uint32_t prims = 0, merged = 0, first = 0; };
+bool PresenterFrameLogOn();
+void PresenterFrameLog(const FrameLogLine& line); // the picture PresenterBeginFrame starts next
 // the GPU time of the last picture retired
 double PresenterLastGpuMs();
 // F9 pressed since the last call (the renderer's picture capture: GT4_SHOT_SEQ's, on demand)

@@ -14,6 +14,7 @@ void Vif1RefSource(uint32_t addr, uint32_t qwc);
 void Vif1RefSourceNow(uint32_t addr, uint32_t qwc); // on the VU1 thread (src/hal/gif.cpp VuThread)
 void Vif1RefSourceGet(uint32_t& addr, uint32_t& qwc); // this thread's (GT4_VU_WORKERS)
 void Vif1BatchStart(uint32_t entry); // MSCAL (not MSCNT) // IMAGE-mode chunks PATH3 has carried so far (counted as queued)
+void Vif1Chain(bool on); // the DMA thread starts (ends) a VIF1 chain: its data goes to the VU1 side in batches
 void Vif1Data(const uint8_t* data, uint32_t qwc);
 void Vif1Tag(const uint8_t* upper); // the upper 64 bits of a DMA tag with TTE set
 // A wait of the emulated side on the host (scope object): with GT4_WAIT_LOG=<ms>, logged when it

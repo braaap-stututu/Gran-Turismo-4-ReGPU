@@ -1,7 +1,11 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #include "iso9660.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 
 #include "host/log.h"
@@ -22,22 +26,55 @@ bool SameName(const std::string& a, const std::string& b)
 IsoImage::~IsoImage()
 {
     if (file_)
-        fclose(file_);
+        CloseHandle(file_);
+    if (behind_)
+        CloseHandle(behind_);
 }
 
+static bool ReadAt(void* file, uint64_t offset, void* out, size_t size)
+{
+    // (an offset of its own with every read: no shared file position, so any thread may read)
+    uint8_t* to = static_cast<uint8_t*>(out);
+    while (file && size)
+    {
+        OVERLAPPED at = {};
+        at.Offset = DWORD(offset), at.OffsetHigh = DWORD(offset >> 32);
+        DWORD got = 0;
+        if (!ReadFile(file, to, DWORD(std::min<size_t>(size, 64u << 20)), &got, &at) || !got)
+            return false;
+        to += got, offset += got, size -= got;
+    }
+    return file != nullptr;
+}
 bool IsoImage::Read(uint64_t offset, void* out, size_t size)
 {
-    return _fseeki64(file_, int64_t(offset), SEEK_SET) == 0 && fread(out, 1, size, file_) == size;
+    // GT4_DISC_LOG=ms (test runs): reads that take that long, which hold the game's threads up
+    static const double ms = getenv("GT4_DISC_LOG") ? atof(getenv("GT4_DISC_LOG")) : 0.0;
+    if (ms <= 0.0)
+        return ReadAt(file_, offset, out, size);
+    LARGE_INTEGER f, a, b;
+    QueryPerformanceFrequency(&f), QueryPerformanceCounter(&a);
+    const bool ok = ReadAt(file_, offset, out, size);
+    QueryPerformanceCounter(&b);
+    if (const double took = double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart); took >= ms)
+        Log("disc: %zu KB at sector %llu took %.1f ms", size / 1024, (unsigned long long)(offset / 2048), took);
+    return ok;
 }
+bool IsoImage::ReadBehind(uint64_t offset, void* out, size_t size) { return ReadAt(behind_ ? behind_ : file_, offset, out, size); }
 
 bool IsoImage::Open(const std::filesystem::path& path)
 {
-    file_ = _wfopen(path.c_str(), L"rb");
+    const auto open = [&](DWORD flags) {
+        const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, flags, nullptr);
+        return h == INVALID_HANDLE_VALUE ? nullptr : h;
+    };
+    file_ = open(FILE_ATTRIBUTE_NORMAL);
     if (!file_)
     {
         Log("iso: cannot open %s", path.string().c_str());
         return false;
     }
+    behind_ = open(FILE_FLAG_SEQUENTIAL_SCAN);
     uint8_t pvd[kSector];
     if (!Read(16ull * kSector, pvd, kSector) || pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0)
     {

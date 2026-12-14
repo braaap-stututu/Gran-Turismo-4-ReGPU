@@ -110,6 +110,7 @@ void CollectRefs(uint32_t tadr, int sp, bool tie)
 
 std::atomic<bool> g_run{ true };
 std::atomic<uint64_t> g_transfers{ 0 };
+std::atomic<bool> g_vif1AtIrq{ false }; // VIF1's chain stopped at an interrupt tag: before a readback (GsLampFinish)
 
 // GIF arbitration between PATH2 (VIF1 DIRECT) and PATH3 (channel 2). PATH2 has priority at packet
 // boundaries, and GT4 leans on it: a VIF1 interrupt (FLUSH with the i bit) has the handler send
@@ -159,15 +160,17 @@ void RunChannelLocked(int ch)
 {
     const uint32_t base = kChannelBase[ch];
     const uint32_t chcr = Reg(base + CHCR);
+    if (ch == 1)
+        g_vif1AtIrq = false;
     const int mode = (chcr >> 2) & 3;
     const bool tte = (chcr >> 6) & 1;
     // whether this PATH3 transfer uploads a texture: GifPath3 counts its IMAGE data as it queues it
+    bool atIrq = false;
     const bool watchUploads = ch == 2 && g_vifStalled;
     const uint64_t uploadsBefore = watchUploads ? hal::GifPath3Images() : 0;
     if (ch == 1 && (Reg(0x10003C00) & 0x800000)) // VIF1 STAT.FDR: the GS's local -> host data comes back to memory
     {
         const uint32_t qwc = Reg(base + QWC) & 0xFFFF;
-        hal::GsDrain(); // the transfer setup (BITBLTBUF, TRXDIR) went through the GS queue
         if (uint8_t* dst = const_cast<uint8_t*>(Source(Reg(base + MADR), false)))
         {
             hal::GsReadback(dst, qwc);
@@ -195,7 +198,7 @@ void RunChannelLocked(int ch)
             Reg(base + QWC) = 0;
         }
         if (ch == 1)
-            CollectRefs(tadr, sp, (chcr >> 7) & 1);
+            CollectRefs(tadr, sp, (chcr >> 7) & 1), hal::Vif1Chain(true);
         for (int guard = 0; guard < 1 << 20; guard++)
         {
             const uint8_t* tagp = Source(tadr, false);
@@ -246,10 +249,13 @@ void RunChannelLocked(int ch)
             if (ch == 1 && isRef)
                 g_refDone.fetch_add(1, std::memory_order_release);
             if (end || (irq && ((chcr >> 7) & 1)))
+            {
+                atIrq = ch == 1 && !end;
                 break;
+            }
         }
         if (ch == 1)
-            g_refCount.store(0, std::memory_order_release);
+            g_refCount.store(0, std::memory_order_release), hal::Vif1Chain(false);
         Reg(base + TADR) = tadr;
         Reg(base + QWC) = 0;
     }
@@ -265,11 +271,14 @@ void RunChannelLocked(int ch)
     hal::DmacStatusRaise(1u << ch);     // CIS
     g_transfers++;
     hal::RaiseDmac(ch);
+    if (atIrq)
+        g_vif1AtIrq = true;
 }
 
 DWORD WINAPI DmacThread(void*)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    hal::BusyThread();
     unsigned idle = 0;
     while (g_run)
     {
@@ -285,6 +294,12 @@ DWORD WINAPI DmacThread(void*)
                 RunChannel(ch);
                 any = true;
             }
+        }
+        // a chain stopped for the light flares' test, its handler and PATH3's run: no wait for the GS
+        if (!any && g_vif1AtIrq && !hal::DmacPending() && !(Reg(kChannelBase[2] + CHCR) & 0x100))
+        {
+            g_vif1AtIrq = false;
+            hal::GsLampFinish();
         }
         // spin briefly after activity, then sleep: transfers come in bursts each frame
         if (any)
@@ -304,10 +319,26 @@ void DmacStart()
 }
 void DmacIdle(unsigned& spins)
 {
+    // in a race: awake for up to a millisecond. The "100 us" timer below wakes after some 0.6 ms, and a
+    // picture's display list stops some 170 times for a texture: each wait past the first spins cost that
+    static const int64_t awake = int64_t((getenv("GT4_DMA_AWAKE") ? atof(getenv("GT4_DMA_AWAKE")) : 1.0) * 1e6);
+    thread_local int64_t since = 0;
     if (++spins <= 2000)
     {
+        since = 0;
         YieldProcessor();
         return;
+    }
+    if (const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count(); awake && now - HfrRaceAt() < 100000000)
+    {
+        if (!since)
+            since = now;
+        if (now - since < awake)
+        {
+            for (int i = 0; i < 8; i++)
+                YieldProcessor();
+            return;
+        }
     }
     thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER due;

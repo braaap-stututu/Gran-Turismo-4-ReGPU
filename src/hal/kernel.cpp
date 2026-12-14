@@ -245,8 +245,24 @@ void Reschedule(int self)
         static const bool schedLog = getenv("GT4_SCHED_LOG") != nullptr;
         if (schedLog) Log("sched: thread %d waits (current %d, depth %d)", self, g_current, depth);
         UnlockAll(depth);
+        static const double waitLog = getenv("GT4_EE_WAITS") ? atof(getenv("GT4_EE_WAITS")) : 0.0;
+        const auto w0 = std::chrono::steady_clock::now();
+        const int waitType = me->waitType, waitId = me->waitId;
         WaitForSingleObject(me->event, INFINITE);
         RelockAll(depth);
+        // GT4_EE_WAITS=ms (test): the game threads' waits that long or longer, what for and who asked
+        if (waitLog > 0)
+            if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count(); ms >= waitLog)
+            {
+                // (return addresses up the stack, stale ones among them)
+                char by[260] = "";
+                const uint32_t* sp = reinterpret_cast<const uint32_t*>(_AddressOfReturnAddress());
+                const uint32_t* const top = reinterpret_cast<const uint32_t*>(reinterpret_cast<const NT_TIB*>(NtCurrentTeb())->StackBase);
+                for (int i = 0, o = 0, n = 0; i < 400 && sp + i < top && n < 24; i++)
+                    if (sp[i] > 0x60001008 && sp[i] < 0x60790000 && reinterpret_cast<const uint8_t*>(uintptr_t(sp[i]))[-5] == 0xE8)
+                        o += snprintf(by + o, sizeof by - size_t(o), " %x", sp[i]), n++;
+                Log("eewait: thread %d %.2f ms, type %d id %d, woke with %d, by%s", self, ms, waitType, waitId, next, by);
+            }
         if (schedLog) Log("sched: thread %d woke (current %d)", self, g_current);
         if (g_current == self && g_threads[self].status == kRun)
             return;
@@ -525,6 +541,7 @@ int CreateThreadK(const ThreadParam* p)
 
 DWORD WINAPI ThreadMain(void* param)
 {
+    hal::BusyThread(); // (the game's threads run one at a time: together one busy thread)
     gt4_fpe_thread_init();
     // room for the crash handler's log after a stack overflow (else a second fault ends the process unlogged)
     ULONG guarantee = 64 * 1024;
@@ -1133,17 +1150,63 @@ extern "C" void gt4_sif_complete(uint32_t fn, uint32_t arg)
     g_sifDone.emplace_back(fn, arg);
 }
 
+// The interrupts a picture's display list stops for: VIF1's (a texture comes next), the GS's and the
+// transfers' ends of VIF1 and the GIF. A race picture has some 170 such stops. With the CPU idle the
+// raising thread runs the handler at once, but a game thread that was computing took them at its next
+// kernel call only: half a millisecond to 5 ms each time, about 4 ms a picture with 16 cars, all of it
+// with VIF1 stopped (and the game then waiting for VIF1). So the game's code looks at gt4_irq_gfx in
+// its divisions and square roots (src/game/runtime/ee_float.c) and model drawing, and takes them
+// there, as the EE would at any instruction. Only these, and no thread switch: a thread one of them
+// wakes still waits for the next kernel call. GT4_IRQ_POLL=0: the old way.
+extern "C" volatile unsigned gt4_irq_gfx = 0;
+constexpr uint32_t kGfxIntc = 1u << hal::kIntcGs | 1u << hal::kIntcVif1, kGfxDmac = 1u << 1 | 1u << 2;
+static const bool g_irqPoll = !getenv("GT4_IRQ_POLL") || atoi(getenv("GT4_IRQ_POLL")) != 0;
+extern "C" void gt4_irq_take(void)
+{
+    KLock lock;
+    if (!g_current || g_inHandler || g_threads[g_current].hostTid != GetCurrentThreadId() || InterruptsOff())
+    {
+        gt4_irq_gfx = 0; // (not here: the next kernel call has them)
+        return;
+    }
+    gt4_irq_gfx = 0;
+    if (const uint32_t c = g_pendingIntc & kGfxIntc)
+    {
+        g_pendingIntc &= ~c;
+        RunHandlers(c);
+    }
+    if (const uint32_t c = g_pendingDmac & kGfxDmac)
+    {
+        g_pendingDmac &= ~c;
+        RunDmacHandlers(c);
+    }
+}
+
 namespace hal
 {
 void RaiseDmac(int channel)
 {
     KLock lock;
     g_pendingDmac |= 1u << channel;
-    if (g_current == 0)
+    if (g_current == 0 && g_irqPoll && !g_inHandler && (kGfxDmac >> channel & 1))
+    {
+        // idle CPU: here and now, as RaiseIntc does VIF1's
+        RunDmacHandlers(std::exchange(g_pendingDmac, 0));
+        if (g_current == 0 && PickReady())
+            Reschedule(0);
+    }
+    else if (g_current == 0)
         SetEvent(g_idleEvent); // idle CPU: let the timer thread run the handler now
+    else if (g_irqPoll && (kGfxDmac >> channel & 1))
+        gt4_irq_gfx = 1;
 }
 
 void KernelBarrier() { KLock lock; }
+bool DmacPending()
+{
+    KLock lock;
+    return g_pendingDmac != 0 || g_inHandler;
+}
 bool IntcEnabled(int cause) { return (g_intcMask >> cause) & 1; }
 
 uint32_t ThreadFuncOfHost(unsigned long tid)
@@ -1193,7 +1256,11 @@ void RaiseIntc(int cause)
     KLock lock;
     g_pendingIntc |= 1u << cause;
     if (g_current != 0)
+    {
+        if (g_irqPoll && (kGfxIntc >> cause & 1))
+            gt4_irq_gfx = 1;
         return;
+    }
     // idle CPU: the raising thread runs the handlers as the timer thread would (VIF1's come some
     // 80 times a picture, its DMA waiting on each: a wake-up of the timer thread for every one
     // was a tenth of the VIF1 thread's time); others go to the timer thread
@@ -1216,6 +1283,51 @@ std::chrono::steady_clock::time_point LastVblankTime()
     return g_vblankAt;
 }
 double GameSeconds() { return double(g_vsyncs) / 59.94; }
+
+void BusyThread()
+{
+    static const std::vector<ULONG> first = [] {
+        std::vector<ULONG> ids;
+        if (const char* e = getenv("GT4_SPREAD"), *w = getenv("GT4_VU_WORKERS"); (e && !atoi(e)) || (!e && w && atoi(w) == 2)) // (two more busy threads: they need the cores' second halves)
+            return ids;
+        ULONG len = 0;
+        GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+        std::vector<uint8_t> buf(len);
+        if (!len || !GetSystemCpuSetInformation(reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buf.data()), len, &len, GetCurrentProcess(), 0))
+            return ids;
+        struct Core { ULONG id; BYTE core, cls; };
+        std::vector<Core> cores;
+        BYTE best = 0;
+        size_t logical = 0;
+        for (ULONG at = 0; at < len;)
+        {
+            const auto* i = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + at);
+            at += i->Size;
+            if (i->Type != CpuSetInformation || i->CpuSet.Group != 0 || (i->CpuSet.Allocated && !i->CpuSet.AllocatedToTargetProcess))
+                continue;
+            logical++;
+            best = std::max(best, i->CpuSet.EfficiencyClass);
+            if (std::find_if(cores.begin(), cores.end(), [&](const Core& c) { return c.core == i->CpuSet.CoreIndex; }) == cores.end())
+                cores.push_back({ i->CpuSet.Id, i->CpuSet.CoreIndex, i->CpuSet.EfficiencyClass });
+        }
+        // (a processor with slower cores too: the fast ones alone when there are enough)
+        const size_t fast = size_t(std::count_if(cores.begin(), cores.end(), [&](const Core& c) { return c.cls == best; }));
+        for (const Core& c : cores)
+            if (fast < 6 || c.cls == best)
+                ids.push_back(c.id);
+        if (const char* e = getenv("GT4_OWN_CORES"); e && ids.size() > 6)
+            ids.resize(ids.size() - std::min<size_t>(ids.size() - 5, size_t(atoi(e)))); // (OwnCore takes the last ones)
+        // GT4_SPREAD=n (test): as on a processor with n cores (run it with their affinity)
+        if (const char* e = getenv("GT4_SPREAD"); e && atoi(e) > 1 && ids.size() > size_t(atoi(e)))
+            ids.resize(size_t(atoi(e)));
+        if (ids.size() < 6 || logical == cores.size()) // (too few, or no SMT to keep apart)
+            ids.clear();
+        Log("cores: %zu, %zu logical; the busy threads each on a core of %zu", cores.size(), logical, ids.size());
+        return ids;
+    }();
+    if (!first.empty())
+        SetThreadSelectedCpuSets(GetCurrentThread(), first.data(), ULONG(first.size()));
+}
 
 void OwnCore(int rank)
 {

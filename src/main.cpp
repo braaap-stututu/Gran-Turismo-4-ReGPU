@@ -771,8 +771,31 @@ void ProfCount(const CONTEXT& c, DWORD tid = 0)
     if (eip < 0x60001000 || eip >= 0x64000000)
     {
         g_profWait++;
-        g_profTotal++;
-        return;
+        // GT4_PROF_WAIT=k: counted at the k-th exe return address up its stack (1: the first), tagged "w"
+        static const int up = getenv("GT4_PROF_WAIT") ? atoi(getenv("GT4_PROF_WAIT")) : 0;
+        eip = 0;
+        int left = up;
+        static DWORD stack[256];
+        SIZE_T got = 0;
+        if (left > 0 && !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), stack, sizeof stack, &got))
+            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), stack, 4096 - (c.Esp & 4095) < sizeof stack ? 4096 - (c.Esp & 4095) : 64, &got);
+        for (size_t j = 0; left > 0 && j < got / 4; j++)
+        {
+            const DWORD r = stack[j];
+            uint8_t at[6];
+            SIZE_T n = 0;
+            if (r < 0x60001005 || r >= 0x64000000 || !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(r - 6)), at, 6, &n))
+                continue;
+            const uint8_t* b = at + 6;
+            if ((b[-5] == 0xE8 || b[-6] == 0xFF || b[-2] == 0xFF || b[-3] == 0xFF) && !--left)
+                eip = r;
+        }
+        if (!eip)
+        {
+            g_profTotal++;
+            return;
+        }
+        eip |= 0x80000000u;
     }
     g_profTotal++;
     // per thread: the dump names the thread, so the game thread's share reads apart from the GS thread's

@@ -723,6 +723,7 @@ static void NotePaced(std::chrono::steady_clock::time_point t0)
 // GPU time per picture, summed until PresenterGpuStats takes it
 static double g_gpuMsSum = 0, g_gpuMsMax = 0, g_waitMsSum = 0;
 static unsigned g_gpuN = 0;
+static double g_frameWaitMs = 0; // this frame's wait for its back buffer
 static double g_lastGpuMs = 0;
 // every picture's GPU time and count so far (PresenterGpuBusy: the high frame rate loop's load)
 static std::atomic<uint64_t> g_gpuBusyUs{ 0 }, g_gpuShown{ 0 };
@@ -829,6 +830,49 @@ void PresenterGpuSectionsLog()
     g_sectionCount = 0, g_sectionPictures = 0;
 }
 
+// GT4_FRAMELOG: each picture's line, finished when its buffer comes round again (its GPU times are in by then)
+static struct { FrameLogLine line; int64_t present = 0; double waitMs = 0; bool on = false; } g_flog[kBuffers], g_flogNext;
+bool PresenterFrameLogOn()
+{
+    static const bool on = getenv("GT4_FRAMELOG") != nullptr;
+    return on;
+}
+void PresenterFrameLog(const FrameLogLine& line) { g_flogNext.line = line, g_flogNext.on = true; }
+static void FrameLogWrite(UINT index, uint64_t gpuA, uint64_t gpuB)
+{
+    auto& f = g_flog[index];
+    if (!f.on)
+        return;
+    f.on = false;
+    static HANDLE file = CreateFileA(getenv("GT4_FRAMELOG"), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+    static char buf[1 << 15];
+    static int used = 0;
+    static const int64_t base = f.line.start;
+    // the GPU's clock to steady_clock (QueryPerformanceCounter's), again now and then
+    static UINT64 gpuAt = 0, cpuAt = 0;
+    static double qpcNs = 0;
+    static unsigned n = 0;
+    if (n++ % 256 == 0)
+    {
+        LARGE_INTEGER q;
+        QueryPerformanceFrequency(&q);
+        qpcNs = 1e9 / double(q.QuadPart);
+        g_p.queue->GetClockCalibration(&gpuAt, &cpuAt);
+    }
+    const auto ms = [](int64_t ns) { return double(ns - base) * 1e-6; };
+    const auto gpuMs = [&](uint64_t t) { return (double(cpuAt) * qpcNs - double(base)) * 1e-6 + double(int64_t(t - gpuAt)) * g_p.tickMs; };
+    if (!used)
+        used = snprintf(buf, sizeof buf, n == 1 ? "n,first,merged,prims,start,end,world,closed,taken,present,gpustart,gpuend,wait\n" : "");
+    used += snprintf(buf + used, sizeof buf - size_t(used), "%llu,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", (unsigned long long)f.line.n, f.line.first, f.line.merged,
+                     f.line.prims, ms(f.line.start), ms(f.line.end), ms(f.line.world), ms(f.line.closed), ms(f.line.taken), ms(f.present), gpuMs(gpuA), gpuMs(gpuB), f.waitMs);
+    if (used > int(sizeof buf) - 512)
+    {
+        DWORD wrote;
+        WriteFile(file, buf, DWORD(used), &wrote, nullptr);
+        used = 0;
+    }
+}
+
 // the picture that last used buffer index (retired now): its GPU time; then this one's start
 static void GpuTimeStart(UINT index)
 {
@@ -875,6 +919,8 @@ static void GpuTimeStart(UINT index)
     if (g_p.timed[index])
     {
         const uint64_t a = g_p.timesMapped[2 * index], b = g_p.timesMapped[2 * index + 1];
+        if (PresenterFrameLogOn())
+            FrameLogWrite(index, a, b);
         if (b > a)
         {
             g_lastGpuMs = double(b - a) * g_p.tickMs;
@@ -938,6 +984,7 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
     const UINT index = g_p.swapChain->GetCurrentBackBufferIndex();
     g_frameIndex = index;
     const bool waits = g_p.fence->GetCompletedValue() < g_p.fenceValues[index];
+    g_frameWaitMs = 0;
     g_gpuWaited.store(waits, std::memory_order_relaxed);
     if (waits)
     {
@@ -945,7 +992,8 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
         g_p.fence->SetEventOnCompletion(g_p.fenceValues[index], g_p.fenceEvent);
         WaitForSingleObject(g_p.fenceEvent, INFINITE);
         NotePaced(t0); // (the buffer was still queued for a refresh)
-        g_waitMsSum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        g_frameWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        g_waitMsSum += g_frameWaitMs;
     }
     g_p.allocators[index]->Reset();
     g_p.list->Reset(g_p.allocators[index].Get(), nullptr);
@@ -1032,6 +1080,13 @@ void PresenterEndFrame()
     const bool vsync = s.vsync && IsWindowVisible(g_p.window) && !IsIconic(g_p.window);
     const auto presentT0 = std::chrono::steady_clock::now();
     NotePresentGap(presentT0);
+    if (g_flogNext.on)
+    {
+        g_flog[g_frameIndex] = g_flogNext;
+        g_flog[g_frameIndex].present = std::chrono::duration_cast<std::chrono::nanoseconds>(presentT0.time_since_epoch()).count();
+        g_flog[g_frameIndex].waitMs = g_frameWaitMs;
+        g_flogNext.on = false;
+    }
     if (const HRESULT phr = g_p.swapChain->Present(vsync ? 1 : 0, !vsync && g_p.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET)
         PresenterGpuFailure("presenting a picture", phr);

@@ -586,6 +586,7 @@ struct Renderer
         hal::GsReadbackRect r{};
         UINT pitch = 0, s = 1, sy = 1;
         bool pending = false;
+        std::vector<float> lampAt; // (the light flares' test: GsFrame's)
         ComPtr<ID3D12Resource> picked; // the GS pixels (StartReadbacks' pick at a render scale above 1)
         UINT pickedRtv = 0;
         std::vector<uint32_t> px; // the GS back end's last buffer for this rectangle, filled again next time
@@ -3319,7 +3320,12 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
     // moved half a line it left a black seam along its neighbour for that one picture.
     float dyp = dy;
     const bool flat = fst || (p.v[0].q == p.v[1].q && (p.count < 3 || p.v[1].q == p.v[2].q));
-    if (textured && dy != 0.0f && p.count >= 2 && flat)
+    // Nor one of what was drawn here (a target as the texture): its rows are lines of the frame, the
+    // offset already out of them. The race masks the sky's depth with a copy of the scene onto itself,
+    // and half a line lower on every other step the mask hid the sun from its flare's test: the flare
+    // of a sun at the top of the picture flickered (Twin Ring Motegi East). GT4_FIELD_COPIES=1: as before.
+    static const bool fieldCopies = getenv("GT4_FIELD_COPIES") && atoi(getenv("GT4_FIELD_COPIES")) != 0;
+    if (textured && dy != 0.0f && p.count >= 2 && flat && (r.fbW <= 0.0f || fieldCopies))
     {
         int lo = 0, hi = 0;
         for (int k = 1; k < int(p.count) && k < 3; k++)
@@ -3531,7 +3537,10 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, const hal::GsFrame& f)
 {
     const bool sync = f.sync != 0;
     const UINT s = Scale(), sy = ScaleY();
-    for (const hal::GsReadbackRect& r : hal::GsReadbackRects())
+    std::vector<hal::GsReadbackRect> rects = hal::GsReadbackRects();
+    if (f.lamp.w)
+        rects.push_back(f.lamp);
+    for (const hal::GsReadbackRect& r : rects)
     {
         if ((r.psm != 0 && r.psm != 1 && r.psm != 2 && r.psm != 0x0A) || r.w == 0 || r.h == 0 || r.x + r.w > kTargetW || r.y + r.h > kTargetH ||
             (!sync && std::find(g_r.drawn.begin(), g_r.drawn.end(), r.bp) == g_r.drawn.end()))
@@ -3540,13 +3549,13 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, const hal::GsFrame& f)
         if (it == g_r.targets.end())
             continue;
         auto& slot = g_r.readbacks[g_r.frame];
-        auto rb = std::find_if(slot.begin(), slot.end(), [&](const Renderer::Readback& b) { return b.r == r; });
+        auto rb = std::find_if(slot.begin(), slot.end(), [&](const Renderer::Readback& b) { return b.r == r || (r.Lamp() && b.r.Lamp()); }); // (the flares' test moves about: one buffer)
         if (rb == slot.end())
         {
             slot.emplace_back();
             rb = slot.end() - 1;
-            rb->r = r;
         }
+        rb->r = r;
         // Above scale 1 the GS pixels are picked out on the GPU and only they come back: copied at
         // the render scale, the two 640x224 display fields mirrored every picture were 5 MB each
         // at scale 3, ~0.75 ms a picture of the GPU's time in a race. GT4_READBACK_FULL=1: as before.
@@ -3634,6 +3643,8 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, const hal::GsFrame& f)
             }
         Transition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
         rb->pending = true;
+        if (r.Lamp())
+            rb->lampAt = f.lampAt;
     }
 }
 
@@ -3682,7 +3693,7 @@ void FinishReadbacks()
         rb.buf->Unmap(0, &none);
         if (rb.car)
             KeepCar(rb);
-        hal::GsReadbackDrawn(rb.r, px);
+        hal::GsReadbackDrawn(rb.r, px, rb.lampAt);
     }
 }
 
@@ -4051,6 +4062,8 @@ double InLagNs();
 
 void GsRendererFrame()
 {
+    static const bool spread = (hal::BusyThread(), true); // (this thread runs them all)
+    (void)spread;
     // (the first try says the renderer is coming, so the GS holds the boot's frames for it; one
     // failing and tried again each frame does not, or it would hold the game for good)
     if (!g_r.ready)
@@ -4099,6 +4112,14 @@ void GsRendererFrame()
     g_r.snapGen++;
     if (have) // (a picture with no new frame goes on showing what the last one showed)
         g_r.heldGen = hold ? g_r.snapGen : 0;
+    if (have && f.racePic && PresenterFrameLogOn())
+    {
+        const hal::RacePic r = hal::RacePicture(f.racePic);
+        FrameLogLine l;
+        l.n = f.racePic, l.start = r.start, l.end = r.end, l.world = r.world, l.closed = r.closed, l.first = r.first, l.merged = f.merged, l.prims = uint32_t(f.prims.size());
+        l.taken = std::chrono::duration_cast<std::chrono::nanoseconds>(takenAt.time_since_epoch()).count();
+        PresenterFrameLog(l);
+    }
     DrawPicture(f, have, false, f.displayFb);
     g_r.snapshot = false;
     if (have)
