@@ -256,13 +256,11 @@ extern "C" int GT4_GAME_ABI gt4_fcall(unsigned target, const int* ia, const int*
                     const unsigned* e50 = reinterpret_cast<const unsigned*>(uintptr_t(tab + 0x50));
                     Log("fcall:   object %08X table %08X  +48: %08X %08X  +50: %08X %08X", obj, tab, e48[0], e48[1], e50[0], e50[1]);
                     // call the slot +0x50 getter (func_003D72A0: x, y, z of wheel i) and show its inputs
-                    typedef void(GT4_GAME_ABI* VecFn)(float*, const void*, int, float);
+                    typedef void(GT4_GAME_ABI* VecFn)(float*, const void*, int, int);
                     for (int i = 0; i < 4; i++)
                     {
                         float v[3] = {};
-                        float t;
-                        memcpy(&t, &fa[0], 4);
-                        reinterpret_cast<VecFn>(uintptr_t(e50[1]))(v, reinterpret_cast<const void*>(uintptr_t(obj)), i, t);
+                        reinterpret_cast<VecFn>(uintptr_t(e50[1]))(v, reinterpret_cast<const void*>(uintptr_t(obj)), i, fa[0]);
                         unsigned h[3];
                         memcpy(h, v, 12);
                         const unsigned self = *reinterpret_cast<const unsigned*>(uintptr_t(obj + 4));
@@ -280,23 +278,6 @@ extern "C" int GT4_GAME_ABI gt4_fcall(unsigned target, const int* ia, const int*
                 Log("fcall:   this+0 = %08X (not an object pointer)", obj);
         }
     }
-#if GT4_X64
-    // System V counts integers and floats on their own, as the EE does: every target finds its arguments in
-    // place whatever order it declares them in.
-    typedef int(GT4_GAME_ABI* IntFn64)(int, int, int, int, int, int, int, int, int, int, int, int, float, float, float, float, float, float, float, float);
-    typedef float(GT4_GAME_ABI* FloatFn64)(int, int, int, int, int, int, int, int, int, int, int, int, float, float, float, float, float, float, float, float);
-    float xf[8];
-    memcpy(xf, fa, sizeof xf);
-    if ((sig && sig[0] == 'f') || (nf & 0x100))
-    {
-        const float r = reinterpret_cast<FloatFn64>(uintptr_t(target))(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], ia[6], ia[7], 0, 0, 0, 0, xf[0],
-                                                                        xf[1], xf[2], xf[3], xf[4], xf[5], xf[6], xf[7]);
-        memcpy(f0, &r, 4);
-        return 0;
-    }
-    return reinterpret_cast<IntFn64>(uintptr_t(target))(ia[0], ia[1], ia[2], ia[3], ia[4], ia[5], ia[6], ia[7], 0, 0, 0, 0, xf[0], xf[1], xf[2],
-                                                         xf[3], xf[4], xf[5], xf[6], xf[7]);
-#else
     int argv[12] = {};
     int n = 0, ni = 0, nfl = 0;
     if (!sig && !(nf & 0xFF))
@@ -315,8 +296,8 @@ extern "C" int GT4_GAME_ABI gt4_fcall(unsigned target, const int* ia, const int*
     }
     while (n < 12 && ni < 8)
         argv[n++] = ia[ni++];
-    typedef int (*IntFn)(int, int, int, int, int, int, int, int, int, int, int, int);
-    typedef float (*FloatFn)(int, int, int, int, int, int, int, int, int, int, int, int);
+    typedef int(GT4_GAME_ABI* IntFn)(int, int, int, int, int, int, int, int, int, int, int, int);
+    typedef float(GT4_GAME_ABI* FloatFn)(int, int, int, int, int, int, int, int, int, int, int, int);
     // nf bit 8: the caller reads f0 after the call, so the target returns a float
     if ((sig && sig[0] == 'f') || (nf & 0x100))
     {
@@ -329,7 +310,6 @@ extern "C" int GT4_GAME_ABI gt4_fcall(unsigned target, const int* ia, const int*
                                                              argv[9], argv[10], argv[11]);
     gt4_x87_drop();
     return r;
-#endif
 }
 
 namespace hal

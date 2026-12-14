@@ -9,6 +9,7 @@ ok or the first error, bucketed into categories, so the work can be picked off a
 
 Usage: py -3 tools/port_build.py [--jobs N] [--only SUBSTRING] [--force]
 """
+import functools
 import argparse
 import json
 import os
@@ -103,6 +104,7 @@ def categorize(message):
 X64 = os.environ.get("GT4_ARCH", "x64") == "x64"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import x64_obj  # noqa: E402
+import x64_slots  # noqa: E402
 import x64_varargs  # noqa: E402
 
 VARIADIC = GAME / "variadic.json"
@@ -110,8 +112,15 @@ NAMED = {}
 
 
 def to_x64(text):
-    """The game's i686 IR -> x32 IR, variable arguments packed."""
-    return x64_obj.retarget(x64_varargs.apply(text, x64_varargs.load(VARIADIC), names(), INDIRECT_VA))
+    """The game's i686 IR -> x32 IR, variable arguments packed, the others as 4-byte slots."""
+    text = x64_varargs.apply(text, x64_varargs.load(VARIADIC), names(), INDIRECT_VA)
+    return x64_obj.retarget(x64_slots.apply(text, host_functions()))
+
+
+@functools.cache
+def host_functions():
+    import port_link
+    return port_link.host_names()
 
 
 INDIRECT_VA = []  # calls through pointers to a variadic type: left as they are, listed for review
@@ -246,7 +255,7 @@ def ee_inline_bitcode(target="i686-pc-windows-itanium"):
                            capture_output=True, text=True, errors="replace")
         if X64 and r.returncode == 0:
             ll = tmp.with_suffix(".ll")
-            ll.write_text(x64_obj.retarget(tmp.read_text()))
+            ll.write_text(to_x64(tmp.read_text()))
             r = subprocess.run([str(CLANG), f"--target={x64_obj.TRIPLE}", "-c", "-emit-llvm", "-O2", "-w", "-x", "ir", str(ll), "-o", str(tmp)],
                                capture_output=True, text=True, errors="replace")
             ll.unlink()

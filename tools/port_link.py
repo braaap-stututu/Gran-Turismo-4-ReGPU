@@ -183,7 +183,7 @@ def compile_x64(clang, src, obj, args, ee=False):
     ll = obj.with_suffix(".ll")
     if src.stem.startswith("recomp_gen"):
         import x64_recomp
-        text = x64_recomp.apply(src.read_text(errors="replace"), src.parent)
+        text = x64_recomp.apply(src.read_text(errors="replace"))
         args, src = [*args, f"-I{src.parent}"], obj.with_suffix(".x64.c")
         src.write_text(text)
     rc, out = run([clang, *args, *(port_build.EE_FLAGS if ee else ["-Xclang", "-disable-llvm-passes"]), "-S", "-emit-llvm", str(src), "-o", str(ll)])
