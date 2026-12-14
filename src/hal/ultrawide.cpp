@@ -50,6 +50,19 @@ bool UltrawideFrame(float& squeeze)
     return squeeze < 1.0f && Now() - g_at.load(std::memory_order_relaxed) < 100'000'000;
 }
 
+// The renderer's question, once a shown picture. A hitch can hold a race picture back longer than the time
+// above, and it was then shown 16:9 for a moment: it also counts as a race picture while no more than a few
+// have been shown since the last race draw, however long that took.
+bool UltrawidePicture(float& squeeze)
+{
+    static int64_t last = 0;
+    static int pictures = 0;
+    const int64_t at = g_at.load(std::memory_order_relaxed);
+    pictures = at == last ? std::min(pictures + 1, 1000) : 0;
+    last = at;
+    return UltrawideFrame(squeeze) || (squeeze < 1.0f && at && pictures <= 6);
+}
+
 // GT4's widescreen option (gt4_wide_apply in func_004365B8's override): by the shape of the picture, not
 // the memory card. GT4 starts with it off, and its 4:3 view was then stretched over a 16:9 window. On
 // unless the picture is 4:3 (gt4.ini's aspect, or the window itself). GT4_GAME_WIDE=0/1: a test hook.

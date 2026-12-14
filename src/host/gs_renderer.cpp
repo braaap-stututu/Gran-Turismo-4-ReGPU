@@ -3936,7 +3936,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 void UltrawideHud(hal::GsFrame& f)
 {
     float k = 1.0f;
-    g_r.wide = UltrawideFrame(k);
+    g_r.wide = UltrawidePicture(k);
     if (!g_r.wide)
         return;
     const uint32_t fbp = uint32_t(f.displayFb & 0x1FF) * 32;

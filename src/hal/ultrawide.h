@@ -13,3 +13,5 @@ float UltrawideSqueeze(uint32_t outW, uint32_t outH);
 // Whether a frame the renderer is about to draw is a widened race picture: the race draw widened its
 // projection in the last few pictures. squeeze: the factor it used.
 bool UltrawideFrame(float& squeeze);
+// The same for the picture the renderer is about to show (call it once a picture): a hitch does not end it.
+bool UltrawidePicture(float& squeeze);
