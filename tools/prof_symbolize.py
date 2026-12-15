@@ -21,16 +21,16 @@ for line in open(log, errors='replace'):
         continue
     m = re.match(r'\[\s*([\d.]+)\] prof:\s+(\d+) (w )?\s*([0-9A-F]{8})(?: t(\d+))?$', line.rstrip())
     if m and dumps:
-        dumps[-1][1][(int(m.group(4), 16), m.group(5))] += int(m.group(2))
+        dumps[-1][1][(int(m.group(4), 16), m.group(5), m.group(3))] += int(m.group(2))
 pick = lambda t: next(d for tt, d in dumps if tt >= t)
 if not dumps or dumps[-1][0] < t1:
     sys.exit('no prof dump at or after %g s in %s (run with GT4_PROF set)' % (t1, log))
 win = pick(t1) - pick(t0)
 tot = collections.Counter(); n = 0
-for (a, tid), c in win.items():
+for (a, tid, w), c in win.items():
     if len(sys.argv) > 5 and tid != sys.argv[5]:
         continue
     i = bisect.bisect_right(addrs, a) - 1
-    tot[syms[i][1] if i >= 0 else '?'] += c; n += c
+    tot[('waiting in ' if w else '') + (syms[i][1] if i >= 0 else '?')] += c; n += c
 for s, c in tot.most_common(40):
     print('%6d %5.1f%% %s' % (c, 100.0 * c / n, s))

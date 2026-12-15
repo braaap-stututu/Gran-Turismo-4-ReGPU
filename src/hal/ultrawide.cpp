@@ -53,12 +53,34 @@ bool UltrawideFrame(float& squeeze)
     return squeeze < 1.0f && Now() - g_at.load(std::memory_order_relaxed) < 100'000'000;
 }
 
-// GT4's options applied (func_004365B8's override): the widescreen option as they set it, or as
-// GT4_GAME_WIDE=0/1 says (a test hook for memory cards set the other way).
-extern "C" int gt4_game_wide(int wide)
+// The renderer's question, once a shown picture. A hitch can hold a race picture back longer than the time
+// above, and it was then shown 16:9 for a moment: it also counts as a race picture while no more than a few
+// have been shown since the last race draw, however long that took.
+bool UltrawidePicture(float& squeeze)
+{
+    static int64_t last = 0;
+    static int pictures = 0;
+    const int64_t at = g_at.load(std::memory_order_relaxed);
+    pictures = at == last ? std::min(pictures + 1, 1000) : 0;
+    last = at;
+    return UltrawideFrame(squeeze) || (squeeze < 1.0f && at && pictures <= 6);
+}
+
+// GT4's widescreen option (gt4_wide_apply in func_004365B8's override): by the shape of the picture, not
+// the memory card. GT4 starts with it off, and its 4:3 view was then stretched over a 16:9 window. On
+// unless the picture is 4:3 (gt4.ini's aspect, or the window itself). GT4_GAME_WIDE=0/1: a test hook.
+extern "C" int gt4_game_wide(void)
 {
     static const char* force = getenv("GT4_GAME_WIDE");
-    return force ? (atoi(force) != 0) : wide;
+    if (force)
+        return atoi(force) != 0;
+    uint32_t ow = 0, oh = 0, x, y, w, h;
+    PresenterOutputSize(ow, oh);
+    const Settings& s = GetSettings();
+    if (!ow || !oh)
+        ow = s.width, oh = s.height; // (no window yet)
+    s.PictureRect(ow, oh, x, y, w, h);
+    return float(w) / float(h) >= 1.5f; // (where GT4 itself tells the two apart: func_004390D0)
 }
 
 // The race draw, once a picture: p the projection (the matrix stack's top; PS2 row vectors, so x on
@@ -82,4 +104,14 @@ extern "C" void gt4_wide_projection(float* p, int gameWide)
     if (k >= 1.0f)
         return;
     g_at.store(Now(), std::memory_order_relaxed);
+}
+
+// A width drawn into the world's own picture that the window must not widen (the bumper view's
+// rear-view mirror: its rectangle and its view), by the factor of the picture being drawn. Nothing
+// changes in a picture that was not widened (a split screen race after a widened one).
+extern "C" void gt4_wide_squeeze(float* v)
+{
+    float k;
+    if (UltrawideFrame(k))
+        *v *= k;
 }

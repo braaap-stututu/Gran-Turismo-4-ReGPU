@@ -33,8 +33,10 @@ static void SetContentScale(s32 content, f32 k) {
 /* Port: with the PC mouse, hovering focuses the widget under the pointer, and following that focus
  * would scroll the content (the GT Mode map) out from under it. In mouse mode the content scrolls
  * only while the pointer is near the screen's edges instead, like a PC map. The map sits in a nested
- * root window whose own pointer never moves, so the pointer comes from the mouse's window. */
-static s32 MouseEdgeScroll(struct func_002D3610_arg0 *arg0, s32 root, f32 *outX, f32 *outY) {
+ * root window whose own pointer never moves, so the pointer comes from the mouse's window. A pane
+ * whose focus is elsewhere (the pointer over its empty space, as at the edge of the car settings' parts
+ * page, whose right half is off screen) scrolls only while the pointer is over it (needInside). */
+static s32 MouseEdgeScroll(struct func_002D3610_arg0 *arg0, s32 root, f32 *outX, f32 *outY, s32 needInside) {
     f32 px, py, rx, ry, rw, rh, cx, cy, cw, ch, curX, curY;
     f32 edgeX, edgeY, dx = 0.0f, dy = 0.0f, tx, ty;
     s32 win;
@@ -51,6 +53,8 @@ static s32 MouseEdgeScroll(struct func_002D3610_arg0 *arg0, s32 root, f32 *outX,
     func_0025BAA0(arg0->unkBC, &rx, &ry, &rw, &rh);
     func_0025B500(arg0->unkC0, &cx, &cy, &cw, &ch);
     func_0025B430(arg0->unkC0, &curX, &curY);
+    if (needInside && (px < rx || px > rx + rw || py < ry || py > ry + rh))
+        return 0;
     SetContentScale(arg0->unkC0, 1.0f);
     /* the screen's edges count too: the help bar below the map is outside its view */
     if (px < rx)
@@ -90,11 +94,14 @@ s32 func_002D3610(struct func_002D3610_arg0 *arg0, s32 arg1, s32 arg2) {
     s32 temp_v0;
     s32 temp_v0_2;
 
+    if (gt4_mouse_mode()) {
+        const s32 focusIn = func_00266088(arg0->unkBC) != 0;
+        temp_v0 = mWidget__getRootWindow(arg0);
+        return temp_v0 != 0 ? MouseEdgeScroll(arg0, temp_v0, (f32 *)arg1, (f32 *)arg2, !focusIn) : 0;
+    }
     if (func_00266088(arg0->unkBC) != 0) {
         temp_v0 = mWidget__getRootWindow(arg0);
         if (temp_v0 != 0) {
-            if (gt4_mouse_mode())
-                return MouseEdgeScroll(arg0, temp_v0, (f32 *)arg1, (f32 *)arg2);
             if (arg0->unkC0 != 0)
                 SetContentScale(arg0->unkC0, 1.0f); /* keys again: the map back at its size */
             temp_v0_2 = func_00235C00(temp_v0);

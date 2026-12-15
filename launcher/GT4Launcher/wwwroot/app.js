@@ -137,6 +137,7 @@ $("tabs").onclick = (e) => {
   else if (b.dataset.tab === "report") loadReport()
   else if (b.dataset.tab === "wheel") { refresh(); wheelTab(true) }
   else refresh()
+  if (b.dataset.tab === "enhancements") { gt2Status(""); loadGt2() }
   if (b.dataset.tab !== "wheel") wheelTab(false)
 }
 
@@ -152,8 +153,6 @@ function fill(select, items, value) {
   select.value = String(value)
   if (select.selectedIndex < 0 && select.options.length) select.selectedIndex = select.options.length - 1
 }
-// Sharp UI (the Enhancements page's redrawn menus and PC font) is hidden from the launcher for now
-const SHARP_UI = false
 const fpsName = (f) => f ? f + " fps" : "Unlimited"
 const res = (r) => r.replace("x", " × ")
 
@@ -183,9 +182,9 @@ function render() {
   const free = set.physicsHz > 60 // races run uncapped then, and the high frame rate option is off (gt4_race_free)
   line("Frame rate", `${fpsName(set.maxFps)}, VSync ${set.vsync ? "on" : "off"}${free ? ", uncapped races" : set.frameInterpolation ? ", high frame rate races" : ""}`)
   line("Physics", set.physicsHz === 60 ? "60 Hz (PS2)" : `${set.physicsHz} Hz`)
-  const ui = o.uiUpscale.find((u) => u.value === set.uiUpscale) || o.uiUpscale[0]
-  if (SHARP_UI) line("Sharp UI", ui.value === "off" ? "Off" : `For ${ui.name}${set.uiFont ? ", PC font" : ""}`)
+  line("Sharp UI", set.sharpUi ? "On" : "Off")
   line("Ultracam", set.chaseCamera ? "On" : "Off")
+  line("Race gauge", (o.raceGauges.find((g) => g.value === set.raceGauge) || o.raceGauges[0]).name)
 
   const cl = $("checklist")
   cl.replaceChildren()
@@ -201,13 +200,18 @@ function render() {
   for (const b of $("display").children) b.classList.toggle("on", (b.dataset.full === "1") === set.fullscreen)
   fill($("aspect"), o.aspects, set.aspect)
   fill($("renderScale"), o.renderScale, set.renderScale)
+  fill($("carDetail"), o.carDetails, set.carDetail)
   fill($("maxFps"), o.fps.map((f) => ({ value: f, name: fpsName(f) })), o.fps.includes(set.maxFps) ? set.maxFps : 0)
   const hzName = (h) => h === 60 ? "60 Hz (PS2)" : h + " Hz"
   const hz = o.physicsHz.includes(set.physicsHz) ? o.physicsHz : [...o.physicsHz, set.physicsHz].sort((x, y) => x - y) // a rate set by hand
   fill($("physicsHz"), hz.map((h) => ({ value: h, name: hzName(h) })), set.physicsHz)
   fill($("gridCars"), o.gridCars.map((n) => ({ value: n, name: n === 6 ? "6 cars (GT4's own)" : n + " cars" })), set.gridCars)
+  const laps = o.lapMultipliers.includes(set.lapMultiplier) ? o.lapMultipliers : [...o.lapMultipliers, set.lapMultiplier].sort((x, y) => x - y) // one set by hand
+  fill($("lapMultiplier"), laps.map((m) => ({ value: m, name: m === 1 ? "1x (GT4's own laps)" : m + "x" })), set.lapMultiplier)
+  fill($("startType"), o.startTypes, set.startType)
+  fill($("drivingAids"), o.drivingAids, set.drivingAids)
   if (!o.fps.includes(set.maxFps)) { const x = el("option", "", fpsName(set.maxFps)); x.value = String(set.maxFps); $("maxFps").append(x); $("maxFps").value = String(set.maxFps) }
-  for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "chaseCamera", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "telemetry"]) $(k).classList.toggle("on", !!set[k])
+  for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "telemetry"]) $(k).classList.toggle("on", !!set[k])
   fill($("telemetryFormat"), [{ value: "fm7", name: "Forza Motorsport 7" }, { value: "horizon", name: "Forza Horizon 4 / 5" }], set.telemetryFormat)
   if (document.activeElement !== $("telemetryTarget")) $("telemetryTarget").value = set.telemetryTarget
   for (const id of ["telemetryFormat-field", "telemetryTarget-field"]) $(id).classList.toggle("off", !set.telemetry)
@@ -237,27 +241,32 @@ function render() {
   renderWheel()
 
   // enhancements page
-  const seg = $("uiUpscale")
-  if (seg.children.length !== o.uiUpscale.length) {
-    seg.replaceChildren()
-    for (const u of o.uiUpscale) { const b = el("button", "", u.name); b.dataset.value = u.value; seg.append(b) }
+  const custom = set.stickDeadzoneLeft >= 0 || set.stickDeadzoneRight >= 0 // (one left at auto by hand: shown at the start size)
+  $("stickDeadzones").classList.toggle("on", custom)
+  $("stickDeadzones-sub").textContent = custom ? "Set below, in percent of the stick's travel" : "Off: the usual size for your controller"
+  for (const k of ["stickDeadzoneLeft", "stickDeadzoneRight"]) {
+    const v = set[k] >= 0 ? set[k] : stickDeadzoneStart
+    $(k).disabled = !custom
+    $(k).closest("label").hidden = !custom
+    if (document.activeElement !== $(k)) $(k).value = v
+    $(k + "-v").textContent = set[k] >= 0 ? v + " %" : "auto"
   }
-  for (const b of seg.children) b.classList.toggle("on", b.dataset.value === ui.value)
-  const low = ui.value !== "off" && set.renderScale < ui.scale
-  $("ui-note").textContent = ui.value === "off" ? "Off: the menus and HUD are drawn from the PS2's own art, as on the PS2."
-    : low ? `The internal resolution (${set.renderScale}x) is below what ${ui.name} needs (${ui.scale}x): the sharper art is drawn smaller than it could be.`
-    : `Menus, fonts and the race HUD are drawn ${ui.scale}x larger, for a ${ui.name} display.`
-  const fontFile = /\.(ttf|otf|ttc)$/i.test(set.uiFont || "")
-  const fontName = fontFile ? set.uiFont.split(/[\\/]/).pop() : set.uiFont
-  fill($("uiFont"), [{ value: o.bundledFont, name: `${o.bundledFont} (comes with the port)` }, { value: "", name: "The game's own lettering" }]
-    .concat(set.uiFont && set.uiFont !== o.bundledFont && !o.fonts.includes(set.uiFont) ? [{ value: set.uiFont, name: fontFile ? `File: ${fontName}` : set.uiFont }] : [])
-    .concat(o.fonts.map((f) => ({ value: f, name: f }))), set.uiFont || "")
-  $("uiFont").disabled = ui.value === "off"
-  $("font-pick").disabled = ui.value === "off"
-  $("font-note").textContent = ui.value === "off" ? "Text font needs Sharp UI (1080p or 1440p)."
-    : set.uiFont ? `The game's text is drawn from ${fontName}.` : "Text is the PS2's lettering, redrawn larger."
-  $("ui-match").hidden = !low
-  $("ui-match").textContent = low ? `Match internal resolution (${ui.scale}x)` : "Match internal resolution"
+  const gauges = $("raceGauge")
+  if (gauges.children.length !== o.raceGauges.length)
+    gauges.replaceChildren(...o.raceGauges.map((g) => {
+      const b = el("button", "gauge"), img = el("img")
+      b.dataset.value = g.value
+      b.setAttribute("role", "radio")
+      img.src = `gauge_${g.value}.jpg`
+      img.alt = ""
+      b.append(img, el("span", "gauge-name", g.name), el("span", "gauge-about", g.about))
+      return b
+    }))
+  for (const b of gauges.children) {
+    const on = b.dataset.value === set.raceGauge
+    b.classList.toggle("on", on)
+    b.setAttribute("aria-checked", String(on))
+  }
 
   // settings page
   const kv = (box, rows) => { box.replaceChildren(); for (const [k, v] of rows) box.append(el("div", "k", k), el("div", "v", v)) }
@@ -317,6 +326,7 @@ function markdown(text) {
 // ---- settings changes
 
 let saveTimer = 0
+const stickDeadzoneStart = 15 // where the sliders start when the custom deadzones are turned on
 function change(patch) {
   Object.assign(state.settings, patch)
   render()
@@ -326,11 +336,21 @@ function change(patch) {
 $("resolution").onchange = (e) => change({ resolution: e.target.value })
 $("aspect").onchange = (e) => change({ aspect: e.target.value })
 $("renderScale").onchange = (e) => change({ renderScale: +e.target.value })
+$("carDetail").onchange = (e) => change({ carDetail: e.target.value })
 $("maxFps").onchange = (e) => change({ maxFps: +e.target.value })
 $("physicsHz").onchange = (e) => change({ physicsHz: +e.target.value })
+$("raceGauge").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ raceGauge: b.dataset.value }) }
 $("gridCars").onchange = (e) => change({ gridCars: +e.target.value })
+$("lapMultiplier").onchange = (e) => change({ lapMultiplier: +e.target.value })
+$("startType").onchange = (e) => change({ startType: e.target.value })
+$("drivingAids").onchange = (e) => change({ drivingAids: e.target.value })
+$("stickDeadzones").onclick = () => {
+  const s = state.settings, v = s.stickDeadzoneLeft >= 0 || s.stickDeadzoneRight >= 0 ? -1 : stickDeadzoneStart
+  change({ stickDeadzoneLeft: v, stickDeadzoneRight: v })
+}
+for (const k of ["stickDeadzoneLeft", "stickDeadzoneRight"]) $(k).oninput = (e) => change({ [k]: +e.target.value })
 $("display").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ fullscreen: b.dataset.full === "1" }) }
-for (const k of ["vsync", "frameInterpolation", "clarity", "deflicker", "chaseCamera", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "telemetry"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
+for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "telemetry"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
 $("telemetryFormat").onchange = (e) => change({ telemetryFormat: e.target.value })
 $("telemetryTarget").onchange = (e) => change({ telemetryTarget: e.target.value })
 $("ssLightingStrength").oninput = (e) => change({ ssLightingStrength: +e.target.value })
@@ -340,8 +360,6 @@ $("vibrance").oninput = (e) => change({ vibrance: +e.target.value })
 $("wideGamut").oninput = (e) => change({ wideGamut: +e.target.value })
 $("gt7look").onclick = () => change({ vibrance: 0.3, wideGamut: 0.6 })
 $("hdrPeak").onchange = (e) => change({ hdrPeak: +e.target.value })
-$("uiUpscale").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ uiUpscale: b.dataset.value }) }
-$("uiFont").onchange = (e) => change({ uiFont: e.target.value })
 
 // ---- wheel page
 
@@ -370,11 +388,6 @@ function renderWheel() {
 }
 $("wheel").onchange = (e) => change({ wheel: e.target.value })
 for (const k of ["wheelRotation", "wheelDeadzone", "ffbGain", "ffbConstant", "ffbDamper", "ffbSpring"]) $(k).oninput = (e) => change({ [k]: +e.target.value })
-$("font-pick").onclick = () => guarded(async () => { clearTimeout(saveTimer); await call("save", state.settings); state = await call("font.pick"); render() })
-$("ui-match").onclick = () => {
-  const ui = state.options.uiUpscale.find((u) => u.value === state.settings.uiUpscale)
-  if (ui) change({ renderScale: Math.max(state.settings.renderScale, ui.scale) })
-}
 
 // ---- actions
 
@@ -489,6 +502,8 @@ async function loadSaves() {
 }
 function selectedCard() { return saves && saves.cards.find((x) => x.name === cardSel) }
 function specCard(x) { return (x.specii || (x.speciiActive && !x.active)) && !x.gt4 }
+const CHEATS = { "cheat-money": "money", "cheat-licenses": "licenses", "cheat-arcade": "arcade" }
+function cheatsOn(x) { return !!x.cheats && Object.values(CHEATS).some((k) => x.cheats[k]) }
 function when(d) { return d ? new Date(d).toLocaleString() : "never" }
 // the "Playing" badge: which game plays the card
 function playing(badge, x) {
@@ -508,6 +523,7 @@ function renderSaves() {
     if (x.specii || x.speciiActive) title.append(el("span", "badge-spec", "Spec II"))
     if (x.active) title.append(el("span", "badge-on", x.speciiActive ? "Playing in both" : "Playing"))
     else if (x.speciiActive) title.append(el("span", "badge-on", "Playing in Spec II"))
+    if (cheatsOn(x)) title.append(el("span", "badge-spec", "Cheats"))
     const others = x.saves.length - (x.gt4 ? 1 : 0) - (x.specii ? 1 : 0)
     const what = [x.gt4 && "GT4 save", x.specii && "Spec II save", others > 0 && `${others} other save${others === 1 ? "" : "s"}`].filter(Boolean).join(", ") || "Empty"
     main.append(title, el("div", "meta", `${what} · ${x.bytes ? size(x.bytes) : "0 KB"} · ${x.lastSaved ? "saved " + new Date(x.lastSaved).toLocaleDateString() : "never saved"}`))
@@ -540,6 +556,13 @@ function renderSaves() {
   $("card-delete").disabled = !x || running
   for (const id of ["card-import", "card-import-folder"]) $(id).disabled = running
   $("card-status").textContent = running ? "The game is running: close it to change, delete or restore cards. A card picked now is played next time." : ""
+
+  for (const id in CHEATS) {
+    const on = !!(x && x.cheats && x.cheats[CHEATS[id]])
+    $(id).classList.toggle("on", on)
+    $(id).setAttribute("aria-checked", on)
+    $(id).disabled = !x
+  }
 
   $("card-modal-title").textContent = x ? x.name : "Card"
   for (const id of ["card-backup", "card-export"]) $(id).disabled = !x || !x.bytes
@@ -589,6 +612,11 @@ async function savesCall(cmd, args, done) {
     if (t) toast(t, true)
   })
 }
+for (const id in CHEATS) $(id).onclick = () => {
+  const x = selectedCard(), key = CHEATS[id]
+  if (!x) return
+  return savesCall("saves.cheats", { name: x.name, cheats: { ...x.cheats, [key]: !(x.cheats && x.cheats[key]) } }, saves.running ? "Takes effect the next time the game starts." : "")
+}
 $("card-manage").onclick = () => { $("card-modal").hidden = false }
 $("card-modal-close").onclick = () => { $("card-modal").hidden = true }
 $("card-modal").onclick = (e) => { if (e.target === $("card-modal")) $("card-modal").hidden = true }
@@ -622,6 +650,55 @@ $("card-backups-open").onclick = () => guarded(() => call("saves.open", {}))
 $("card-delete").onclick = async () => {
   if (!await confirmBox("Are you sure you want to delete this card?", `${cardSel}: everything on it is deleted. A backup is made first, so you can restore it from the Backups list.`, "Delete")) return
   await savesCall("saves.delete", { name: cardSel }, "Deleted (a backup was kept).")
+}
+
+// ---- the Enhancements page's sections
+
+$("enh-nav").onclick = (e) => {
+  const b = e.target.closest("button")
+  if (!b) return
+  for (const x of $("enh-nav").querySelectorAll("button")) x.classList.toggle("on", x === b)
+  for (const x of document.querySelectorAll(".enh-body > section")) x.hidden = x.dataset.enh !== b.dataset.enh
+}
+
+// ---- the GT2 music pack, on the Enhancements page (Gt2Music.cs)
+
+let gt2Busy = false
+async function loadGt2() {
+  await guarded(async () => renderGt2(await call("gt2.state")))
+}
+function renderGt2(m) {
+  $("gt2-on").hidden = !m.installed
+  $("gt2-disc").textContent = m.installed || m.incomplete ? m.disc : "Not installed"
+  $("gt2-disc").classList.toggle("missing", !m.installed)
+  $("gt2-pick").textContent = m.installed ? "Install again…" : "Choose and install…"
+  $("gt2-remove").hidden = !m.installed && !m.incomplete
+  if (m.incomplete) gt2Status("Some of the songs are missing from the music folder. Install them again.", "error")
+}
+function gt2Status(text, kind) {
+  $("gt2-status").textContent = text
+  $("gt2-status").className = "status" + (kind ? " " + kind : "")
+}
+async function gt2Task(cmd, doing, done) {
+  if (gt2Busy) return
+  gt2Busy = true
+  for (const b of ["gt2-pick", "gt2-remove"]) $(b).disabled = true
+  gt2Status(doing)
+  try {
+    const m = await call(cmd)
+    gt2Status("")
+    if (m) { renderGt2(m); gt2Status(done + (m.running ? " Restart the game to hear the change." : ""), "done") }
+  } catch (e) {
+    gt2Status(e.message, "error")
+  } finally {
+    gt2Busy = false
+    for (const b of ["gt2-pick", "gt2-remove"]) $(b).disabled = false
+  }
+}
+$("gt2-pick").onclick = () => gt2Task("gt2.install", "Choose your GT2 disc image…", "All nine GT2 songs are installed.")
+$("gt2-remove").onclick = async () => {
+  if (await confirmBox("Remove the GT2 music?", "GT4's menus go back to their own songs. You can install the GT2 songs again from your disc image at any time.", "Remove"))
+    gt2Task("gt2.remove", "", "The GT2 songs are removed.")
 }
 
 // ---- Spec II: its own exe and disc image (SpecII.cs)

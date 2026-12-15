@@ -23,6 +23,10 @@
 #include "hal/memory.h"
 #include "host/log.h"
 
+#if GT4_SPECII
+extern "C" uint8_t* gt4s_low_ram(uint32_t pa); // src/specii/rt/interp.c
+#endif
+
 namespace
 {
 constexpr uint32_t kChannelBase[10] = { 0x10008000, 0x10009000, 0x1000A000, 0x1000B000, 0x1000B400,
@@ -37,6 +41,12 @@ const uint8_t* Source(uint32_t address, bool spr)
     if (spr || (address & 0x70000000) == 0x70000000)
         return reinterpret_cast<const uint8_t*>(uintptr_t(hal::kScratchpad + (address & 0x3FF0)));
     address = hal::RamPhys(address) & ~15u;
+#if GT4_SPECII
+    // The RAM below the executable (0x80000-0xFFFFF), which Spec II leaves free: the Rygar Edition's
+    // headlights keep their GIF packets there. The interpreter, which runs a mod's code, holds it.
+    if (const uint8_t* low = gt4s_low_ram(address))
+        return low;
+#endif
     if (address < hal::kRamFirst)
         return nullptr; // the code region: never a DMA source in this build
     return reinterpret_cast<const uint8_t*>(uintptr_t(address));
@@ -110,6 +120,7 @@ void CollectRefs(uint32_t tadr, int sp, bool tie)
 
 std::atomic<bool> g_run{ true };
 std::atomic<uint64_t> g_transfers{ 0 };
+std::atomic<bool> g_vif1AtIrq{ false }; // VIF1's chain stopped at an interrupt tag: before a readback (GsLampFinish)
 
 // GIF arbitration between PATH2 (VIF1 DIRECT) and PATH3 (channel 2). PATH2 has priority at packet
 // boundaries, and GT4 leans on it: a VIF1 interrupt (FLUSH with the i bit) has the handler send
@@ -175,9 +186,12 @@ void RunChannelLocked(int ch)
 {
     const uint32_t base = kChannelBase[ch];
     const uint32_t chcr = Reg(base + CHCR);
+    if (ch == 1)
+        g_vif1AtIrq = false;
     const int mode = (chcr >> 2) & 3;
     const bool tte = (chcr >> 6) & 1;
     // whether this PATH3 transfer uploads a texture: GifPath3 counts its IMAGE data as it queues it
+    bool atIrq = false;
     const bool watchUploads = ch == 2 && g_vifStalled;
     const uint64_t uploadsBefore = watchUploads ? hal::GifPath3Images() : 0;
     if (ch == 1 && (Reg(0x10003C00) & 0x800000)) // VIF1 STAT.FDR: the GS's local -> host data comes back to memory
@@ -207,8 +221,7 @@ void RunChannelLocked(int ch)
             LARGE_INTEGER d0{}, d1{};
             if (rbLog)
                 QueryPerformanceCounter(&d0);
-            hal::VuStageFlush();
-            hal::GsDrain(); // the transfer setup (BITBLTBUF, TRXDIR) went through the GS queue
+            // (GsReadback drains the GS queues itself, or answers the light flares' test ahead: LampTest)
             if (rbLog)
             {
                 // GT4_RB_LOG: the time the DMA thread waits for the VU1 and GS queues to drain before a readback
@@ -269,7 +282,7 @@ void RunChannelLocked(int ch)
             Reg(base + QWC) = 0;
         }
         if (ch == 1)
-            CollectRefs(tadr, sp, (chcr >> 7) & 1);
+            CollectRefs(tadr, sp, (chcr >> 7) & 1), hal::Vif1Chain(true);
         for (int guard = 0; guard < 1 << 20; guard++)
         {
             const uint8_t* tagp = Source(tadr, false);
@@ -320,10 +333,13 @@ void RunChannelLocked(int ch)
             if (ch == 1 && isRef)
                 g_refDone.fetch_add(1, std::memory_order_release);
             if (end || (irq && ((chcr >> 7) & 1)))
+            {
+                atIrq = ch == 1 && !end;
                 break;
+            }
         }
         if (ch == 1)
-            g_refCount.store(0, std::memory_order_release);
+            g_refCount.store(0, std::memory_order_release), hal::Vif1Chain(false);
         Reg(base + TADR) = tadr;
         Reg(base + QWC) = 0;
     }
@@ -342,12 +358,15 @@ void RunChannelLocked(int ch)
     hal::DmacStatusRaise(1u << ch);     // CIS
     g_transfers++;
     hal::RaiseDmac(ch);
+    if (atIrq)
+        g_vif1AtIrq = true;
 }
 
 DWORD WINAPI DmacThread(void*)
 {
     hal::DmaThreadHere();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    hal::BusyThread();
     unsigned idle = 0;
     while (g_run)
     {
@@ -363,6 +382,12 @@ DWORD WINAPI DmacThread(void*)
                 RunChannel(ch);
                 any = true;
             }
+        }
+        // a chain stopped for the light flares' test, its handler and PATH3's run: no wait for the GS
+        if (!any && g_vif1AtIrq && !hal::DmacPending() && !(Reg(kChannelBase[2] + CHCR) & 0x100))
+        {
+            g_vif1AtIrq = false;
+            hal::GsLampFinish();
         }
         // spin briefly after activity, then sleep: transfers come in bursts each frame
         if (any)
@@ -403,10 +428,26 @@ void DmacIdle(unsigned& spins)
     static const unsigned most = getenv("GT4_DMA_SPINS") ? unsigned(atoi(getenv("GT4_DMA_SPINS"))) : 20000;
     if (g_lazyFlush && spins == 64)
         hal::VuStageFlush(); // (some microseconds with nothing to do: what is staged goes to the VU1 thread)
+    // in a race: awake for up to a millisecond. The "100 us" timer below wakes after some 0.6 ms, and a
+    // picture's display list stops some 170 times for a texture: each wait past the first spins cost that
+    static const int64_t awake = int64_t((getenv("GT4_DMA_AWAKE") ? atof(getenv("GT4_DMA_AWAKE")) : 1.0) * 1e6);
+    thread_local int64_t since = 0;
     if (++spins <= most)
     {
+        since = 0;
         YieldProcessor();
         return;
+    }
+    if (const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count(); awake && now - HfrRaceAt() < 100000000)
+    {
+        if (!since)
+            since = now;
+        if (now - since < awake)
+        {
+            for (int i = 0; i < 8; i++)
+                YieldProcessor();
+            return;
+        }
     }
     if (g_lazyFlush)
         hal::VuStageFlush(); // (never asleep with something staged, whatever GT4_DMA_SPINS is)

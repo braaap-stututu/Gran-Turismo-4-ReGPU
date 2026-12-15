@@ -49,6 +49,7 @@ extern "C" void func_00112E78(Self *self, W *w) {
     struct { Dst v; char pad[80]; } d__gt4buf; /* GT4 port: the callee fills the caller's stack buffer, which may be longer than this struct */
     Dst &d = d__gt4buf.v;
     /* GT4 port: grid > 6 cars: the runner hud keeps names and records for six cars (as func_00111A40) */
+    gt4_grid_note(idx, a + 0x20); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
     if (!(idx >= GT4_GRID_GAME && gt4_grid_on())) {
         func_005A609C(self->s4 + idx * 0x80, func_00445450(a + 0x20));
         func_00445AE8(BASE(q) + 0x20, (s32)((char *)self + idx * 16 + 0x304));

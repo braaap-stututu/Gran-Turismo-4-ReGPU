@@ -23,6 +23,8 @@ extern "C" void func_00114390(char*self,char*other){
  if(owner->list->count>0){
  int sentinel=0x157529ff;
  do{
+  gt4_grid_note(index,(char*)node+0x20); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
+  {char*ed=node->data;gt4_grid_note_time(index,*(unsigned char*)(ed+0x5b6)?*(int*)(ed+0x718):0x157529ff);}
   int row=gt4_grid_row(index,player);
   if(row>=0){
   int*valueSlot=(int*)(self+0x454)+row;char*recordSlot=self+0x304+row*0x10;char*nameSlot=self+4+row*0x80;

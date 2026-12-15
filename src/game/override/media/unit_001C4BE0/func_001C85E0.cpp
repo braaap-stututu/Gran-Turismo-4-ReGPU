@@ -15,7 +15,7 @@ extern "C" void func_003335F0(void *, void *);
 extern "C" void func_00387EF0(void *, s32, s32);
 extern "C" void *func_003B7850(void *);
 extern "C" void func_003BB440(void *, void *);
-extern "C" void RaceInformation__setCourseCode(void *, s32);
+extern "C" void RaceInformation__setCourseCode(void *, long long);
 extern "C" void RaceInformation__setEntryCars(void *, s32);
 extern "C" s32 RaceMachineTestInformation__structor_0(void *);
 extern "C" void RaceMachineTestInformation__structor_1(void *, s32);

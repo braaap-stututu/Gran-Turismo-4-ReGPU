@@ -128,6 +128,74 @@ const char* RemovedReasonText(HRESULT r)
     }
 }
 
+UINT g_frameIndex = 0;
+
+// the draws of the pictures the GPU may still be at, in order (PresenterDraw)
+constexpr UINT kDrawNotes = 8192;
+struct DrawNote
+{
+    int line;
+    uint32_t vertices, fbp, tbp, pipeline;
+    uint16_t w, h;
+};
+struct DrawNotes
+{
+    UINT n = 0;
+    DrawNote d[kDrawNotes];
+};
+DrawNotes g_drawNotes[kBuffers];
+// After a hang (HungLately): the GPU writes the number of each draw as it begins and as it is done here, a pair for
+// each back buffer's picture. Plain memory of ours lent to the GPU: it outlives the device. (DRED's breadcrumbs do
+// the same, but a test can't make them: they are empty unless a driver really hung.)
+volatile uint32_t* g_drawAt = nullptr;
+ComPtr<ID3D12Resource> g_drawAtBuffer;
+ComPtr<ID3D12GraphicsCommandList2> g_drawAtList;
+
+void StartDrawMarks()
+{
+    ComPtr<ID3D12Device3> d3;
+    ComPtr<ID3D12Heap> heap;
+    void* mem = VirtualAlloc(nullptr, 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!mem || FAILED(g_p.device.As(&d3)) || FAILED(g_p.list.As(&g_drawAtList)) || FAILED(d3->OpenExistingHeapFromAddress(mem, IID_PPV_ARGS(&heap))))
+        return;
+    D3D12_RESOURCE_DESC rd{};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = 65536;
+    rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+    rd.SampleDesc.Count = 1;
+    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER;
+    if (FAILED(g_p.device->CreatePlacedResource(heap.Get(), 0, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_drawAtBuffer))))
+        return;
+    g_drawAt = static_cast<volatile uint32_t*>(mem);
+    Log("presenter: the GPU hung here lately: its draws are noted for the log");
+}
+void MarkDraw(UINT value, bool done)
+{
+    const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER w{ g_drawAtBuffer->GetGPUVirtualAddress() + (g_frameIndex * 2 + done) * 4, value };
+    const D3D12_WRITEBUFFERIMMEDIATE_MODE m = done ? D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_OUT : D3D12_WRITEBUFFERIMMEDIATE_MODE_MARKER_IN;
+    g_drawAtList->WriteBufferImmediate(1, &w, &m);
+}
+// the pictures the GPU had not finished, and the draws it was at
+void LogDraws()
+{
+    for (UINT k = 0; g_drawAt && k < kBuffers; k++)
+    {
+        const DrawNotes& f = g_drawNotes[k];
+        const UINT begun = g_drawAt[k * 2], done = g_drawAt[k * 2 + 1];
+        Log("presenter: picture in buffer %u: the GPU began %u of its %u draws and finished %u", k, begun, f.n, done);
+        if (done >= f.n)
+            continue;
+        // (draws run side by side: the one that hung is the first unfinished, or one begun after it)
+        for (UINT i = done > 3 ? done - 3 : 0; i < std::min({ f.n, kDrawNotes, std::max(begun, done) + 3, done + 24 }); i++)
+        {
+            const DrawNote& d = f.d[i];
+            Log("presenter:   draw %u%s: line %d, %u vertices, FBP %u, TBP %u, pipeline %08X, %ux%u", i + 1, i < done ? " (done)" : i < begun ? " (begun)" : "", d.line,
+                d.vertices, d.fbp, d.tbp, d.pipeline, d.w, d.h);
+        }
+    }
+}
+
 // What DRED kept: the GPU page fault's address and, with GT4_DRED=1 (auto-breadcrumbs), the
 // command lists the GPU had not finished.
 void LogDred()
@@ -158,6 +226,31 @@ void LogDred()
             Log("presenter: unfinished command list: %u of %u operations done, next op %d", done, n->BreadcrumbCount, n->pCommandHistory ? int(n->pCommandHistory[done]) : -1);
         }
     }
+}
+
+// gt4_gpu_hang, beside the exe: the GPU hung here in the last two weeks, so this run has the GPU note its
+// draws (StartDrawMarks) and a second hang's log names those it was at.
+std::wstring HangMarkPath()
+{
+    wchar_t path[MAX_PATH];
+    std::wstring w(path, GetModuleFileNameW(nullptr, path, MAX_PATH));
+    return w.substr(0, w.find_last_of(L"\\/") + 1) + L"gt4_gpu_hang";
+}
+bool HungLately()
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(HangMarkPath().c_str(), GetFileExInfoStandard, &a))
+        return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    const auto t = [](const FILETIME& f) { return int64_t(uint64_t(f.dwHighDateTime) << 32 | f.dwLowDateTime); };
+    return t(now) - t(a.ftLastWriteTime) < 14 * 86400 * 10'000'000LL;
+}
+void MarkHang()
+{
+    const HANDLE f = CreateFileW(HangMarkPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
 }
 }
 
@@ -200,6 +293,8 @@ void PresenterGpuFailure(const char* what, long hr)
     {
         Log("presenter: the GPU device was lost while %s (%08lX): %08lX, %s", what, (unsigned long)hr, (unsigned long)reason, RemovedReasonText(reason));
         LogDred();
+        LogDraws();
+        MarkHang();
         Fatal("the graphics driver stopped responding (%08lX, %s). A lower render_scale or an updated graphics driver may help", (unsigned long)reason,
               RemovedReasonText(reason));
     }
@@ -460,6 +555,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SetWindowTextW(hwnd, title);
         return 0;
     }
+    case WM_APP + 2: // PresenterSetFullscreen
+        SetFullscreen(wp != 0);
+        return 0;
     case WM_SYSCHAR:
         if (wp == VK_RETURN)
             return 0; // no beep on Alt+Enter
@@ -574,6 +672,9 @@ void ClearRect(D3D12_CPU_DESCRIPTOR_HANDLE rtv, LONG x, LONG y, LONG w, LONG h, 
 }
 }
 
+bool PresenterIsFullscreen() { return g_p.fullscreen; }
+void PresenterSetFullscreen(bool on) { PostMessageW(g_p.window, WM_APP + 2, on, 0); } // (the window's own thread moves it)
+
 bool PresenterInit()
 {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -604,7 +705,11 @@ bool PresenterInit()
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
         {
             debug->EnableDebugLayer();
-            Log("presenter: D3D12 debug layer on");
+            ComPtr<ID3D12Debug1> gpu; // GT4_D3D12_DEBUG=2: GPU-based validation too (very slow: states and descriptors as the GPU reads them)
+            const bool gbv = atoi(getenv("GT4_D3D12_DEBUG")) == 2 && SUCCEEDED(debug.As(&gpu));
+            if (gbv)
+                gpu->SetEnableGPUBasedValidation(TRUE);
+            Log("presenter: D3D12 debug layer on%s", gbv ? ", with GPU-based validation" : "");
         }
     }
     Check(CreateDXGIFactory2(0, IID_PPV_ARGS(&g_p.factory)), "CreateDXGIFactory2");
@@ -682,6 +787,8 @@ bool PresenterInit()
         Check(g_p.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "CreateCommandAllocator");
     Check(g_p.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_p.allocators[0].Get(), nullptr, IID_PPV_ARGS(&g_p.list)),
         "CreateCommandList");
+    if (HungLately())
+        StartDrawMarks();
     g_p.list->Close();
     Check(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_p.fence)), "CreateFence");
     g_p.fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -714,6 +821,7 @@ bool PresenterPump()
 void PresenterOutputSize(uint32_t& width, uint32_t& height) { width = g_p.width, height = g_p.height; }
 int PresenterTakeWheel(bool horizontal) { return g_wheel[horizontal ? 1 : 0].exchange(0); }
 void* PresenterWindow() { return g_p.window; }
+extern "C" void gt4_quit_game() { PostMessageW(g_p.window, WM_CLOSE, 0, 0); } // the title menu's Quit: as the window's close button
 bool PresenterTakeCapture() { return g_captures.exchange(0) != 0; }
 unsigned PresenterMouseButtons() { return g_mouseButtons; }
 
@@ -809,7 +917,6 @@ extern "C" int gt4_mouse_ui_buttons()
 
 namespace
 {
-UINT g_frameIndex = 0;
 D3D12_RESOURCE_BARRIER g_backBarrier{};
 }
 
@@ -828,6 +935,7 @@ static void NotePaced(std::chrono::steady_clock::time_point t0)
 // GPU time per picture, summed until PresenterGpuStats takes it
 static double g_gpuMsSum = 0, g_gpuMsMax = 0, g_waitMsSum = 0;
 static unsigned g_gpuN = 0;
+static double g_frameWaitMs = 0; // this frame's wait for its back buffer
 static double g_lastGpuMs = 0;
 // every picture's GPU time and count so far (PresenterGpuBusy: the high frame rate loop's load)
 static std::atomic<uint64_t> g_gpuBusyUs{ 0 }, g_gpuShown{ 0 };
@@ -919,6 +1027,19 @@ void PresenterPaceLog()
 }
 
 static UINT g_timedIndex = 0; // (the picture being recorded: GpuTimeStart)
+void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices, uint32_t fbp, uint32_t tbp, uint32_t pipeline, uint32_t w, uint32_t h)
+{
+    DrawNotes& f = g_drawNotes[g_frameIndex];
+    if (f.n < kDrawNotes)
+        f.d[f.n] = { line, vertices, fbp, tbp, pipeline, uint16_t(w), uint16_t(h) };
+    f.n++;
+    if (g_drawAt)
+        MarkDraw(f.n, false);
+    list->DrawInstanced(vertices, 1, 0, 0);
+    if (g_drawAt)
+        MarkDraw(f.n, true);
+}
+
 void PresenterGpuMark(uint32_t tag)
 {
     if (!g_marks)
@@ -968,6 +1089,49 @@ void PresenterGpuSectionsLog()
     g_sectionCount = 0, g_sectionPictures = 0;
 }
 
+// GT4_FRAMELOG: each picture's line, finished when its buffer comes round again (its GPU times are in by then)
+static struct { FrameLogLine line; int64_t present = 0; double waitMs = 0; bool on = false; } g_flog[kBuffers], g_flogNext;
+bool PresenterFrameLogOn()
+{
+    static const bool on = getenv("GT4_FRAMELOG") != nullptr;
+    return on;
+}
+void PresenterFrameLog(const FrameLogLine& line) { g_flogNext.line = line, g_flogNext.on = true; }
+static void FrameLogWrite(UINT index, uint64_t gpuA, uint64_t gpuB)
+{
+    auto& f = g_flog[index];
+    if (!f.on)
+        return;
+    f.on = false;
+    static HANDLE file = CreateFileA(getenv("GT4_FRAMELOG"), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
+    static char buf[1 << 15];
+    static int used = 0;
+    static const int64_t base = f.line.start;
+    // the GPU's clock to steady_clock (QueryPerformanceCounter's), again now and then
+    static UINT64 gpuAt = 0, cpuAt = 0;
+    static double qpcNs = 0;
+    static unsigned n = 0;
+    if (n++ % 256 == 0)
+    {
+        LARGE_INTEGER q;
+        QueryPerformanceFrequency(&q);
+        qpcNs = 1e9 / double(q.QuadPart);
+        g_p.queue->GetClockCalibration(&gpuAt, &cpuAt);
+    }
+    const auto ms = [](int64_t ns) { return double(ns - base) * 1e-6; };
+    const auto gpuMs = [&](uint64_t t) { return (double(cpuAt) * qpcNs - double(base)) * 1e-6 + double(int64_t(t - gpuAt)) * g_p.tickMs; };
+    if (!used)
+        used = snprintf(buf, sizeof buf, n == 1 ? "n,first,merged,prims,start,end,world,closed,taken,present,gpustart,gpuend,wait\n" : "");
+    used += snprintf(buf + used, sizeof buf - size_t(used), "%llu,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f\n", (unsigned long long)f.line.n, f.line.first, f.line.merged,
+                     f.line.prims, ms(f.line.start), ms(f.line.end), ms(f.line.world), ms(f.line.closed), ms(f.line.taken), ms(f.present), gpuMs(gpuA), gpuMs(gpuB), f.waitMs);
+    if (used > int(sizeof buf) - 512)
+    {
+        DWORD wrote;
+        WriteFile(file, buf, DWORD(used), &wrote, nullptr);
+        used = 0;
+    }
+}
+
 // the picture that last used buffer index (retired now): its GPU time; then this one's start
 static void GpuTimeStart(UINT index)
 {
@@ -1015,6 +1179,8 @@ static void GpuTimeStart(UINT index)
     if (g_p.timed[index])
     {
         const uint64_t a = g_p.timesMapped[2 * index], b = g_p.timesMapped[2 * index + 1];
+        if (PresenterFrameLogOn())
+            FrameLogWrite(index, a, b);
         if (b > a)
         {
             g_lastGpuMs = double(b - a) * g_p.tickMs;
@@ -1118,6 +1284,7 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
     {
         g_curExtra = -1;
         const bool waits = g_p.fence->GetCompletedValue() < g_p.fenceValues[index];
+        g_frameWaitMs = 0;
         g_gpuWaited.store(waits, std::memory_order_relaxed);
         if (waits)
         {
@@ -1125,10 +1292,14 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
             g_p.fence->SetEventOnCompletion(g_p.fenceValues[index], g_p.fenceEvent);
             WaitForSingleObject(g_p.fenceEvent, INFINITE);
             NotePaced(t0); // (the buffer was still queued for a refresh)
-            g_waitMsSum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            g_frameWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            g_waitMsSum += g_frameWaitMs;
         }
         g_p.allocators[index]->Reset();
         UseList(index, g_p.allocators[index].Get());
+        g_drawNotes[index].n = 0;
+        if (g_drawAt)
+            g_drawAt[index * 2] = g_drawAt[index * 2 + 1] = 0; // (the GPU is done with this buffer's last picture)
         GpuTimeStart(index);
     }
 
@@ -1292,7 +1463,18 @@ void PresenterEndFrame()
     {
         if (SubmitApart())
             QueueDrain();
+        // GT4_TEST_GPU_LOSS=n: the device goes at the nth picture, which the GPU never starts (what a hang leaves in the
+        // log, without hanging the GPU)
+        static const unsigned lossAt = [] { const char* e = getenv("GT4_TEST_GPU_LOSS"); return e ? unsigned(atoi(e)) : 0u; }();
+        static unsigned pictures = 0;
+        const bool lose = lossAt && ++pictures == lossAt;
+        static ComPtr<ID3D12Fence> never;
+        if (lose && SUCCEEDED(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&never))))
+            g_p.queue->Wait(never.Get(), 1);
         g_p.queue->ExecuteCommandLists(1, lists);
+        if (lose)
+            if (ComPtr<ID3D12Device5> d5; SUCCEEDED(g_p.device.As(&d5)))
+                d5->RemoveDevice();
     }
     const auto signal = [&](UINT64 v) { apartNow ? QueuePush({ nullptr, v, false, 0 }) : void(g_p.queue->Signal(g_p.fence.Get(), v)); };
     PhaseMark("execute");
@@ -1345,6 +1527,13 @@ void PresenterEndFrame()
     const bool vsync = s.vsync && IsWindowVisible(g_p.window) && !IsIconic(g_p.window);
     const auto presentT0 = std::chrono::steady_clock::now();
     NotePresentGap(presentT0);
+    if (g_flogNext.on)
+    {
+        g_flog[g_frameIndex] = g_flogNext;
+        g_flog[g_frameIndex].present = std::chrono::duration_cast<std::chrono::nanoseconds>(presentT0.time_since_epoch()).count();
+        g_flog[g_frameIndex].waitMs = g_frameWaitMs;
+        g_flogNext.on = false;
+    }
     if (apartNow || PresentApart())
     {
         g_p.fenceValues[g_frameIndex] = g_p.nextFence++; // (the picture drawn; the buffer's turn is the present's to say)

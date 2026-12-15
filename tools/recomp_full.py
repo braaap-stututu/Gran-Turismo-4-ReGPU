@@ -68,7 +68,8 @@ from specii_decode import decode, mnemonic  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, "build", "specii")
-CLANG = os.path.join(ROOT, "tools", "llvm", "bin", "clang.exe")
+CLANG = os.environ.get("GT4_CLANG", os.path.join(ROOT, "tools", "llvm", "bin", "clang.exe"))
+EXE = os.environ.get("GT4_TOOL_EXE", ".exe")
 INCDIR = os.path.join(ROOT, "src", "specii")
 
 # data ranges scanned for code pointers (EH landing pads); code ranges come from functions.csv
@@ -1157,12 +1158,12 @@ def link_check(build, log):
     lib = os.path.join(build, "libspecii_gen.lib")
     objs = sorted(os.path.join(objdir, f) for f in os.listdir(objdir) if f.endswith(".o"))
     llvm = os.path.dirname(CLANG)
-    r = subprocess.run([os.path.join(llvm, "llvm-lib.exe"), "/nologo", "/machine:x86", f"/out:{lib}"] + objs, capture_output=True, text=True)
+    r = subprocess.run([os.path.join(llvm, "llvm-lib" + EXE), "/nologo", "/machine:x86", f"/out:{lib}"] + objs, capture_output=True, text=True)
     if r.returncode:
         log("llvm-lib failed: " + r.stderr[:2000])
         return None
     exe = os.path.join(build, "link_check.exe")
-    r = subprocess.run([os.path.join(llvm, "lld-link.exe"), "/nologo", "/machine:x86", "/safeseh:no", "/subsystem:console",
+    r = subprocess.run([os.path.join(llvm, "lld-link" + EXE), "/nologo", "/machine:x86", "/safeseh:no", "/subsystem:console",
                         "/entry:gt4s_link_entry", "/nodefaultlib", "/opt:ref", f"/out:{exe}", lib, "/errorlimit:0"],
                        capture_output=True, text=True)
     undef = sorted(set(re.findall(r"undefined symbol: (\S+)", r.stderr + r.stdout)))
@@ -1237,7 +1238,7 @@ def run(args):
             return 1
         lib = os.path.join(args.build, "gt4specii_gen.lib")
         objs = sorted(os.path.join(objdir, f) for f in os.listdir(objdir) if f.endswith(".o"))
-        r = subprocess.run([os.path.join(os.path.dirname(CLANG), "llvm-lib.exe"), "/nologo", "/machine:x86", f"/out:{lib}"] + objs,
+        r = subprocess.run([os.path.join(os.path.dirname(CLANG), "llvm-lib" + EXE), "/nologo", "/machine:x86", f"/out:{lib}"] + objs,
                            capture_output=True, text=True)
         print(f"host library: {lib} ({len(objs)} objects)" if not r.returncode else "llvm-lib failed: " + r.stderr[:2000])
         return r.returncode

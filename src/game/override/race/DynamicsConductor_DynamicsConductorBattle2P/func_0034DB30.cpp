@@ -88,6 +88,8 @@ unsigned gt4port_phys_serial = 0; /* counts ticks (func_00369DE8 keys its histor
    note theirs here; the replay loaders below set it from the replay's tag
    (no tag: a PS2 replay, 60 Hz). */
 int gt4port_replay_div = 1;
+extern int gt4port_start_used; /* DynamicsConductor__initialize.cpp: the start type this race ran with */
+int gt4port_start_wait = 0; /* the frames a mission still holds the player's car (func_001016E8 runs them at speed) */
 int gt4_phys_div_env(void) throw(); /* hal/phys_trace.cpp: GT4_PHYS_DIV */
 int gt4_phys_car_div_env(void) throw(); /* hal/phys_trace.cpp: GT4_PHYS_AI_FULL=1 keeps every car at the full rate */
 void gt4port_replay_rate_load(const char *replay) throw();
@@ -162,8 +164,8 @@ static void set_dt(Conductor *self, int first, int n) {
    last, _step the frame ticks between its own (func_00369DE8's history). Between the car passes
    (the collision, which sums each car's contacts over the frame's ticks) they are the frame's. */
 int gt4port_phys_step = 1;
-static int g_car_div = 1; /* the computer cars' ticks this frame (= div: all alike) */
-static inline int car_div(int i, int div) { return i == 0 ? div : g_car_div; }
+extern "C" { int gt4port_phys_ai_div = 1; } /* the computer cars' ticks this frame (= div: all alike) */
+static inline int car_div(int i, int div) { return i == 0 ? div : gt4port_phys_ai_div; }
 static inline int car_runs(int i, int k, int div) { return k % (div / car_div(i, div)) == 0; }
 static inline void car_ctx(int i, int k, int div) {
     const int d = car_div(i, div), step = div / d;
@@ -227,9 +229,9 @@ extern "C" void func_0034DB30(Conductor *self, int solitary) {
     if (solitary || div < 1 || func_003C0E78(self->race))
         div = 1;
 
-    g_car_div = div;
+    gt4port_phys_ai_div = div;
     if (self->count > GT4_GRID_GAME && div > 1 && !solitary && gt4_phys_car_div_env())
-        g_car_div = div % 2 == 0 ? 2 : 1;
+        gt4port_phys_ai_div = div % 2 == 0 ? 2 : 1;
     if (func_003C0E78(self->race))
         func_003F1148(self);
     {
@@ -291,6 +293,8 @@ extern "C" void func_0034DB30(Conductor *self, int solitary) {
                     info->active = 0;
                 }
             }
+            if (!solitary && !counting && self->race->course && (unsigned)self->race->course->xCC8 < 2)
+                gt4port_start_wait = COUNTDOWN(self, 0); /* port: driven, the race's own count done */
             /* --- the physics ticks --- */
             for (k = 0; k < div; k++) {
             gt4port_phys_tick = k;
@@ -472,6 +476,13 @@ struct ReplayRateTag {
     int div;
     int check;
 };
+struct ReplayStartTag { /* after the rate's: only for a start the player chose */
+    char magic[8];
+    int start;
+    int check;
+};
+static const char replay_start_magic[8] = {'G', 'T', '4', 'P', 'C', 'S', 'T', 0};
+
 static const char replay_rate_magic[8] = {'G', 'T', '4', 'P', 'C', 'H', 'Z', 0};
 
 extern "C" void gt4port_replay_rate_load(const char *replay) throw() {
@@ -483,9 +494,22 @@ extern "C" void gt4port_replay_rate_load(const char *replay) throw() {
     if (same && t->check == (t->div ^ 0x5A17C0DE) && t->div >= 1 && t->div <= 16)
         div = t->div;
     gt4port_replay_div = div;
+
+    const ReplayStartTag *s = (const ReplayStartTag *)(replay + 0xD8);
+    same = 1;
+    for (int i = 0; i < 8; i++)
+        same &= s->magic[i] == replay_start_magic[i];
+    gt4port_start_used = same && s->check == (s->start ^ 0x5A17C0DE) && (s->start == 1 || s->start == 2) ? s->start : 0;
 }
 
 extern "C" void gt4port_replay_rate_save(char *replay) throw() {
+    if (gt4port_start_used != 0) {
+        ReplayStartTag *s = (ReplayStartTag *)(replay + 0xD8);
+        for (int i = 0; i < 8; i++)
+            s->magic[i] = replay_start_magic[i];
+        s->start = gt4port_start_used;
+        s->check = gt4port_start_used ^ 0x5A17C0DE;
+    }
     if (gt4port_replay_div <= 1)
         return;
     ReplayRateTag *t = (ReplayRateTag *)(replay + 0xC8);

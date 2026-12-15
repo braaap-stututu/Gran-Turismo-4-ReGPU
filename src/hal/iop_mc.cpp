@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "hal/cheats.h"
 #include "hal/iop.h"
 #include "hal/memory.h"
 #include "host/log.h"
@@ -74,6 +75,8 @@ int32_t FreeClusters()
     int64_t rootEntries = 0;
     for (const auto& e : fs::directory_iterator(Root(), ec))
     {
+        if (e.path().filename() == hal::kCheatsFile)
+            continue;
         rootEntries++;
         if (e.is_directory(ec))
         {
@@ -266,12 +269,13 @@ int32_t Write(const uint8_t* s)
     return int32_t(head + rest);
 }
 
+// Seek {fd, port, slot, size, offset, origin, ...}: sceMcSeek (PS2 0x0058DB00) fills fd, +0x10 and +0x14
 int32_t Seek(const uint8_t* s)
 {
     int32_t fd, off, whence;
     memcpy(&fd, s, 4);
-    memcpy(&off, s + 4, 4);
-    memcpy(&whence, s + 8, 4);
+    memcpy(&off, s + 0x10, 4);
+    memcpy(&whence, s + 0x14, 4);
     auto it = g_files.find(fd);
     if (it == g_files.end())
         return kBadFd;
@@ -301,6 +305,8 @@ int32_t GetDir(const PathCall& c)
     for (const auto& e : fs::directory_iterator(hdir, ec))
     {
         const std::string name = e.path().filename().string();
+        if (dir == "/" && name == hal::kCheatsFile)
+            continue;
         if (Match(pat.c_str(), name.c_str()))
             found.push_back({ name, e.path() });
     }
@@ -454,3 +460,5 @@ void McInit()
     RegisterRpcServer(0x80000400, McServ);
 }
 }
+
+std::filesystem::path hal::CardRoot() { return Root(); }

@@ -45,6 +45,7 @@ extern "C" char *func_005A609C(char *, const char *);
 extern "C" void func_00117718(Self *self, W *w) {
     Q *q = (Q *)w->q;
     char *a = BASE(q);
+    gt4_grid_note(*(s32 *)(a + 0x3444), a + 0x20); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
     s32 idx = gt4_grid_row(*(s32 *)(a + 0x3444), *(s32 *)(a + 0x3444)); /* GT4 port: grid > 6 cars: the tables have six rows (gt4_grid_row: a player past the sixth takes the last) */
     s32 one = 1;
     Dst d;

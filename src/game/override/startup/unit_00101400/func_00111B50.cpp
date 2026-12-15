@@ -96,14 +96,17 @@ extern "C" void func_00111B50(Self *self, Race *race) {
         /* GT4 port: grid > 6 cars: a[], b[] and c[] hold six rows; a player past the sixth slot takes the
            last (gt4_grid_row, as func_00111A40 does for the names) */
         s32 idx = gt4_grid_row(e->index, course->grid->entries[0]->index);
-        if (idx < 0) continue;
         ShowRoomCar car;
         car.set(&course->grid->entries[i]->param, 0);
         struct { s32 v; char pad[60]; } out__gt4buf; /* GT4 port: the callee fills a stack buffer here, not one word */
         s32 &out = out__gt4buf.v;
-        self->a[idx] = car.getParam(&out, 0x7073, 0);
-        if (func_004489A0(&info, 3) != 0) self->a[idx] = 0;
-        self->b[idx] = car.getValue(0x6B67);
+        s32 power = car.getParam(&out, 0x7073, 0);
+        if (func_004489A0(&info, 3) != 0) power = 0;
+        s32 weight = car.getValue(0x6B67);
+        gt4_grid_note_stats(e->index, power, weight, param->color0); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
+        if (idx < 0) continue;
+        self->a[idx] = power;
+        self->b[idx] = weight;
         self->c[idx] = param->color0;
     }
     self->f3AC = 0;

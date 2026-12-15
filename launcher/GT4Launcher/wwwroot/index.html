@@ -128,7 +128,7 @@
         <span>Aspect ratio</span>
         <select id="aspect"></select>
       </label>
-      <div class="toggle-row" data-tip="On a display wider than 16:9 (21:9, 32:9), races fill the whole screen: you see more to the sides, and the HUD and race menus stay in the middle at 16:9. Menus and movies stay 16:9 with bars. Needs Fill the screen, and GT4's own widescreen option (Options, Screen) for a 16:9 HUD. Off: races are 16:9 with bars too.">
+      <div class="toggle-row" data-tip="On a display wider than 16:9 (21:9, 32:9), races fill the whole screen: you see more to the sides, and the HUD and race menus stay in the middle at 16:9. Menus and movies stay 16:9 with bars. Needs Fill the screen. Off: races are 16:9 with bars too.">
         <div><div class="toggle-title">Ultrawide races</div><div class="toggle-sub">Wider view, 16:9 HUD</div></div>
         <button class="switch" id="ultrawide" role="switch"></button>
       </div>
@@ -139,6 +139,10 @@
       <label class="field" data-tip="The resolution the game draws at, as a multiple of the PS2's 640 × 448. 3x suits a 1080p or 1440p display; each step needs much more video memory (4x fits a 12 GB card).">
         <span>Internal resolution</span>
         <select id="renderScale"></select>
+      </label>
+      <label class="field" data-tip="GT4 swaps the other cars in a race for simpler models as they get further away, starting about 8 metres from the camera. High keeps the detailed models three times as far, Ultra ten times. The difference is small, and Ultra costs speed with many cars on the grid. Not in Spec II yet.">
+        <span>Car detail in races</span>
+        <select id="carDetail"></select>
       </label>
       <div class="toggle-row" data-tip="The game's full-screen effects use every pixel of the higher resolution, and the picture is filtered to the window instead of point sampled. Off: the PS2's own result, blockier.">
         <div><div class="toggle-title">Clarity</div><div class="toggle-sub">Sharper effects and scaling</div></div>
@@ -196,6 +200,12 @@
         <span>HDR peak brightness</span>
         <select id="hdrPeak"></select>
       </label>
+      <div class="toggle-row" data-tip="Draws the pictures of texture packs made for PCSX2 in place of the game's own. Put a pack's folder (SCUS-97328, or its replacements folder) into the textures folder; PNG, JPG and DDS pictures are read. Needs video memory: large packs are kept to about a third of your card's.">
+        <div><div class="toggle-title">Texture packs</div><div class="toggle-sub">PCSX2 packs, from the textures folder</div></div>
+        <button class="switch" id="texturePacks" role="switch"></button>
+      </div>
+      <button class="ghost" data-open="textures">Open the textures folder</button>
+      <button class="ghost" data-open="mods" data-tip="Files in the mods folder take the place of the files of the same path in the disc's GT4.VOL (mods/projects/slide/US/rtext.rt2), at any size. Your disc image is never changed: take a file out and the game's own comes back. Read when the game starts. Not in Spec II.">Open the mods folder</button>
     </section>
 
     <section class="panel">
@@ -356,59 +366,111 @@
     </section>
   </main>
 
-  <!-- ENHANCEMENTS -->
-  <main class="page grid2" id="page-enhancements" hidden>
-    <!-- Sharp UI is hidden for now (app.js SHARP_UI): its panels stay here so the page code keeps working -->
-    <section class="panel" hidden>
-      <div class="panel-head"><h2>Sharp UI</h2></div>
-      <div class="field" data-tip="Redraws the menus, fonts, buttons, icons and race HUD with sharp edges at the size your display shows them, instead of stretching the PS2's small art. Off draws them as the PS2 does.">
-        <span>Target display</span>
-        <div class="segmented three" id="uiUpscale"></div>
-      </div>
-      <p class="hint" id="ui-note"></p>
-      <div class="buttons-col">
-        <button class="ghost" id="ui-match" hidden data-tip="Sets the internal resolution (Graphics page) to the one that suits this display.">Match internal resolution</button>
-      </div>
-      <label class="field" data-tip="Draws the game's text from a font on this PC, as sharp as Windows' own text, fitted to where the PS2's lettering sat so nothing moves. GT4's lettering is close to Avant Garde Gothic: TeX Gyre Adventor, which comes with the port, is a free font in that style; Century Gothic, Futura or Avenir suit it too. Needs Sharp UI.">
-        <span>Text font</span>
-        <select id="uiFont"></select>
-      </label>
-      <p class="hint" id="font-note"></p>
-      <div class="buttons-col">
-        <button class="ghost" id="font-pick" data-tip="Use a .ttf or .otf font file of your own.">Choose font file…</button>
-      </div>
-    </section>
-    <section class="panel" hidden>
-      <div class="panel-head"><h2>How it works</h2></div>
-      <p class="hint">Each piece of 2D art is redrawn 3 times (1080p) or 4 times (1440p) larger on your graphics card the
-        first time the game draws it, from the textures it reads off your own disc. Edges and lettering are kept
-        sharp and gradients smooth; the layout and colours stay as they are.</p>
-      <p class="hint">Nothing is downloaded or saved: no game files come with this port, and the larger art lives only
-        in video memory while the game runs.</p>
-      <p class="hint">Text font draws each letter the game writes from the font you pick, at the size and place of the
-        PS2's letter. Characters the font draws too differently (and the HUD's own numerals) keep the redrawn art.</p>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Ultracam</h2></div>
-      <div class="toggle-row" data-tip="A Forza-style chase camera, added as an extra race view after GT4's own chase view: change view (V, Tab or the controller's View button) once more to reach it. It sits close behind the car, aims ahead of it, and swings out as the car turns. Its distance, height, field of view and more are set live from the race pause menu (Tab or View there).">
-        <div><div class="toggle-title">Ultracam</div><div class="toggle-sub">Forza-style chase view in races</div></div>
-        <button class="switch" id="chaseCamera" role="switch"></button>
-      </div>
-      <p class="hint">An extra third-person view after GT4's chase view: close behind the car, swinging round the
-        car as it turns. Press change view once more from the chase view to reach it, and tune it from the race
-        pause menu.</p>
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>Extended Grid</h2></div>
-      <label class="field" data-tip="How many cars start every race: Arcade, GT Mode events and championships. The extra rivals are picked the way the game picks its own. Each extra car costs CPU time in the physics. You hear the engines of the six cars nearest you, as in a race of six; saved replays keep the first eight cars, and results, pit crews and B-spec show the first six.">
-        <span>Cars on the grid</span>
-        <select id="gridCars"></select>
-      </label>
-      <p class="hint">Sets how many cars start every race, Arcade and GT Mode alike. Takes effect the next time the
-        game starts.</p>
-      <p class="hint">The difficulty is not rebalanced for bigger grids, so expect harder races: as in GT4, you always
-        start from last place, so every extra car is one more to pass.</p>
-    </section>
+  <!-- ENHANCEMENTS: a list of sections, one shown at a time -->
+  <main class="page" id="page-enhancements" hidden>
+    <nav class="enh-nav" id="enh-nav">
+      <button class="item pick on" data-enh="display"><span class="main"><span class="title">Race display</span><span class="meta">Sharp UI, race gauge</span></span></button>
+      <button class="item pick" data-enh="racing"><span class="main"><span class="title">Racing</span><span class="meta">Cameras, starts, aids, grid</span></span></button>
+      <button class="item pick" data-enh="sound"><span class="main"><span class="title">Sound</span><span class="meta">Clear sound, GT2 music, MIDI and mp3 songs</span></span></button>
+      <button class="item pick" data-enh="controller"><span class="main"><span class="title">Controller</span><span class="meta">Triggers, showroom, deadzones</span></span></button>
+      <p class="hint">Changes take effect the next time the game starts. Point at a setting to read more about it.</p>
+    </nav>
+    <div class="enh-body">
+      <section class="panel" data-enh="display">
+        <div class="panel-head"><h2>Race display</h2></div>
+        <div class="toggle-row" data-tip="Draws the race HUD and the menus' text from new, hand-made artwork instead of the PS2's small pictures, so it stays sharp at any resolution. Off: GT4's original HUD and text. The layout, colours and animations are the game's own; logos, icons and photos are still the game's pictures. Works in GT4 and Spec II. Takes effect the next time the game starts; in GT4 you can also switch it at any time on the game's own Options screen (ReGPU, Enhancements).">
+          <div><div class="toggle-title">Sharp UI</div><div class="toggle-sub">The race HUD and menu text, redrawn by hand to match GT4's originals</div></div>
+          <button class="switch" id="sharpUi" role="switch"></button>
+        </div>
+        <div class="sub-head">Race gauge</div>
+        <div class="gauges" id="raceGauge" role="radiogroup" aria-label="Race gauge"></div>
+        <p class="hint">For GT4's chase view. The dial's scale and red zone are each car's own. Not in split screen, the bumper view or Spec II.</p>
+      </section>
+      <section class="panel" data-enh="racing" hidden>
+        <div class="panel-head"><h2>Racing</h2></div>
+        <div class="toggle-row" data-tip="GT4's own chase view follows the car more slowly, so in corners the car turns in front of the camera and you see more of its side, as in Gran Turismo 3. The values are the GT4 First Preview's, from Silent's GT3 Chase Camera cheat. Ultracam and the other views don't change. Takes effect the next time the game starts; in the game, the Options screen (ReGPU, Cameras) changes it at once. Not for Spec II, whose code has its own.">
+          <div><div class="toggle-title">GT3 camera</div><div class="toggle-sub">GT4's own chase view swings out more in corners, as GT3's did</div></div>
+          <button class="switch" id="gt3Camera" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="A Forza-style chase camera, added as an extra race view after GT4's own chase view: change view (V, Tab or the controller's View button) once more to reach it. It sits close behind the car, aims ahead of it, and swings out as the car turns. Its distance, height, field of view and more are set live from the race pause menu (Tab or View there).">
+          <div><div class="toggle-title">Ultracam</div><div class="toggle-sub">An extra chase view, after GT4's own, that swings round the car as it turns</div></div>
+          <button class="switch" id="chaseCamera" role="switch"></button>
+        </div>
+        <div class="sub-head">Race options</div>
+        <div class="toggle-row" data-tip="How ordinary races against other cars start, in Arcade, GT Mode events and championships. GT4 picks by course: most start rolling, and High-Speed Ring, Midfield, Apricot Hill and the dirt and snow courses start from the grid. Licences, missions, two-player races and drag strips keep their own start. A replay starts the way its race did. Takes effect from the next race; in the game, change it on the Options screen (ReGPU, Enhancements). Not in Spec II yet.">
+          <div><div class="toggle-title">Race start</div><div class="toggle-sub">Rolling, or from the grid with a countdown</div></div>
+          <select id="startType" aria-label="Race start"></select>
+        </div>
+        <div class="toggle-row" data-tip="Missions 25 to 34 hold your car on the grid, up to two minutes in mission 34, while the others drive off. This runs through that wait in a few seconds, every time you start or retry. The other cars end up exactly where they would have been, and the last four seconds still count down. Also on the game's Options screen (ReGPU, Enhancements). Not in Spec II yet.">
+          <div><div class="toggle-title">Skip mission waits</div><div class="toggle-sub">When a mission holds your car while the others go</div></div>
+          <button class="switch" id="skipMissionWait" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="GT4 turns ASM (stability) and TCS (traction) on in every car, and you switch them off car by car in the settings. This sets them for every car you drive in GT Mode, licences and missions included, without changing the cars' own settings. Arcade asks before each race, so it keeps its own choice. Also on the game's Options screen (ReGPU, Enhancements). Not in Spec II yet.">
+          <div><div class="toggle-title">Driving aids</div><div class="toggle-sub">ASM and TCS in GT Mode, for every car at once</div></div>
+          <select id="drivingAids" aria-label="Driving aids"></select>
+        </div>
+        <div class="sub-head">Extended Grid</div>
+        <div class="toggle-row" data-tip="How many cars start every race: Arcade, GT Mode events and championships. The extra rivals are picked the way the game picks its own. Each extra car costs CPU time in the physics. You hear the engines of the six cars nearest you, as in a race of six; saved replays keep the first eight cars, and results, pit crews and B-spec show the first six.">
+          <div><div class="toggle-title">Cars on the grid</div><div class="toggle-sub">In every race, Arcade and GT Mode alike</div></div>
+          <select id="gridCars" aria-label="Cars on the grid"></select>
+        </div>
+        <div class="toggle-row" data-tip="GT Mode events and championships run this many times their usual laps, to the nearest whole lap: 5 laps become 8 at 1.5x. A one-lap race needs 1.5x or more to grow. Prize money stays the same. Arcade has its own lap setting; endurance races, licences and missions keep their length. Takes effect the next time the game starts; in the game, the Options screen (ReGPU, Enhancements, Career laps) changes it from the next race.">
+          <div><div class="toggle-title">Career race laps</div><div class="toggle-sub">For GT Mode events and championships</div></div>
+          <select id="lapMultiplier" aria-label="Career race laps"></select>
+        </div>
+        <p class="hint">You always start last, so a bigger grid is a harder race. More laps give you more time to work up from the back.</p>
+      </section>
+      <section class="panel" data-enh="sound" hidden>
+        <div class="panel-head"><h2>Sound</h2></div>
+        <div class="toggle-row" data-tip="How engines and sound effects are smoothed. Off: the PS2 sound chip's own filter, which is a little soft. On: a sharper filter that keeps more of the high notes. Takes effect the next time the game starts; in GT4 you can also switch it at any time on the game's own Options screen (ReGPU, Enhancements, Sound filter).">
+          <div><div class="toggle-title">Clear sound</div><div class="toggle-sub">Sharper engines and effects than the PS2's own filter</div></div>
+          <button class="switch" id="clearSound" role="switch"></button>
+        </div>
+        <div class="sub-head">Gran Turismo 2 music<span class="badge-on" id="gt2-on" hidden>Installed</span></div>
+        <p class="hint lead">Adds GT2's nine menu songs to GT4's menus, beside GT4's own.</p>
+        <div class="field" data-tip="The World Map takes turns between the two games' songs; Home, the License Center, the race event lists and GT Auto pick one at random each time you open them. Your own Gran Turismo 2 disc as a .cue, .bin or .iso. GT2 comes on two discs: this needs the GT Mode disc (called Simulation Mode on some), not the Arcade one. The songs are made on this PC from your image, which is only read, never changed.">
+          <span>Your own GT2 disc image: the GT Mode (Simulation) disc, as a .cue, .bin or .iso</span>
+          <div class="file-row">
+            <div class="file-name" id="gt2-disc">Not installed</div>
+            <button class="ghost small" id="gt2-remove" hidden data-tip="Takes the GT2 songs out again; GT4 plays only its own.">Remove</button>
+            <button class="primary small" id="gt2-pick">Choose and install…</button>
+          </div>
+        </div>
+        <div class="status" id="gt2-status"></div>
+        <p class="hint">No GT2 music comes with the port: it's made from the disc you choose. Not in Spec II.</p>
+        <div class="sub-head">Your own MIDI songs</div>
+        <p class="hint lead">Put MIDI files (.mid) in the midi folder and GT4 plays them on the World Map, every other time you open it.</p>
+        <button class="ghost" data-open="midi" data-tip="The World Map is GT Mode's main menu. The other menus keep their own music. You can add songs while the game runs.">Open the midi folder</button>
+        <p class="hint">Played by GT4's own music player with GT4's own instruments. Menus only, not races. Not in Spec II.</p>
+        <div class="sub-head">Your own mp3 songs</div>
+        <p class="hint lead">Put mp3 files in the mp3 folder and they join the Jukebox Library, with their own title, artist and genre. Add them to the Race or Slideshow playlist there, like GT4's own songs.</p>
+        <button class="ghost" data-open="mp3" data-tip="The Jukebox is the music icon at the top right of the World Map. Up to 63 songs. Add songs before starting the game.">Open the mp3 folder</button>
+        <p class="hint">Not in Spec II.</p>
+      </section>
+      <section class="panel" data-enh="controller" hidden>
+        <div class="panel-head"><h2>Controller</h2></div>
+        <div class="toggle-row" data-tip="For a DualSense: the brake trigger stiffens with speed and throbs as the ABS works, and the throttle trigger buzzes as the driven wheels slip. Set the brake and the throttle to L2 and R2 in GT4's own controller options to feel it. GT4's Vibration option turns this off too. Not in Spec II yet.">
+          <div><div class="toggle-title">Trigger effects</div><div class="toggle-sub">A DualSense's brake and throttle, in races</div></div>
+          <button class="switch" id="triggerEffects" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="Push the right stick left or right to turn the car on show in the dealerships, your garage and Arcade's car selection. Click the stick to zoom in, and again to zoom out. Two seconds after you let go, the car starts turning by itself again. Off: the car only turns by itself, as on the PS2. Takes effect the next time the game starts; in GT4 you can also switch it on the game's own Options screen (ReGPU, Enhancements). Not in Spec II yet.">
+          <div><div class="toggle-title">Turn showroom cars</div><div class="toggle-sub">With the right stick; click it to zoom</div></div>
+          <button class="switch" id="showroomRotate" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="How far a stick moves from its centre before the game sees it. Off: the usual size for your controller, about 25 % of the travel for an Xbox-style one and 10 % for a DualShock 4 or DualSense. Past the deadzone, the rest of the travel still gives the full range. Works in GT4 and Spec II; takes effect the next time the game starts.">
+          <div><div class="toggle-title">Custom stick deadzones</div><div class="toggle-sub" id="stickDeadzones-sub"></div></div>
+          <button class="switch" id="stickDeadzones" role="switch"></button>
+        </div>
+        <label class="field range-field" data-tip="The left stick steers. Lower it if the car is slow to react to small movements; raise it if the car drifts to one side with the stick let go.">
+          <span>Left stick <b id="stickDeadzoneLeft-v"></b></span>
+          <input type="range" id="stickDeadzoneLeft" min="0" max="50" step="1">
+        </label>
+        <label class="field range-field" data-tip="The right stick looks around in races and turns showroom cars. Raise it if the camera moves by itself.">
+          <span>Right stick <b id="stickDeadzoneRight-v"></b></span>
+          <input type="range" id="stickDeadzoneRight" min="0" max="50" step="1">
+        </label>
+      </section>
+    </div>
   </main>
 
   <!-- WHEEL -->
@@ -529,13 +591,27 @@
         <button class="ghost small danger push" id="card-delete" data-tip="Deletes the selected card. It's backed up first, so you can restore it from the Backups list.">Delete</button>
       </div>
       <div class="status" id="card-status"></div>
+      <div class="panel-head sub"><h2>Backups</h2><button class="ghost small" id="card-backups-open" data-tip="Opens memcard\backups beside gt4pc.exe.">Open</button></div>
+      <div class="list" id="card-backups"></div>
     </section>
 
     <section class="panel">
       <div class="panel-head"><h2 id="card-title">Card</h2><span class="badge-spec" id="card-spec" hidden>Spec II</span><span class="badge-on" id="card-active" hidden>Playing</span></div>
       <div class="kv" id="card-info"></div>
-      <div class="panel-head sub"><h2>Backups</h2><button class="ghost small" id="card-backups-open" data-tip="Opens memcard\backups beside gt4pc.exe.">Open</button></div>
-      <div class="list" id="card-backups"></div>
+      <div class="panel-head sub"><h2>Cheats</h2></div>
+      <p class="hint">For this card only, from the next start. Turn a cheat off and your own money, licenses and unlocks come back.</p>
+      <div class="toggle-row" data-tip="GT Mode always shows 99,999,999 credits and buying is free. Race winnings still go into your real balance, which comes back when you turn this off. Cars and parts you bought are yours to keep.">
+        <div><div class="toggle-title">Infinite money</div><div class="toggle-sub">GT Mode: buy whatever you like</div></div>
+        <button class="switch" id="cheat-money" role="switch" aria-label="Infinite money"></button>
+      </div>
+      <div class="toggle-row" data-tip="Every licence test counts as passed, so every event that needs a licence is open. You can still take the tests for medals and prize cars, and the medals you win are kept.">
+        <div><div class="toggle-title">All licenses complete</div><div class="toggle-sub">GT Mode: enter any event</div></div>
+        <button class="switch" id="cheat-licenses" role="switch" aria-label="All licenses complete"></button>
+      </div>
+      <div class="toggle-row" data-tip="Opens every car and track in Arcade Mode, even on a new save.">
+        <div><div class="toggle-title">Unlock everything in Arcade</div><div class="toggle-sub">Every car and track</div></div>
+        <button class="switch" id="cheat-arcade" role="switch" aria-label="Unlock everything in Arcade"></button>
+      </div>
     </section>
   </main>
 
@@ -624,7 +700,7 @@
         <div>
           <h2><button class="title-link" data-url="https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU" data-tip="Open the project on GitHub">Gran Turismo 4 ReGPU</button></h2>
           <div class="about-ver" id="about-version"></div>
-          <div class="about-by">Created by <button class="title-link" data-url="https://github.com/zer0ducksgiven" data-tip="zeroducksgiven on GitHub">zeroducksgiven</button></div>
+          <div class="about-by">Created by <button class="title-link" data-url="https://github.com/zer0ducksgiven" data-tip="zeroducksgiven on GitHub">zeroducksgiven</button>, sole developer of this port and a gt4-decomp contributor</div>
         </div>
       </div>
       <p>A native Windows port of Gran Turismo 4 (NTSC-U, SCUS-97328). It isn't an emulator: the game's own code

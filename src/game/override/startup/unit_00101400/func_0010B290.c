@@ -149,11 +149,14 @@ static int direct_race(void)
     return gt4_direct_racing = 1;
 }
 
+void gt4_wide_apply(int *config); /* func_004365B8's override */
+
 int func_0010B290(int a, int b)
 {
     struct Obj obj;
     int result;
 
+    gt4_wide_apply((int *)(D_00622F4C + 0x38CB0)); /* port: the window may have changed shape */
     if (direct_race())
         return 0;
     func_00109A78(&obj);

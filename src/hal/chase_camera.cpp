@@ -30,6 +30,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <vector>
 
 #include "host/log.h"
 #include "host/presenter.h"
@@ -141,21 +145,312 @@ bool Unit(double a[3])
         a[k] /= n;
     return true;
 }
+
+// m (GT4's view, eye at off from the car) rewritten: the eye at e looking along dir (a unit vector), its up
+// toward upv. GT4's own matrix tells which way each of its axes runs and how long it is; those are kept.
+bool PutView(float* m, const double e[3], const double dir[3], const double upv[3], const double off[3])
+{
+    double a[3][3], len[3]; // a[j]: camera axis j in the world (column j of the 3x3)
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++)
+            a[j][i] = m[i * 4 + j];
+    for (int j = 0; j < 3; j++)
+        len[j] = std::sqrt(Dot(a[j], a[j]));
+    if (len[0] <= 0 || len[1] <= 0 || len[2] <= 0)
+        return false;
+    double look[3] = { -off[0], -off[1], -off[2] }; // GT4's camera looks (roughly) at the car
+    const double sF = Dot(a[2], look) > 0 ? 1 : -1;
+    const double sU = Dot(a[1], upv) > 0 ? 1 : -1;
+    double x0[3];
+    Cross(a[1], a[2], x0);
+    const double sX = Dot(a[0], x0) > 0 ? 1 : -1;
+    double n2[3] = { sF * dir[0], sF * dir[1], sF * dir[2] };
+    double u[3] = { upv[0] - Dot(upv, dir) * dir[0], upv[1] - Dot(upv, dir) * dir[1], upv[2] - Dot(upv, dir) * dir[2] };
+    if (!Unit(u))
+        return false;
+    double n1[3] = { sU * u[0], sU * u[1], sU * u[2] }, n0[3];
+    Cross(n1, n2, n0);
+    for (double& v : n0)
+        v *= sX;
+    const double* n[3] = { n0, n1, n2 };
+    for (int j = 0; j < 3; j++)
+    {
+        for (int i = 0; i < 3; i++)
+            m[i * 4 + j] = float(n[j][i] * len[j]);
+        m[12 + j] = float(-Dot(e, n[j]) * len[j]);
+    }
+    return true;
+}
+const double* worldUpOf(double up)
+{
+    static const double plus[3] = { 0, 1, 0 }, minus[3] = { 0, -1, 0 };
+    return up > 0 ? plus : minus;
+}
+
+// ---- your own cameras (cameras.ini beside gt4pc.exe): views placed off the player's car, after the chase
+// views in the change-view cycle. A [camera] section each, in cycle order:
+//   name = Helicopter
+//   mount = follow      ; follow: trails the car's heading, level; body: fixed to the car, pitching and rolling with it
+//   x = 0  y = 8  z = 18 ; the eye from the car's middle, metres: right, up, back
+//   yaw = 0  pitch = -18  roll = 0 ; degrees: the view turned right, up, tilted clockwise
+//   fov = 50            ; vertical field of view, degrees (GT4's chase view: 48)
+//   lag = 40            ; follow: 0 holds the car's heading, 100 trails it slowly
+//   body_roll = 100     ; body: how much of the car's roll the view rolls with, 0 level
+//   enabled = yes
+// The file is read again when it changes, so a camera can be edited with the race running. In the manner of
+// GT3 Revisited's own race cameras (github.com/matt-pulsipher/GT3-revisited, MIT, src/race/custom_cameras.h).
+struct Cam
+{
+    std::string name;
+    bool body = false;
+    double x = 0, y = 2, z = 8, yaw = 0, pitch = -8, roll = 0, fov = 48, lag = 40, bodyRoll = 100;
+};
+std::mutex g_camLock; // the cameras and the file's state
+std::vector<Cam> g_cams;
+std::filesystem::path g_camFile;
+uint64_t g_camStamp = ~0ull; // the file's last write time when read (0: there is none)
+ULONGLONG g_camChecked = 0;
+std::atomic<int> g_custom{ -1 }; // the camera on, or -1
+std::atomic<int> g_camCount{ 0 };
+
+struct CamState
+{
+    bool have = false;
+    unsigned serial = 0;
+    double yaw = 0;      // the follow mount's heading
+    double yaws[2] = {}; // the last step's and this one's ([1])
+    int cam = -1;
+} g_cs;
+
+std::string Trim(std::string s)
+{
+    const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+}
+std::string Lower(std::string s)
+{
+    for (char& c : s)
+        c = char(tolower((unsigned char)c));
+    return s;
+}
+
+// Reads the file again when it has changed (once a second at most). Under g_camLock.
+void CamsRefresh()
+{
+    const ULONGLONG now = GetTickCount64();
+    if (g_camFile.empty() || (g_camStamp != ~0ull && now - g_camChecked < 1000))
+        return;
+    g_camChecked = now;
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    const uint64_t stamp = GetFileAttributesExW(g_camFile.c_str(), GetFileExInfoStandard, &info)
+                               ? (uint64_t(info.ftLastWriteTime.dwHighDateTime) << 32 | info.ftLastWriteTime.dwLowDateTime) | 1
+                               : 0;
+    if (stamp == g_camStamp)
+        return;
+    g_camStamp = stamp;
+    std::vector<Cam> cams;
+    std::string text;
+    if (stamp)
+    {
+        HANDLE h = CreateFileW(g_camFile.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            char buf[4096];
+            DWORD got = 0;
+            while (text.size() < (1u << 20) && ReadFile(h, buf, sizeof buf, &got, nullptr) && got)
+                text.append(buf, got);
+            CloseHandle(h);
+        }
+    }
+    bool in = false, enabled = true;
+    Cam cam;
+    const auto finish = [&] {
+        if (in && enabled && cams.size() < 32)
+        {
+            cam.fov = std::clamp(cam.fov, 10.0, 120.0), cam.lag = std::clamp(cam.lag, 0.0, 100.0), cam.bodyRoll = std::clamp(cam.bodyRoll, 0.0, 100.0);
+            cam.pitch = std::clamp(cam.pitch, -89.0, 89.0);
+            if (cam.name.empty())
+                cam.name = "Camera " + std::to_string(cams.size() + 1);
+            cams.push_back(cam);
+        }
+    };
+    size_t at = 0;
+    while (at <= text.size())
+    {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos)
+            end = text.size();
+        std::string line = text.substr(at, end - at);
+        at = end + 1;
+        if (const size_t c = line.find_first_of(";#"); c != std::string::npos)
+            line.resize(c);
+        line = Trim(line);
+        if (line.empty())
+            continue;
+        if (line.front() == '[')
+        {
+            finish();
+            in = Lower(line).rfind("[camera", 0) == 0, enabled = true, cam = Cam{};
+            continue;
+        }
+        const size_t eq = line.find('=');
+        if (!in || eq == std::string::npos)
+            continue;
+        const std::string key = Lower(Trim(line.substr(0, eq))), value = Trim(line.substr(eq + 1));
+        const double v = std::atof(value.c_str());
+        if (key == "name")
+            cam.name = value.substr(0, 40);
+        else if (key == "mount")
+            cam.body = Lower(value) == "body";
+        else if (key == "enabled")
+            enabled = !(Lower(value) == "no" || Lower(value) == "off" || value == "0" || Lower(value) == "false");
+        else if (key == "x")
+            cam.x = std::clamp(v, -60.0, 60.0);
+        else if (key == "y")
+            cam.y = std::clamp(v, -60.0, 60.0);
+        else if (key == "z")
+            cam.z = std::clamp(v, -60.0, 60.0);
+        else if (key == "yaw")
+            cam.yaw = v;
+        else if (key == "pitch")
+            cam.pitch = v;
+        else if (key == "roll")
+            cam.roll = v;
+        else if (key == "fov")
+            cam.fov = v;
+        else if (key == "lag")
+            cam.lag = v;
+        else if (key == "body_roll")
+            cam.bodyRoll = v;
+    }
+    finish();
+    g_cams = std::move(cams);
+    g_camCount = int(g_cams.size());
+    if (g_custom.load() >= int(g_cams.size()))
+        g_custom = -1;
+    if (stamp || !g_cams.empty())
+        Log("cameras: %zu of your own from %s", g_cams.size(), g_camFile.filename().string().c_str());
+}
+
+// v turned by angle (radians) about the unit axis k (right-handed)
+void Turn(double v[3], const double k[3], double angle)
+{
+    const double c = std::cos(angle), s = std::sin(angle), d = Dot(k, v);
+    double kv[3];
+    Cross(k, v, kv);
+    for (int i = 0; i < 3; i++)
+        v[i] = v[i] * c + kv[i] * s + k[i] * d * (1 - c);
+}
+
+// The view of camera `index` (GT4's chase view underneath: off = its eye from the car). False: left as it is.
+bool CustomView(float* m, int index, const double off[3], const float* pivot0, const float* pivotT, const float* ang0, const float* angT, unsigned serial, float hfrT, double up)
+{
+    Cam cam;
+    {
+        std::lock_guard guard(g_camLock);
+        if (index < 0 || index >= int(g_cams.size()))
+            return false;
+        cam = g_cams[index];
+    }
+    CamState& s = g_cs;
+    // the follow mount's heading: eased after the car's once a step, pictures between steps blended
+    const double rate = cam.lag <= 0 ? 0 : 1.5 + 14.0 * (1 - cam.lag / 100.0) * (1 - cam.lag / 100.0); // 1/s
+    if (!s.have || s.cam != index || serial - s.serial >= 8u)
+        s.have = true, s.cam = index, s.serial = serial, s.yaw = ang0[2], s.yaws[0] = s.yaws[1] = 0;
+    else if (serial != s.serial)
+    {
+        const unsigned gap = serial - s.serial;
+        const double k = rate <= 0 ? 1 : 1 - std::exp(-rate * gap / 60.0);
+        s.yaw += Wrap(ang0[2] - s.yaw) * k;
+        s.serial = serial;
+        s.yaws[0] = s.yaws[1], s.yaws[1] = Wrap(ang0[2] - s.yaw);
+    }
+    const double w = std::clamp(double(hfrT), 0.0, 1.0);
+    const double heading = cam.body ? angT[2] : angT[2] - (s.yaws[1] * (1 - w) + s.yaws[0] * w);
+    // the body's angles: +0x66C the pitch (nose up +), +0x670 the roll (right side down -: it goes negative in a
+    // left turn, as the yaw climbs)
+    const double carPitch = cam.body ? angT[0] : 0, carRoll = cam.body ? -angT[1] * cam.bodyRoll / 100.0 : 0;
+
+    // the car's frame: ahead, its up, its right
+    double hx, hz;
+    Heading(heading, hx, hz);
+    double ahead[3] = { hx, 0, hz }, lift[3] = { 0, up, 0 }, right[3];
+    Cross(ahead, lift, right);
+    Unit(right);
+    Turn(ahead, right, carPitch), Turn(lift, right, carPitch);
+    Turn(lift, ahead, carRoll), Turn(right, ahead, carRoll);
+    // GT4's look-back (L1: its chase eye in front of the car): the camera turned about the car
+    const bool back = off[0] * hx + off[2] * hz > 0.5;
+    const double f = back ? -1 : 1;
+    double e[3], dir[3], top[3];
+    for (int k = 0; k < 3; k++)
+    {
+        e[k] = pivotT[k] + f * right[k] * cam.x + lift[k] * cam.y - f * ahead[k] * cam.z;
+        dir[k] = f * ahead[k], top[k] = lift[k];
+    }
+    double side[3] = { f * right[0], f * right[1], f * right[2] };
+    Turn(dir, lift, -cam.yaw * kPi / 180), Turn(side, lift, -cam.yaw * kPi / 180);
+    Turn(dir, side, cam.pitch * kPi / 180), Turn(top, side, cam.pitch * kPi / 180);
+    Turn(top, dir, cam.roll * kPi / 180);
+    if (!PutView(m, e, dir, top, off))
+        return false;
+    g_s.fovScale = cam.fov;
+    static unsigned traced = 0;
+    if (g_trace && serial % 60 == 0 && serial != traced && (traced = serial, true))
+        Log("cameras: %s on, eye %.2f %.2f %.2f dir %.3f %.3f %.3f fov %.0f", cam.name.c_str(), e[0], e[1], e[2], dir[0], dir[1], dir[2], cam.fov);
+    return true;
+}
 }
 
 bool ChaseActive() { return g_active.load(std::memory_order_relaxed); }
 
+void ChaseCamerasFile(const std::filesystem::path& file)
+{
+    std::lock_guard guard(g_camLock);
+    g_camFile = file;
+    g_camStamp = ~0ull;
+    CamsRefresh();
+}
+
+// The cycle after GT4's chase view: the chase camera (when it is in the cycle), then your own cameras in the
+// file's order, then on to GT4's next view.
 bool ChaseSelectPressed()
 {
+    {
+        std::lock_guard guard(g_camLock);
+        CamsRefresh();
+    }
+    const int count = g_camCount.load();
+    const auto custom = [&](int index) {
+        if (index >= count)
+            return false;
+        g_custom = index, g_cs.have = false;
+        std::lock_guard guard(g_camLock);
+        if (index < int(g_cams.size()))
+            Log("cameras: %s (your camera %d of %d)", g_cams[index].name.c_str(), index + 1, count);
+        return true;
+    };
+    if (const int on = g_custom.load(); on >= 0)
+    {
+        g_custom = -1;
+        if (custom(on + 1))
+            return true;
+        Log("cameras: off (change view: on to GT4's next view)");
+        return false;
+    }
     if (g_active.load())
     {
         g_active = false;
+        if (custom(0))
+            return true;
         Log("chase camera: off (change view: on to GT4's next view)");
         return false;
     }
     const bool chaseShown = g_class.load() == 2 && GetTickCount64() - g_classAt.load() < 1000;
-    if (!chaseShown || !GetSettings().chase.inCycle)
+    if (!chaseShown)
         return false;
+    if (!GetSettings().chase.inCycle)
+        return custom(0);
     g_active = true;
     g_s.have = false;
     Log("chase camera: on (after GT4's chase view)");
@@ -193,7 +488,21 @@ extern "C" void gt4_chase_view(float* m, int kind, const float* pivot0, const fl
         s.upSign = off[1] > 0 ? 1 : -1, s.upKnown = true, Log("chase camera: the world's up is %+g y (GT4's chase eye %.2f m over the car)", s.upSign, std::fabs(off[1]));
     if (cls == 1 && g_active.load())
         g_active = false, Log("chase camera: off (an in-car view came up)");
-    if (g_trace && hfrT == 0 && serial % 60 == 0)
+    if (cls == 1 && g_custom.load() >= 0)
+        g_custom = -1, Log("cameras: off (an in-car view came up)");
+    if (const int on = g_custom.load(); on >= 0 && cls == 2)
+    {
+        {
+            std::lock_guard guard(g_camLock);
+            CamsRefresh();
+        }
+        if (!CustomView(m, g_custom.load(), off, pivot0, pivotT, ang0, angT, serial, hfrT, s.upSign))
+            s.fovScale = 0;
+        s.have = false;
+        return;
+    }
+    static unsigned traced = 0;
+    if (g_trace && serial % 60 == 0 && serial != traced && (traced = serial, true))
     {
         const double dx = pivot0[0] - s.px, dz = pivot0[2] - s.pz;
         Log("chase: step %u class %d pivot %.2f %.2f %.2f ang %.3f %.3f %.3f move-dir %.3f eye-off %.2f %.2f %.2f view %.3f %.3f %.3f / %.3f %.3f %.3f / %.3f %.3f %.3f",
@@ -273,37 +582,8 @@ extern "C" void gt4_chase_view(float* m, int kind, const float* pivot0, const fl
     double flat = std::atan2(dir[2], dir[0]) + amp * 0.004 * Noise(time, 5.1);
     dir[0] = std::cos(pitch) * std::cos(flat), dir[2] = std::cos(pitch) * std::sin(flat), dir[1] = up * std::sin(pitch);
 
-    // the camera's axes in GT4's form: its own matrix tells which way each axis runs and how long it is
-    double a[3][3]; // a[j]: camera axis j in the world (column j of the 3x3)
-    for (int j = 0; j < 3; j++)
-        for (int i = 0; i < 3; i++)
-            a[j][i] = m[i * 4 + j];
-    for (int j = 0; j < 3; j++)
-        len[j] = std::sqrt(Dot(a[j], a[j]));
-    if (len[0] <= 0 || len[1] <= 0 || len[2] <= 0)
+    if (!PutView(m, e, dir, worldUpOf(up), off))
         return;
-    double look[3] = { -off[0], -off[1], -off[2] }; // GT4's camera looks (roughly) at the car
-    const double sF = Dot(a[2], look) > 0 ? 1 : -1;
-    const double worldUp[3] = { 0, up, 0 };
-    const double sU = Dot(a[1], worldUp) > 0 ? 1 : -1;
-    double x0[3];
-    Cross(a[1], a[2], x0);
-    const double sX = Dot(a[0], x0) > 0 ? 1 : -1;
-    double n2[3] = { sF * dir[0], sF * dir[1], sF * dir[2] };
-    double u[3] = { worldUp[0] - Dot(worldUp, dir) * dir[0], worldUp[1] - Dot(worldUp, dir) * dir[1], worldUp[2] - Dot(worldUp, dir) * dir[2] };
-    if (!Unit(u))
-        return;
-    double n1[3] = { sU * u[0], sU * u[1], sU * u[2] }, n0[3];
-    Cross(n1, n2, n0);
-    for (double& v : n0)
-        v *= sX;
-    const double* n[3] = { n0, n1, n2 };
-    for (int j = 0; j < 3; j++)
-    {
-        for (int i = 0; i < 3; i++)
-            m[i * 4 + j] = float(n[j][i] * len[j]);
-        m[12 + j] = float(-Dot(e, n[j]) * len[j]);
-    }
     // the field of view: the projection's focal lengths scaled (gt4_chase_projection, the next picture)
     const double fov = std::clamp(double(c.fov) + double(c.speedFov) * sp, 20.0, 120.0);
     s.fovScale = fov;
@@ -354,7 +634,7 @@ extern "C" void gt4_fov_distance(float* m, int kind, const float* pivot)
 extern "C" void gt4_chase_projection(float* p)
 {
     const double fov = g_s.fovScale;
-    if (fov <= 0 || !g_active.load())
+    if (fov <= 0 || (!g_active.load() && g_custom.load() < 0))
         return;
     // GL-style: p[5] = 1 / tan(vertical fov / 2), p[0] that over the aspect (GT4's chase view: 2.254,
     // a 47.8 degree vertical field of view)

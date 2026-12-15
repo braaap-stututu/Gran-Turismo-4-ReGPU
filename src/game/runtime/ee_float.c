@@ -78,6 +78,16 @@ u32 gt4_ee_mul(u32 x, u32 y)
 /* GT4_EE_INLINE_ONLY: the bitcode tools/port_build.py links into each EE-exact source, so the short
    operations inline there; div and sqrt (25-step loops) stay calls into this file's object */
 #ifndef GT4_EE_INLINE_ONLY
+/* An interrupt of the picture being sent (VIF1 stopped at a texture, the GIF's transfer done) is taken
+ * here too: src/hal/kernel.cpp gt4_irq_take. (GT4_EE_SCRATCH: a test build of this file alone) */
+#ifdef GT4_EE_SCRATCH
+#define IRQ_POLL() ((void)0)
+#else
+extern volatile unsigned gt4_irq_gfx;
+void gt4_irq_take(void);
+#define IRQ_POLL() do { if (gt4_irq_gfx) gt4_irq_take(); } while (0)
+#endif
+
 /* SRT digit from the carry-save remainder: +1 at >= 1/4, -1 below -1/2, else 0 */
 static int ee_sel(u32 sum, u32 carry)
 {
@@ -95,6 +105,7 @@ static inline __attribute__((always_inline)) u32 ee_digit(u32 sum, u32 carry, u3
 /* (the digits are as good as random: chosen with masks, not branches) */
 u32 gt4_ee_div(u32 x, u32 y)
 {
+    IRQ_POLL();
     const s32 ea = (s32)EXP(x), eb = (s32)EXP(y);
     const u32 sign = (x ^ y) & 0x80000000u;
     if (__builtin_expect(!ea || !eb, 0)) return !ea && eb ? sign : sign | 0x7FFFFFFFu;
@@ -122,6 +133,7 @@ u32 gt4_ee_div(u32 x, u32 y)
 /* sqrt.s: the root of |x| (a negative input sets the invalid flag only), +0 for exponent 0 */
 u32 gt4_ee_sqrt(u32 x)
 {
+    IRQ_POLL();
     if (!(x & 0x7F800000u))
         return 0;
     u32 cs = MANT(x) << 1, cc = 0, q = 0;

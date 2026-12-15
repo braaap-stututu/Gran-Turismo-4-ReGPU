@@ -23,8 +23,14 @@
 #include "disc/core_gt4.h"
 #include "disc/iso9660.h"
 #include "host/gs_renderer.h"
+#include "hal/disc_volume.h"
+#include "hal/chase_camera.h"
 #include "hal/dmac.h"
 #include "hal/gs.h"
+#include "hal/mp3_music.h"
+#include "hal/music_pack.h"
+#include "hal/texpack.h"
+#include "hal/iop.h"
 #include "hal/kernel.h"
 #include "hal/vu0.h"
 #include "hal/memory.h"
@@ -583,7 +589,7 @@ bool FpeEffectiveAddress(const CONTEXT* c, const BYTE* ip, DWORD* ea, bool* push
     else
         a = r[rm];
     if (mod == 1)
-        a += DWORD(int(signed char(ip[k])));
+        a += DWORD(int((signed char)(ip[k])));
     else if (mod == 2)
         a += *reinterpret_cast<const DWORD*>(ip + k);
     *ea = a;
@@ -683,7 +689,7 @@ bool FpeHandle(EXCEPTION_POINTERS* info)
         const int cap = int(sizeof(g_fpeRec[0]));
         const BYTE* ip = reinterpret_cast<const BYTE*>(uintptr_t(c->Eip));
         int n = snprintf(o, cap, "fpe: %s(%s) eip %08lX thread %lu t=%lu.%03lu code %08lX mxcsr %08lX x87sw %04lX bytes %02X %02X %02X %02X %02X %02X %02X %02X\n",
-                         kind, unit, c->Eip, GetCurrentThreadId(), unsigned long(ms / 1000), unsigned long(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
+                         kind, unit, c->Eip, GetCurrentThreadId(), (unsigned long)(ms / 1000), (unsigned long)(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
                          ip[3], ip[4], ip[5], ip[6], ip[7]);
         n += snprintf(o + n, cap - n, "fpe:   regs");
         for (int i = 0; i < 8; i++)
@@ -1245,14 +1251,24 @@ int wmain(int argc, wchar_t** argv)
         return bad;
     }
     if (!GetEnvironmentVariableW(L"GT4_GUEST_PROCESS", nullptr, 0))
-        return hal::RunWithGuestMemory();
+    {
+        const int rc = hal::RunWithGuestMemory();
+        LogFlush(); // why it couldn't start, if it couldn't
+        return rc;
+    }
     if (!hal::GuestMemoryMapped())
+    {
+        Log("FATAL: the game's memory was changed while it started. Antivirus or overlay programs can cause this. Send a report from the Report tab.");
+        LogFlush();
         return 3;
+    }
     WatchStart();
     ExecWatchStart();
 #ifdef GT4PC_VERSION
     Log("gt4pc %s", GT4PC_VERSION);
 #endif
+    if (const char* t = getenv("GT4_GUEST_PROCESS"); t && atoi(t) > 1)
+        Log("memory: the game process took %d tries to place", atoi(t));
     Log("memory: EE RAM at 0x%08X (mirrors at 0x%08X, 0x%08X), scratchpad at 0x%08X", hal::kRamFirst, hal::kUncachedMirror + hal::kRamFirst,
         hal::kUncachedAccelMirror + hal::kRamFirst, hal::kScratchpad);
     // GT4_INI=path: another gt4.ini (test runs: the in-race camera page saves into the one read)
@@ -1260,10 +1276,36 @@ int wmain(int argc, wchar_t** argv)
         LoadSettings(std::filesystem::path(ini));
     else
         LoadSettings(ExeDir() / "gt4.ini");
+    {
+        const char* e = getenv("GT4_PACK_DIR"); // test runs: another folder of texture packs
+        hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
+    }
+    {
+        const char* e = getenv("GT4_CAMERAS"); // test runs: another cameras file
+        ChaseCamerasFile(e && *e ? std::filesystem::path(e) : ExeDir() / "cameras.ini");
+    }
+#ifndef GT4_SPECII // the folder beside the exe holds GT4's files, not Spec II's
+    {
+        const char* e = getenv("GT4_MODS_DIR"); // test runs: another folder of mods
+        hal::DiscModsFolder(e && *e ? std::filesystem::path(e) : ExeDir() / "mods");
+    }
+#endif
+    {
+        const char* e = getenv("GT4_MUSIC_DIR"); // test runs: another folder of extra menu songs
+        hal::MusicPackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "music");
+    }
+#ifndef GT4_SPECII // its Jukebox doesn't ask here yet
+    {
+        const char* e = getenv("GT4_MP3_DIR"); // test runs: another folder of your own songs
+        hal::Mp3Start(e && *e ? std::filesystem::path(e) : ExeDir() / "mp3");
+    }
+#endif
     if (const char* e = getenv("GT4_RENDER_SCALE")) // test runs: a scale without editing gt4.ini
         GetSettings().renderScale = atof(e) <= 0.0 ? 0.0f : std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
     if (const char* e = getenv("GT4_CLARITY")) // test runs: clarity and deflicker on or off (1/0)
         GetSettings().clarity = atoi(e) != 0, Log("settings: clarity %d (GT4_CLARITY)", int(GetSettings().clarity));
+    if (const char* e = getenv("GT4_SOUND_FILTER")) // test runs: ps2 or clear
+        GetSettings().clearSound = !strcmp(e, "clear"), Log("settings: sound filter %s (GT4_SOUND_FILTER)", GetSettings().clearSound ? "clear" : "ps2");
     if (const char* e = getenv("GT4_DEFLICKER"))
         GetSettings().deflicker = atoi(e) != 0, Log("settings: deflicker %d (GT4_DEFLICKER)", int(GetSettings().deflicker));
     for (int i = 1; i < argc; i++)
@@ -1317,6 +1359,7 @@ int wmain(int argc, wchar_t** argv)
 #if GT4_PGO_GEN
                     PgoAutoSweep(L"gt4pc"); // (an instrumented build: its counts, before TerminateProcess skips the exit that writes them)
 #endif
+                    hal::PadStop();
                     LogFlush();
                     TerminateProcess(GetCurrentProcess(), 0);
                 }
@@ -1332,6 +1375,7 @@ int wmain(int argc, wchar_t** argv)
                     GsRendererFrame();
                 }
             }
+            hal::PadStop();
             AudioStop();
             Log("boot: game thread ended, %u stub calls", hal::StubCalls());
             LogFlush();

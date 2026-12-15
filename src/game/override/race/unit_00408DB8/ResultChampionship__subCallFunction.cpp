@@ -1,5 +1,6 @@
 /* compiler: ee-gcc2.96-nsa-nogcse */
 #include "grid_ext.h"
+#include "results_list.h"
 extern "C" {
 int func_00476768(void *, void *);
 void func_004768C0(void *);
@@ -12,7 +13,6 @@ int func_005FBDD0(void *, const char *, unsigned, unsigned);
 void func_0040C538(void *, void *, int) throw();
 void func_0040C4C0(void *, void *);
 void ResultArcade__setCarName(void *, int, void *);
-void ResultArcade__setCarIconNumber(void *, int, int);
 void func_003E0158(void *, int, int, int, int, int);
 void ResultArcade__setPlayerRank(void *, int);
 int func_003E0718(void *, void *);
@@ -50,13 +50,6 @@ struct Champ {
 
 extern "C" Val ResultArcade__subCallFunction(Champ *self, void *name, int n, Args *args);
 
-/* GT4 port: grid > 6 cars: the results have six rows; a player past the sixth takes the last (gt4_grid_row) */
-static int player_place(Champ *self) {
-    int i = 0;
-    for (Node *p = self->nodes; p != 0; p = p->next, i++)
-        if (p->item->id == self->id) return i;
-    return -1;
-}
 static inline bool eq(void *s, const char *t) { return func_005FBDD0(s, t, 0, func_0057F260(t)) == 0; }
 
 extern "C" Val ResultChampionship__subCallFunction(Champ *self, void *name, int n, Args *args, int gt4_p4 = 0) {
@@ -66,36 +59,30 @@ extern "C" Val ResultChampionship__subCallFunction(Champ *self, void *name, int 
         func_00480FA0(args, n);
         struct { Val v; char pad[80]; } t__gt4buf; /* GT4 port: the callee fills the caller's stack buffer, which may be longer than this struct */
         Val &t = t__gt4buf.v;
-        func_00476AE8(&t, self->entries[idx].name);
+        func_00476AE8(&t, gt4_res_row(self, gt4_res_top(self) + idx) + 0x24);
         return t;
     } else if (eq(name, D_006A4550)) {
         self->dirty = 1;
         int sel = 0;
         func_0040C538(self, self->race, 0);
         int i = 0;
-        int player = player_place(self);
         for (Node *p = self->nodes; p != 0; p = p->next, i++) {
-            int row = gt4_grid_row(i, player);
-            if (row < 0) continue;
-            ResultArcade__setCarName(self, row, p->item);
-            ResultArcade__setCarIconNumber(self, row, p->item->id);
-            func_003E0158(self, row, p->end - p->start, 0, 1, p->start);
-            func_003E0158(self, row, p->end, 0, 0, -1);
-            if (p->item->id == self->id) sel = row;
+            ResultArcade__setCarName(self, i, p->item);
+            gt4_res_set_icon(self, i, p->item->id);
+            func_003E0158(self, i, p->end - p->start, 0, 1, p->start);
+            func_003E0158(self, i, p->end, 0, 0, -1);
+            if (p->item->id == self->id) sel = i;
         }
         ResultArcade__setPlayerRank(self, sel);
     } else if (eq(name, D_006A4560)) {
         int sel = 0;
         func_0040C538(self, self->race, 1);
         int i = 0;
-        int player = player_place(self);
         for (Node *p = self->nodes; p != 0; p = p->next, i++) {
-            int row = gt4_grid_row(i, player);
-            if (row < 0) continue;
-            ResultArcade__setCarName(self, row, p->item);
-            ResultArcade__setCarIconNumber(self, row, p->item->id);
-            func_003E0158(self, row, p->end, 0, 1, -1);
-            if (p->item->id == self->id) sel = row;
+            ResultArcade__setCarName(self, i, p->item);
+            gt4_res_set_icon(self, i, p->item->id);
+            func_003E0158(self, i, p->end, 0, 1, -1);
+            if (p->item->id == self->id) sel = i;
         }
         ResultArcade__setPlayerRank(self, sel);
     } else if (eq(name, D_006A4578)) {
@@ -104,11 +91,9 @@ extern "C" Val ResultChampionship__subCallFunction(Champ *self, void *name, int 
         func_0040C4C0(self, self->race);
         Race *r = self->race;
         void *table = r->table;
-        int player = func_003E0718(self, r);
         if (count > 0) {
             do {
-                int row = gt4_grid_row(i, player);
-                if (row >= 0) func_003E0158(self, row, func_00447598(table, i), 1, 0, -1);
+                func_003E0158(self, i, func_00447598(table, i), 1, 0, -1);
             } while (++i < count);
             r = self->race;
         }

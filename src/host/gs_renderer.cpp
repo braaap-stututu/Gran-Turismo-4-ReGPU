@@ -25,6 +25,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -37,6 +38,9 @@
 #include "log.h"
 #include "boot_screen.h"
 #include "hal/chase_camera.h"
+#include "hal/hud_art.h"
+#include "hal/texpack.h"
+#include "host/texpack_load.h"
 #include "hal/ultrawide.h"
 #include "hal/triple.h"
 #include "host/xr.h"
@@ -78,13 +82,17 @@ cbuffer C : register(b0) { float2 scale; float2 pad; float4 mode; float4 m0; flo
 // m10 xyz the sun's direction in the view, w 1 when there is one (its glint on the coat)
 Texture2D tex : register(t0);
 Texture2D pal : register(t1);
-Texture2D abi : register(t2); // the alpha bytes (0..255) of the index target and the CLUT target
+Texture2D abi : register(t2); // the alpha bytes (0..255) of the index target, or of a target read as a texture (m6.z 2)
 Texture2D abc : register(t3);
 Texture2D dstc : register(t4); // TEST.DATE: the target as it was before the draw (its alpha bit 7)
 SamplerState samp : register(s0);
 SamplerState sampA : register(s2); // SHARP: anisotropic over the mipmaps, repeating
 SamplerState sampW : register(s3); // and bilinear, repeating
 SamplerState sampL : register(s1); // linear, clamped: targets read at their own resolution, the picture to the window
+SamplerState packRR : register(s4); // a texture pack's pictures (Packed): repeat or clamp along U and V
+SamplerState packCC : register(s5);
+SamplerState packRC : register(s6);
+SamplerState packCR : register(s7);
 // m7: x clarity (settings.h: target reads keep every sample, not one per GS pixel), y the run's sprites cover
 // whole target pixels (GS pixel i at [i, i+1) * m3.xy: the 8-bit index passes), z FOGCOL (24 bits), w the
 // shader's own blend (BlendFloors): 1 + ALPHA's low byte | PSMCT24 << 8 | FIX << 9, 0 for none
@@ -125,6 +133,7 @@ SamplerState sampL : register(s1); // linear, clamped: targets read at their own
 #endif
 static uint g_page;     // pages (2048 words) on from the target's address: the tile this sprite is of (BatchTiles)
 static int2 g_sub;      // this sample's place inside its GS pixel (clarity: read the same place of a target)
+static float2 g_cut; // a sprite drawn with room round it (VertexRun::room): its first and last U and V, packed
 static float2 g_dx, g_dy; // the UVs' derivatives (clarity: a target read's footprint)
 // GS local memory addressing (src/hal/gs_mem.h): 32-bit blocks and columns, 8-bit columns
 static const uint kB32[32] = { 0, 1, 4, 5, 16, 17, 20, 21, 2, 3, 6, 7, 18, 19, 22, 23, 8, 9, 12, 13, 24, 25, 28, 29, 10, 11, 14, 15, 26, 27, 30, 31 };
@@ -193,11 +202,19 @@ float4 Texel(int2 tc) {
 }
 // One GS texel of a render target bound whole: CLAMP within TW x TH, read at the GS pixel's first
 // target sample (m3.xy target samples per GS pixel)
+// A target texel's alpha from its alpha bytes (abi, m6.z 2) where the target holds 1.0 (0x80 and up):
+// the target keeps 1.0 at most, the GS the byte (up to 0xFF, 2.0). A byte under 0x80 there (alpha
+// bytes not kept by some path) leaves 1.0.
+float4 FbAlpha(float4 t, float ab) {
+    if (m6.z > 1.5 && t.a > 254.5 / 255.0) t.a = max(ab * (255.0 / 128.0), 1.0);
+    return t;
+}
 float4 FbTexel(int2 tc) {
     uint x = GsWrap(tc.x, uint(m1.x), uint(m3.z) & 3, uint(m4.x), uint(m4.y)), y = GsWrap(tc.y, uint(m1.y), uint(m3.z) >> 2, uint(m4.z), uint(m4.w));
     uint tw, th; // (its own samples a GS pixel: a target drawn with fewer lines, SceneSy)
     tex.GetDimensions(tw, th);
-    return tex.Load(int3(int(float(x) * float(tw) / m6.x + 0.01), int(float(y) * float(th) / m6.y + 0.01), 0));
+    const int3 at = int3(int(float(x) * float(tw) / m6.x + 0.01), int(float(y) * float(th) / m6.y + 0.01), 0);
+    return FbAlpha(tex.Load(at), m6.z > 1.5 ? abi.Load(at).r : 0.0);
 }
 // A texel of a UI texture drawn s times larger (UpscaledFor; m6.x): tc in its texels, CLAMP applied
 // to the GS texel it lies in (clamps hold to the GS texels' outer edges, repeats keep the place within one).
@@ -228,16 +245,41 @@ float4 Lerp16(float4 a, float4 b, float w) {
 // The GS's texture filter (TEX1, m5: MMAG linear, MMIN linear, LCM, K; m0.w: L): LOD from Q
 // (LCM 0) or K alone (LCM 1); LOD <= 0 magnifies (MMAG), else minifies (MMIN). Bilinear takes
 // the four texels around uv - half a texel, weighted in the 1/16ths UVs carry.
+// A texture pack's picture (m6.z -1) in the texture's place, or in that of the part CLAMP cuts out of it
+// (m6.x: 1 along U, 2 along V): filtered with its own smaller levels, the GS's point sampling or no. Its alpha
+// is the GS's (0x80 = 1.0), here as the decoded textures have it.
+float4 Packed(float2 uv) {
+    const uint wms = uint(m3.z) & 3, wmt = uint(m3.z) >> 2, cut = uint(m6.x);
+    const float2 size = m1.xy;
+    float2 at = uv * size, lo = 0, part = size;
+    if (wms == 1) at.x = clamp(at.x, 0.0, size.x);
+    if (wms == 2) at.x = clamp(at.x, m4.x, min(m4.y + 1.0, size.x));
+    if (wmt == 1) at.y = clamp(at.y, 0.0, size.y);
+    if (wmt == 2) at.y = clamp(at.y, m4.z, min(m4.w + 1.0, size.y));
+    if (cut & 1) lo.x = m4.x, part.x = m4.y + 1.0 - m4.x;
+    if (cut & 2) lo.y = m4.z, part.y = m4.w + 1.0 - m4.z;
+    at = (at - lo) / part;
+    const float2 dx = g_dx * size / part, dy = g_dy * size / part;
+    float4 t;
+    if (wms == 0) {
+        if (wmt == 0) t = tex.SampleGrad(packRR, at, dx, dy); else t = tex.SampleGrad(packRC, at, dx, dy);
+    } else {
+        if (wmt == 0) t = tex.SampleGrad(packCR, at, dx, dy); else t = tex.SampleGrad(packCC, at, dx, dy);
+    }
+    t.a = min(t.a * (255.0 / 128.0), 1.0);
+    return t;
+}
 float4 Sampled(float2 uv, float q) {
 #ifdef FILTERED
     const bool bilinear = true;
 #else
+    if (m6.z < -0.5) return Packed(uv);
     float lod = m5.z > 0.5 ? m5.w : log2(1.0 / max(abs(q), 1e-30)) * exp2(m0.w) + m5.w;
     bool bilinear = lod <= 0.0 ? m5.x > 0.5 : m5.y > 0.5;
 #endif
     if (IS_TARGET) { // a render target bound whole (m6.xy: its GS size, the UVs' unit)
-        if (!bilinear)
-            return tex.Sample(samp, uv); // at the target's own scale: an upscaled copy keeps its detail
+        if (!bilinear) // at the target's own scale: an upscaled copy keeps its detail
+            return FbAlpha(tex.Sample(samp, uv), m6.z > 1.5 ? abi.Sample(samp, uv).r : 0.0);
         if (m7.x > 0.5) { // clarity: filtered at the target's own resolution, over the sample's footprint
             uint tw, th;
             tex.GetDimensions(tw, th);
@@ -257,7 +299,10 @@ float4 Sampled(float2 uv, float q) {
             float4 acc = 0;
             for (int ty = 0; ty < n.y; ty++)
                 for (int tx = 0; tx < n.x; tx++)
-                    acc += tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / dim, 0);
+                {
+                    const float2 at = clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / dim;
+                    acc += FbAlpha(tex.SampleLevel(sampL, at, 0), m6.z > 1.5 ? abi.SampleLevel(sampL, at, 0).r : 0.0);
+                }
             return acc / float(n.x * n.y);
         }
         float2 f = uv * m6.xy - 0.5;
@@ -267,6 +312,35 @@ float4 Sampled(float2 uv, float q) {
         return Lerp16(Lerp16(FbTexel(a), FbTexel(a + int2(1, 0)), w.x), Lerp16(FbTexel(a + int2(0, 1)), FbTexel(a + int2(1, 1)), w.x), w.y);
     }
     float2 size = m1.xy;
+#ifndef PLAIN
+    if (frac(m6.x) > 0.1 && m0.x < 0.5) { // a race HUD picture redrawn m6.x times larger (hud_art.h): averaged over the pixel, MMAG or no
+        const float2 up = float2(floor(m6.x), m6.y), dim = size * up;
+        float2 whole; // (a tall picture has no rows past the part drawn)
+        tex.GetDimensions(whole.x, whole.y);
+        const float2 d = clamp((abs(g_dx) + abs(g_dy)) * dim, 1.0, 12.0);
+        const int2 n = int2(ceil(d * 0.5 + 0.5)); // (a bilinear tap takes in two texels)
+        float2 lo = m4.xz, hi = m4.yw + 1.0; // (always a region clamp)
+        if (frac(m6.x) > 0.6) { // never past the sprite's own part: the next numeral begins there
+            const uint2 cut = uint2(g_cut + 0.5);
+            lo = max(lo, float2(cut & 2047) * 0.5 - 1.0), hi = min(hi, float2(cut >> 11) * 0.5 - 1.0);
+        }
+        lo = lo * up + 0.5, hi = hi * up - 0.5;
+        const bool live = frac(m6.x) > 0.4 && frac(m6.x) < 0.6; // its colours are in t1: hud_art.h
+        float2 lanes = 1;
+        if (live)
+            pal.GetDimensions(lanes.x, lanes.y);
+        float4 acc = 0;
+        float3 clear = 0; // (the tyres go into a picture of the game's own first, smoothed on the screen: a clear texel's colour counts)
+        for (int ty = 0; ty < n.y; ty++)
+            for (int tx = 0; tx < n.x; tx++) {
+                float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / whole, 0);
+                if (live)
+                    c.rgb = pal.SampleLevel(sampL, (float2(c.g * 40.0, c.b * (255.0 / 32.0)) + 0.5) / lanes, 0).rgb * c.r;
+                acc += float4(c.rgb * c.a, c.a), clear += c.rgb;
+            }
+        return acc.a > 0.0 ? float4(acc.rgb / acc.a, acc.a / float(n.x * n.y)) : float4(clear / float(n.x * n.y), 0.0);
+    }
+#endif
     if (IS_UPSCALED) { // a UI texture drawn m6.x times larger: the same UVs and filter, its finer texels
         const uint s = uint(m6.x);
         float2 hs = size * float(s);
@@ -451,7 +525,7 @@ PO ps(P i) {
         // GS line, a target row's centre is a fraction of a line off it, which a minifying
         // sprite (the colour-LUT tiles read every 4th row) turns into the wrong texel
         float2 duvx = ddx(uv), duvy = ddy(uv);
-        g_dx = duvx, g_dy = duvy;
+        g_dx = duvx, g_dy = duvy, g_cut = i.t.zw;
         if (IS_MEM) {
             // both target rows of a GS line take the line's own sample point: its centre, where the
             // geometry (moved by the field offset m3.w) puts it
@@ -535,7 +609,8 @@ PO ps(P i) {
     o.c = c;
     if (OWN_BLEND) { // BlendFloors: the GS blend on bytes, the target's colour from its copy (dstc)
         const uint code = uint(m7.w) - 1u, sel = code & 255u;
-        const float4 dst = dstc.Load(int3(i.p.xy, 0));
+        const bool cd = (sel & 3u) == 1u || ((sel >> 2) & 3u) == 1u || ((sel >> 6) & 3u) == 1u || (((sel >> 4) & 3u) == 1u && !(code & 256u));
+        const float4 dst = cd ? dstc.Load(int3(i.p.xy, 0)) : float4(0, 0, 0, 0); // (BlendFromCs: no copy bound)
         const float3 Cs = floor(o.c.rgb * 255.0 + 0.5), Cd = floor(dst.rgb * 255.0 + 0.5);
         const float As = clamp(floor(af * 128.0 + 0.5), 0.0, 255.0), Ad = (code & 256u) ? 128.0 : floor(dst.a * 128.0 + 0.5);
         const float3 A = (sel & 3u) == 0u ? Cs : (sel & 3u) == 1u ? Cd : float3(0, 0, 0);
@@ -863,11 +938,15 @@ struct Renderer
         hal::GsReadbackRect r{};
         UINT pitch = 0, s = 1, sy = 1;
         bool pending = false;
+        std::vector<float> lampAt; // (the light flares' test: GsFrame's)
         ComPtr<ID3D12Resource> picked; // the GS pixels (StartReadbacks' pick at a render scale above 1)
         UINT pickedRtv = 0;
         std::vector<uint32_t> px; // the GS back end's last buffer for this rectangle, filled again next time
+        ComPtr<ID3D12Resource> car; // a car's picture as it was drawn, at the render scale (KeepCar)
     };
     std::vector<Readback> readbacks[kFrames];
+    struct CarPicture { ComPtr<ID3D12Resource> tex; UINT srv = 0; uint32_t s = 1, sy = 1, bytes = 0; uint64_t lastUse = 0; };
+    std::unordered_map<uint64_t, CarPicture> cars; // by CarKey
     std::vector<uint32_t> drawn; // the FBPs drawn this frame
     struct FlickerCopy { int32_t from = -1, to = -1; uint64_t number = 0; float s = 0, t = 0; } flickerCopy; // the last unblended target copy (deflicker)
     // An in-between picture (InBetween) draws into copies of the targets and Z buffers it uses,
@@ -1178,7 +1257,9 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
     rd.Format = format;
     rd.SampleDesc.Count = 1;
     rd.Flags = flags;
-    rd.Alignment = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;
+    // 4 KB alignment is for textures of at most 16 tiles (32 x 32 texels of 4 bytes each), never for targets
+    const bool small4k = flags == D3D12_RESOURCE_FLAG_NONE && UINT64((w + 31) / 32) * ((h + 31) / 32) <= 16;
+    rd.Alignment = small4k ? D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT : 0;
     const auto tA = std::chrono::steady_clock::now();
     D3D12_RESOURCE_ALLOCATION_INFO ai{};
     const uint32_t infoKey = w << 16 | h | (format == DXGI_FORMAT_R8_UNORM ? 0x8000u : 0) | (mips > 1 ? 0x4000u : 0);
@@ -1191,7 +1272,7 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
         {
             lock.unlock();
             ai = g_r.device->GetResourceAllocationInfo(0, 1, &rd);
-            if (ai.Alignment != D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT)
+            if (small4k && ai.Alignment != D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT)
             {
                 rd.Alignment = 0;
                 ai = g_r.device->GetResourceAllocationInfo(0, 1, &rd);
@@ -1280,6 +1361,20 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
     r->SetPrivateDataInterface(kBlockReturnGuid, ret); // (the resource holds it now)
     ret->Release();
     return r;
+}
+
+// Before a new texture's first use: when it is a placed one, its block may have held another (let go since), and the
+// GPU has to be told that the memory is now this one's (its caches and compression state otherwise stay the old one's,
+// which is undefined; suspected in the GPU hangs at race starts a player reported).
+void FirstUse(ID3D12GraphicsCommandList* list, ID3D12Resource* r)
+{
+    UINT size = 0;
+    if (!r || FAILED(r->GetPrivateData(kBlockReturnGuid, &size, nullptr)) || !size)
+        return; // (a committed one has memory of its own)
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+    b.Aliasing.pResourceAfter = r;
+    list->ResourceBarrier(1, &b);
 }
 
 // a GS texture (RGBA8, copied into, then read)
@@ -1709,7 +1804,7 @@ bool Init()
     params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // t9: the picture's shape constants, for merged shape draws
     params[8].Descriptor = { 9, 0 };
     params[6].ShaderVisibility = params[7].ShaderVisibility = params[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-    D3D12_STATIC_SAMPLER_DESC samp[4]{};
+    D3D12_STATIC_SAMPLER_DESC samp[8]{};
     samp[0].Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
     samp[0].AddressU = samp[0].AddressV = samp[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -1726,7 +1821,16 @@ bool Init()
     samp[3] = samp[0];
     samp[3].ShaderRegister = 3;
     samp[3].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    D3D12_ROOT_SIGNATURE_DESC rs{ 9, params, 4, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
+    for (UINT k = 4; k < 8; k++) // s4-s7: a texture pack's pictures (repeat both, clamp both, repeat U, repeat V)
+    {
+        samp[k] = samp[0];
+        samp[k].ShaderRegister = k;
+        samp[k].Filter = D3D12_FILTER_ANISOTROPIC;
+        samp[k].MaxAnisotropy = 8;
+        samp[k].AddressU = k == 4 || k == 6 ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samp[k].AddressV = k == 4 || k == 7 ? D3D12_TEXTURE_ADDRESS_MODE_WRAP : D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    }
+    D3D12_ROOT_SIGNATURE_DESC rs{ 9, params, 8, samp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
     ComPtr<ID3DBlob> blob, err;
     if (!Check(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err), "root signature") ||
         !Check(g_r.device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&g_r.root)), "CreateRootSignature"))
@@ -2282,6 +2386,60 @@ Target* ShownTarget(uint32_t fbp)
     return Find(g_r.targets, g_r.targetAt, fbp, true);
 }
 
+// A GS local -> local transfer out of a frame buffer drawn here (hal::GsPrim::IsLocalCopy, made by
+// gs.cpp LocalCopy), in draw order: the source rectangle of its target, colours and alpha bytes at
+// the render scale, into the target at the destination (made or grown to hold it), which later
+// draws read as frame buffer feedback. (The Rygar Edition's headlights light the road from copies
+// of the race picture made this way: without them the beams drew nothing.)
+void RunLocalCopy(const hal::GsPrim& p, ID3D12GraphicsCommandList* list)
+{
+    const uint64_t bb = p.tex0, pos = p.clamp, reg = p.texa;
+    const uint32_t sbp = uint32_t(bb & 0x3FFF), dbp = uint32_t((bb >> 32) & 0x3FFF);
+    const UINT ssax = UINT(pos & 0x7FF), ssay = UINT((pos >> 16) & 0x7FF), dsax = UINT((pos >> 32) & 0x7FF), dsay = UINT((pos >> 48) & 0x7FF);
+    UINT w = UINT(reg & 0xFFF), h = UINT((reg >> 32) & 0xFFF);
+    if (sbp == dbp || !w || !h)
+        return; // (a copy within one buffer: LocalCopy makes none)
+    Target& from = TargetFor(sbp, list);
+    if (ssax >= from.w || ssay >= from.h)
+        return;
+    w = std::min(w, from.w - ssax), h = std::min(h, from.h - ssay);
+    Target& to = TargetFor(dbp, list, dsax + w, dsay + h); // (std::map: from stays valid)
+    GrowTarget(list, to, dsax + w, dsay + h);
+    if (dsax >= to.w || dsay >= to.h)
+        return;
+    w = std::min(w, to.w - dsax), h = std::min(h, to.h - dsay);
+    // (each target's own samples a GS pixel: render_scale = native draws them on grids of their own, GridFor)
+    if (from.sx != to.sx || from.sy != to.sy)
+    {
+        if (static int told = 0; told++ < 8)
+            Log("gs renderer: local -> local copy between targets of other grids (%.3f x %.3f, %.3f x %.3f) left out", from.sx, from.sy, to.sx, to.sy);
+        return;
+    }
+    const float s = from.sx, sy = from.sy;
+    const D3D12_BOX box{ UINT(std::lround(ssax * s)), UINT(std::lround(ssay * sy)), 0, UINT(std::lround((ssax + w) * s)), UINT(std::lround((ssay + h) * sy)), 1 };
+    Transition(list, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(list, to, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.Type = src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = to.tex.Get(), src.pResource = from.tex.Get();
+    list->CopyTextureRegion(&dst, UINT(std::lround(dsax * s)), UINT(std::lround(dsay * sy)), 0, &src, &box);
+    AbTransition(list, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    AbTransition(list, to, D3D12_RESOURCE_STATE_COPY_DEST);
+    dst.pResource = to.ab.Get(), src.pResource = from.ab.Get();
+    list->CopyTextureRegion(&dst, UINT(std::lround(dsax * s)), UINT(std::lround(dsay * sy)), 0, &src, &box);
+    Transition(list, from, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    AbTransition(list, from, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Transition(list, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    AbTransition(list, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    g_cnt.worked = true, g_cnt.copies += 2;
+    from.lastUse = to.lastUse = g_r.number;
+    if (std::find(g_r.drawn.begin(), g_r.drawn.end(), dbp) == g_r.drawn.end())
+        g_r.drawn.push_back(dbp);
+    static int told = 0;
+    if (told < 4)
+        told++, Log("gs renderer: local -> local copy %ux%u from FBP %u (%u,%u) to %u (%u,%u), targets %ux%u -> %ux%u", w, h, sbp, ssax, ssay, dbp, dsax, dsay, from.w, from.h, to.w, to.h);
+}
+
 // A frame buffer target of w x h GS pixels, cleared (black, alpha bytes 0)
 Target MakeTarget(ID3D12GraphicsCommandList* list, UINT w, UINT h)
 {
@@ -2319,6 +2477,8 @@ void ResizeTarget(ID3D12GraphicsCommandList* list, Target& t, UINT w, UINT h, bo
     g_r.device->CreateRenderTargetView(t.ab.Get(), nullptr, Rtv(t.abRtv));
     MakeSrv(t.tex.Get(), t.srv);
     MakeSrv(t.ab.Get(), t.abSrv, DXGI_FORMAT_R8_UNORM);
+    FirstUse(list, t.tex.Get());
+    FirstUse(list, t.ab.Get());
     list->ClearRenderTargetView(Rtv(t.rtv), black, 0, nullptr);
     list->ClearRenderTargetView(Rtv(t.abRtv), none, 0, nullptr);
     if (!old.tex)
@@ -2442,7 +2602,7 @@ void GrowDepth(ID3D12GraphicsCommandList* list, Depth& d, UINT w, UINT h, Grid t
     list->SetPipelineState(rescale ? g_r.psoDepthRescale.Get() : g_r.psoDepthCopy.Get());
     g_bound.Forget();
     list->SetGraphicsRootDescriptorTable(1, SrvGpu(srv));
-    g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(3, 1, 0, 0);
+    g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 3);
     g_r.uploads[g_r.frame].push_back(old.tex);
     g_r.deadSrv[g_r.frame].push_back(srv);
 }
@@ -2567,6 +2727,19 @@ bool BlendFloors(unsigned blend)
         return false;
     const unsigned a = std::min(blend & 3, 2u), b = std::min((blend >> 2) & 3, 2u), d = std::min((blend >> 6) & 3, 2u);
     return (a == 1 && b == 2 && d != 0) || (a == 2 && b == 1 && d == 1);
+}
+
+// A blend made of Cs alone (A, B, D each Cs or 0; C As or FIX): Cs C, Cs (1 + C), Cs (1 - C). The blend
+// unit clamps the source alpha and the blend factor to 1, where the GS takes As and FIX up to 0xFF
+// (2.0): GT4's light flares read back how much of each lamp's test patch survived the depth test as
+// Cs As >> 7 with As up to 0xFF, and a visible lamp gave 0x7F instead of 0xFD (flares half bright, their
+// steps coarse). No target colour is read, so the shader does it exactly without a copy.
+bool BlendFromCs(unsigned blend)
+{
+    if (!(blend & 0x100))
+        return false;
+    const unsigned a = std::min(blend & 3, 2u), b = std::min((blend >> 2) & 3, 2u), c = (blend >> 4) & 3, d = std::min((blend >> 6) & 3, 2u);
+    return a != 1 && b != 1 && d != 1 && c != 1 && a != b;
 }
 
 // key: blend | ztst << 12 | zwrite << 14 | mask << 15
@@ -2778,10 +2951,11 @@ size_t PsoKeyCount()
     return all.size();
 }
 
+uint32_t PsoKey(unsigned blend, unsigned ztst, bool zwrite, unsigned mask) { return blend | ztst << 12 | unsigned(zwrite) << 14 | mask << 15; }
 // the pipeline for a draw: made ahead at boot (PrecompilePsos), else now (and kept in the cache)
 ID3D12PipelineState* PsoFor(unsigned blend, unsigned ztst, bool zwrite, unsigned mask, uint32_t nat = 0)
 {
-    const uint32_t key = blend | ztst << 12 | unsigned(zwrite) << 14 | mask << 15 | nat;
+    const uint32_t key = PsoKey(blend, ztst, zwrite, mask) | nat;
     // the drawing thread's last pipelines: they are never let go, so no lock or tree is needed
     struct Seen { uint32_t key = ~0u; ID3D12PipelineState* pso = nullptr; };
     thread_local Seen seen[64];
@@ -3620,7 +3794,9 @@ Target& OtherOf(Target& t, ID3D12GraphicsCommandList* list)
     }
     return o;
 }
-Target& SelfCopy(Target& t, ID3D12GraphicsCommandList* list, const D3D12_BOX* box = nullptr)
+// A draw whose texture is the frame buffer it draws into: a copy made just before it. Its ab plane is copied
+// only for a draw reading the target as a texture (withAb); others read alpha bytes from the target itself.
+Target& SelfCopy(Target& t, ID3D12GraphicsCommandList* list, const D3D12_BOX* box = nullptr, bool withAb = false)
 {
     const D3D12_RESOURCE_DESC want = t.tex->GetDesc();
     // sizes of grown targets nothing has copied for 10 s go once the frames in flight are done with
@@ -3635,6 +3811,8 @@ Target& SelfCopy(Target& t, ID3D12GraphicsCommandList* list, const D3D12_BOX* bo
             {
                 g_r.uploads[g_r.frame].push_back(it->second.t.tex);
                 g_r.deadSrv[g_r.frame].push_back(it->second.t.srv);
+                if (it->second.t.ab)
+                    g_r.uploads[g_r.frame].push_back(it->second.t.ab), g_r.deadSrv[g_r.frame].push_back(it->second.t.abSrv);
                 it = g_r.selfCopies.erase(it);
             }
             else
@@ -3675,6 +3853,21 @@ Target& SelfCopy(Target& t, ID3D12GraphicsCommandList* list, const D3D12_BOX* bo
     else
         CopyWhole(list, c.tex.Get(), t.tex.Get());
     Transition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    // withAb: the alpha bytes too (a draw reading its own target's alpha, which can be above 0x80)
+    if (withAb && !box)
+    {
+        if (!c.ab)
+        {
+            c.ab = Texture2D(UINT(want.Width), want.Height, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, DXGI_FORMAT_R8_UNORM);
+            c.abState = D3D12_RESOURCE_STATE_COPY_DEST;
+            c.abSrv = AllocSrv();
+            MakeSrv(c.ab.Get(), c.abSrv, DXGI_FORMAT_R8_UNORM);
+        }
+        AbTransition(list, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        AbTransition(list, c, D3D12_RESOURCE_STATE_COPY_DEST);
+        g_cnt.worked = true, g_cnt.copies++, list->CopyResource(c.ab.Get(), t.ab.Get());
+        AbTransition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    }
     c.w = t.w, c.h = t.h;
     return c;
 }
@@ -3842,6 +4035,7 @@ void SetConsts(ID3D12GraphicsCommandList* list, const float* c, UINT n, UINT at)
 struct MipPlan { UINT n = 0; struct { UINT w = 0, h = 0, pitch = 0; UINT64 at = 0; } l[8]; UINT64 bytes = 0; };
 void RecordUpload(ID3D12GraphicsCommandList* list, ID3D12Resource* tex, ID3D12Resource* from, UINT64 off, UINT tw, UINT th, UINT pitch, const MipPlan* plan = nullptr)
 {
+    FirstUse(list, tex);
     for (UINT k = 1; plan && k < plan->n; k++)
     {
         D3D12_TEXTURE_COPY_LOCATION md{ tex, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, ms{ from, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
@@ -3906,7 +4100,224 @@ UINT TextureFor(const hal::GsTexture& tx, ID3D12GraphicsCommandList* list)
     return t.srv;
 }
 
-// Enhancements, sharp UI: gt4.ini ui_upscale, or GT4_UI_UPSCALE (off, 1080p, 1440p, 2-4) over it
+// Texture packs (hal/texpack.h): the pictures drawn in place of the game's textures. A picture is read, shrunk
+// and put into an upload buffer by two threads when a draw first wants it (the game's own texture shows until
+// then), copied to the card at the start of a later picture, and let go when the packs hold more than their
+// share of the video memory (the longest unseen first).
+struct PackPicture
+{
+    enum : uint8_t { kNone, kAsked, kLive, kBad } state = kNone;
+    ComPtr<ID3D12Resource> tex;
+    UINT srv = 0;
+    uint64_t lastUse = 0, bytes = 0;
+};
+std::vector<PackPicture> g_packs; // by hal::PackFile's numbers
+uint64_t g_packBytes = 0;         // in the live ones
+std::atomic<int64_t> g_packPending{ 0 }; // bytes read and not copied yet
+struct PackReady
+{
+    int picture = -1;
+    ComPtr<ID3D12Resource> tex, from;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> at;
+    UINT levels = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    uint64_t bytes = 0;
+};
+std::mutex g_packMutex;
+std::condition_variable g_packWork;
+std::deque<int> g_packAsked;
+std::vector<PackReady> g_packReady;
+
+// gt4.ini's texture_packs, and GT4_PACK_MB (test runs): the video memory they may hold
+uint64_t PackBudget()
+{
+    static const uint64_t budget = [] {
+        if (const char* e = getenv("GT4_PACK_MB"))
+            return uint64_t(std::max(1, atoi(e))) << 20;
+        const uint64_t b = PresenterVideoMemoryBudget();
+        const uint32_t mb = b ? uint32_t(b >> 20) : 2048;
+        Log("texture packs: %u MB of video memory for the game", mb);
+        return uint64_t(std::clamp(mb / 3, 256u, 4096u)) << 20;
+    }();
+    return budget;
+}
+
+void PackLoop()
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;)
+    {
+        PackReady r;
+        {
+            std::unique_lock lock(g_packMutex);
+            // (what is read waits in this process's memory, 32-bit: no more than 96 MB of it)
+            g_packWork.wait(lock, [] { return !g_packAsked.empty() && g_packPending.load() < (96 << 20); });
+            r.picture = g_packAsked.back(), g_packAsked.pop_back(); // the newest first: it is on the screen now
+        }
+        const std::filesystem::path file = hal::PackFile(r.picture);
+        PackImage im;
+        const char* why = "";
+        bool ok = false;
+        try
+        {
+            ok = LoadPackImage(file, 2048, im, why);
+        }
+        catch (const std::bad_alloc&)
+        {
+            why = "no memory left for it";
+        }
+        if (ok)
+        {
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+            D3D12_RESOURCE_DESC rd{};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            rd.Width = im.levels[0].w, rd.Height = im.levels[0].h;
+            rd.DepthOrArraySize = 1, rd.MipLevels = UINT16(im.levels.size());
+            rd.Format = im.format;
+            rd.SampleDesc.Count = 1;
+            r.levels = rd.MipLevels, r.format = im.format, r.at.resize(r.levels);
+            UINT64 size = 0;
+            g_r.device->GetCopyableFootprints(&rd, 0, r.levels, 0, r.at.data(), nullptr, nullptr, &size);
+            r.bytes = g_r.device->GetResourceAllocationInfo(0, 1, &rd).SizeInBytes;
+            ok = SUCCEEDED(g_r.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&r.tex)));
+            uint8_t* p = nullptr;
+            if (ok)
+                r.from = Buffer(size, D3D12_HEAP_TYPE_UPLOAD);
+            ok = ok && r.from && SUCCEEDED(r.from->Map(0, nullptr, reinterpret_cast<void**>(&p)));
+            if (ok)
+            {
+                for (UINT k = 0; k < r.levels; k++)
+                {
+                    const PackLevel& l = im.levels[k];
+                    for (UINT y = 0; y < l.rows; y++)
+                        memcpy(p + r.at[k].Offset + size_t(y) * r.at[k].Footprint.RowPitch, im.bytes.data() + l.at + size_t(y) * l.pitch, l.pitch);
+                }
+                r.from->Unmap(0, nullptr);
+            }
+            else
+                why = "no memory left for it";
+        }
+        if (!ok)
+        {
+            static std::atomic<int> told{ 0 };
+            if (told++ < 20)
+                Log("texture packs: %s left out: %s", file.filename().u8string().c_str(), why);
+            r.tex = nullptr, r.from = nullptr, r.bytes = 0;
+        }
+        std::lock_guard lock(g_packMutex);
+        g_packPending += int64_t(r.bytes);
+        g_packReady.push_back(std::move(r));
+    }
+}
+
+// Start of a picture: what the threads have read copied to the card, and the share of memory kept to
+void PackUploads(ID3D12GraphicsCommandList* list)
+{
+    static std::vector<PackReady> ready;
+    ready.clear();
+    if (g_packs.empty())
+        return;
+    {
+        std::lock_guard lock(g_packMutex);
+        uint64_t bytes = 0; // (32 MB a picture: more would hold it up)
+        size_t n = 0;
+        for (; n < g_packReady.size() && (n == 0 || bytes + g_packReady[n].bytes <= (32u << 20)); n++)
+            bytes += g_packReady[n].bytes, ready.push_back(std::move(g_packReady[n]));
+        g_packReady.erase(g_packReady.begin(), g_packReady.begin() + ptrdiff_t(n));
+        g_packPending -= int64_t(bytes);
+    }
+    if (!ready.empty())
+        g_packWork.notify_all();
+    for (PackReady& r : ready)
+    {
+        PackPicture& k = g_packs[size_t(r.picture)];
+        if (!r.tex)
+        {
+            k.state = PackPicture::kBad;
+            continue;
+        }
+        for (UINT n = 0; n < r.levels; n++)
+        {
+            D3D12_TEXTURE_COPY_LOCATION dst{ r.tex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+            dst.SubresourceIndex = n;
+            D3D12_TEXTURE_COPY_LOCATION src{ r.from.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
+            src.PlacedFootprint = r.at[n];
+            g_cnt.worked = true, g_cnt.copies++, list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        }
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = r.tex.Get();
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        NoteBarrier(), list->ResourceBarrier(1, &b);
+        g_r.uploads[g_r.frame].push_back(std::move(r.from));
+        k.srv = AllocSrv();
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = r.format;
+        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.Texture2D.MipLevels = r.levels;
+        g_r.device->CreateShaderResourceView(r.tex.Get(), &sd, SrvCpu(k.srv));
+        k.tex = std::move(r.tex), k.bytes = r.bytes, k.lastUse = g_r.number, k.state = PackPicture::kLive;
+        g_packBytes += k.bytes;
+    }
+    // (no more than half the views either: the game's own textures need theirs)
+    static size_t live = 0;
+    for (const PackReady& r : ready)
+        live += g_packs[size_t(r.picture)].state == PackPicture::kLive;
+    if (g_packBytes <= PackBudget() && live <= kSrvs / 2)
+        return;
+    static std::vector<std::pair<uint64_t, uint32_t>> order;
+    order.clear();
+    for (size_t i = 0; i < g_packs.size(); i++)
+        if (g_packs[i].state == PackPicture::kLive && g_packs[i].lastUse + 120 < g_r.number)
+            order.push_back({ g_packs[i].lastUse, uint32_t(i) });
+    std::sort(order.begin(), order.end());
+    size_t gone = 0;
+    for (const auto& [use, i] : order)
+    {
+        if (g_packBytes <= PackBudget() * 3 / 4 && live <= kSrvs * 3 / 8)
+            break;
+        PackPicture& k = g_packs[i];
+        g_r.uploads[g_r.frame].push_back(std::move(k.tex));
+        g_r.deadSrv[g_r.frame].push_back(k.srv);
+        g_packBytes -= k.bytes, live--, gone++;
+        k = {};
+    }
+    static int told = 0;
+    if (gone && told < 20)
+        told++, Log("texture packs: %zu pictures let go, %zu kept (%llu MB)", gone, live, (unsigned long long)(g_packBytes >> 20));
+}
+
+// The pack picture for a texture the game draws (0: none, or not read yet), asked for the first time
+UINT PackFor(int n)
+{
+    if (!GetSettings().texturePacks)
+        return 0;
+    if (g_packs.empty())
+    {
+        g_packs.resize(size_t(hal::PackCount()));
+        Log("texture packs: up to %llu MB of video memory", (unsigned long long)(PackBudget() >> 20));
+        for (int k = 0; k < 2; k++)
+            std::thread(PackLoop).detach();
+    }
+    PackPicture& k = g_packs[size_t(n)];
+    k.lastUse = g_r.number;
+    if (k.state == PackPicture::kLive)
+        return k.srv;
+    // (its share full of what is on the screen: the rest stay the game's own)
+    if (k.state == PackPicture::kNone && g_packBytes < PackBudget())
+    {
+        k.state = PackPicture::kAsked;
+        std::lock_guard lock(g_packMutex);
+        g_packAsked.push_back(n);
+        g_packWork.notify_one();
+    }
+    return 0;
+}
+
+// The older upscaler: gt4.ini ui_upscale, or GT4_UI_UPSCALE (off, 1080p, 1440p, 2-4) over it
 UINT UiUpscale()
 {
     static const UINT s = [] {
@@ -3919,6 +4330,13 @@ UINT UiUpscale()
         return UINT(v);
     }();
     return s;
+}
+
+// Enhancements, Sharp UI: gt4.ini sharp_ui, or GT4_SHARP_HUD=0|1 over it
+bool SharpHud()
+{
+    static const char* const e = getenv("GT4_SHARP_HUD");
+    return e ? *e != '0' : GetSettings().sharpHud;
 }
 
 // A run drawing 2D art (menus, fonts, the race HUD): a texture decoded from local memory, magnified with the
@@ -3986,6 +4404,7 @@ UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12Gr
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_r.upRtvHeap->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += SIZE_T(g_r.upRtvNext++ % kUpRtvs) * g_r.rtvStride;
     g_r.device->CreateRenderTargetView(t.tex.Get(), nullptr, rtv);
+    FirstUse(list, t.tex.Get());
     list->DiscardResource(t.tex.Get(), nullptr); // (a placed target starts undefined: every texel is drawn)
     list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
     const D3D12_VIEWPORT vp{ 0, 0, float(w), float(h), 0, 1 };
@@ -4037,10 +4456,13 @@ UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12Gr
 
 // the colour bytes as floats (MakeVertex): tables of the same divisions. (Out here, not a static
 // in the function: MSVC checks a function's statics through thread-local storage at every call.)
+// Alpha 0x80 is 1.0 and goes on to 0xFF (2.0) as on the GS: its alpha test, the modulate and the byte
+// written take the whole of it (the blend unit clamps its factor to 1 itself). Capped at 1.0, GT4's
+// light flares' test patches (alpha 0xFF) read back half visible.
 const struct ByteF
 {
     float c[256], a[256];
-    ByteF() { for (int i = 0; i < 256; i++) c[i] = float(i) / 255.0f, a[i] = std::min(1.0f, float(i) / 128.0f); }
+    ByteF() { for (int i = 0; i < 256; i++) c[i] = float(i) / 255.0f, a[i] = float(i) / 128.0f; }
 } g_byteF;
 
 // s, sy: Scale() and ScaleY(). (Inlined: called, its result went back through memory, field by
@@ -4565,7 +4987,13 @@ void PrepareTextures(const hal::GsFrame& f, ID3D12GraphicsCommandList* list)
 
 // A primitive's vertices (DrawPicture's): its run's state, then each built where the run's draw
 // reads them, once the runs are all recorded (across the workers)
-struct VertexRun { float fbW, fbH, zmax, s, sy; bool textured, memAligned; };
+// A 3D layer drawn over a surface already there (GEQUAL, no depth write) is tested this many units of
+// the 24-bit Z nearer. The game transforms the road twice, its picture and then the detail that
+// brightens it, and the two depths come out up to 3 units apart at Laguna Seca, 9 at Seattle: where
+// the second fell behind, the far road showed dark streaks, others each picture. (12 units are
+// under 0.1% of the distance at Z 15000, where they showed.)
+constexpr float kLayerNear = 12.0f;
+struct VertexRun { float fbW, fbH, zmax, s, sy; bool textured, memAligned; float room, zNear; }; // room: texels more to draw round a sprite (HudArt); zNear: depth units nearer (kLayerNear)
 struct VertexJob { uint32_t prim, at, run; }; // (at: kShapeJob for a native shape, its constants)
 constexpr uint32_t kShapeJob = 0xFFFFFFFFu;
 
@@ -4712,7 +5140,12 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
     // moved half a line it left a black seam along its neighbour for that one picture.
     float dyp = dy;
     const bool flat = fst || (p.v[0].q == p.v[1].q && (p.count < 3 || p.v[1].q == p.v[2].q));
-    if (textured && dy != 0.0f && p.count >= 2 && flat)
+    // Nor one of what was drawn here (a target as the texture): its rows are lines of the frame, the
+    // offset already out of them. The race masks the sky's depth with a copy of the scene onto itself,
+    // and half a line lower on every other step the mask hid the sun from its flare's test: the flare
+    // of a sun at the top of the picture flickered (Twin Ring Motegi East). GT4_FIELD_COPIES=1: as before.
+    static const bool fieldCopies = getenv("GT4_FIELD_COPIES") && atoi(getenv("GT4_FIELD_COPIES")) != 0;
+    if (textured && dy != 0.0f && p.count >= 2 && flat && (r.fbW <= 0.0f || fieldCopies))
     {
         int lo = 0, hi = 0;
         for (int k = 1; k < int(p.count) && k < 3; k++)
@@ -4745,6 +5178,23 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             if (textured)
                 o.textured = 1.0f + float(p.regBits >> 16); // (a tile's page: BatchTiles)
             o.fog = fge ? float(b.fog) / 255.0f : -1.0f;
+        }
+        if (r.room > 0 && ab[0].u != ab[1].u && ab[0].v != ab[1].v)
+        {
+            // the same picture at the same place and size, with more of its surroundings
+            const float ru = r.room / (std::fabs(ab[1].u - ab[0].u) * float(tw)), rv = r.room / (std::fabs(ab[1].v - ab[0].v) * float(th));
+            const Vertex o0 = ab[0], o1 = ab[1];
+            const auto grow = [&](float Vertex::*m, float by) { ab[0].*m -= (o1.*m - o0.*m) * by, ab[1].*m += (o1.*m - o0.*m) * by; };
+            grow(&Vertex::x, ru), grow(&Vertex::u, ru), grow(&Vertex::y, rv), grow(&Vertex::v, rv);
+            // where that ends, for the shader: in half texels from -1, the first and the last in one number. Q
+            // carries U's (U and V are divided by it) and the textured flag V's
+            const auto pack = [](float a, float b, uint32_t size) {
+                const auto half = [&](float t) { return float(std::clamp(int(std::lround(t * float(size) * 2)) + 2, 0, 2047)); };
+                return half(std::min(a, b)) + 2048 * half(std::max(a, b));
+            };
+            const float cutU = pack(ab[0].u, ab[1].u, tw), cutV = pack(ab[0].v, ab[1].v, th);
+            for (Vertex& o : ab)
+                o.u *= cutU, o.v *= cutU, o.q = cutU, o.textured = cutV;
         }
         Vertex c1 = ab[0], c2 = ab[0];
         c1.x = ab[1].x, c1.u = ab[1].u;
@@ -4779,7 +5229,7 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             }
             const ByteF& bf = g_byteF;
             Vertex* o = vb + k;
-            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, U32ToFloat(v.z) * iz, 1.0f));
+            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, (U32ToFloat(v.z) + r.zNear) * iz, 1.0f));
             _mm_storeu_ps(&o->r, _mm_setr_ps(bf.c[c.rgba & 0xFF], bf.c[(c.rgba >> 8) & 0xFF], bf.c[(c.rgba >> 16) & 0xFF], bf.a[c.rgba >> 24]));
             _mm_storeu_ps(&o->u, _mm_setr_ps(u * su, t * sv, w, tx));
             o->fog = fge ? float(v.fog) / 255.0f : -1.0f;
@@ -4805,7 +5255,7 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             }
             const ByteF& bf = g_byteF;
             Vertex* o = vb + k;
-            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, U32ToFloat(v.z) * iz, 1.0f));
+            _mm_storeu_ps(&o->x, _mm_setr_ps((v.x + 0.5f) * r.s, (v.y + 0.5f + dyp) * r.sy, (U32ToFloat(v.z) + r.zNear) * iz, 1.0f));
             _mm_storeu_ps(&o->r, _mm_setr_ps(bf.c[c.rgba & 0xFF], bf.c[(c.rgba >> 8) & 0xFF], bf.c[(c.rgba >> 16) & 0xFF], bf.a[c.rgba >> 24]));
             _mm_storeu_ps(&o->u, _mm_setr_ps(u * su, t * sv, q, tx));
             o->fog = fge ? float(v.fog) / 255.0f : -1.0f;
@@ -4838,14 +5288,80 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
 std::vector<VertexRun> g_vertexRuns;
 std::vector<VertexJob> g_vertexJobs;
 
+// ---- The small pictures of the cars (hal::GsReadbackRect::Car), sharp
+// GT4 draws each car's when a race or a menu page loads, reads it back and draws it as a texture from then on: 96x64
+// or 64x32 texels, whatever the render scale. With the race HUD redrawn (SharpHud) the picture is also kept as it was
+// drawn, at the render scale, and stands in for that texture, known by its texels (the colours the game read back).
+// `at`: texel i's, as a 5:5:5 colour
+template <class At>
+uint64_t CarKey(uint32_t w, uint32_t h, At&& at)
+{
+    uint64_t v = 0xCBF29CE484222325ull ^ (w << 16 | h);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+            v = (v ^ at(x, y)) * 0x100000001B3ull;
+    return v;
+}
+
+// a readback's, once its texels are here
+void KeepCar(Renderer::Readback& rb)
+{
+    const uint32_t w = rb.r.w, h = rb.r.h;
+    const uint64_t key = CarKey(w, h, [&](uint32_t x, uint32_t y) { return rb.px[size_t(y) * w + x] & 0x7FFF; });
+    const D3D12_RESOURCE_DESC d = rb.car->GetDesc();
+    const auto let = [](Renderer::CarPicture& c) { g_r.uploads[g_r.frame].push_back(std::move(c.tex)), g_r.deadSrv[g_r.frame].push_back(c.srv); };
+    static uint64_t bytes = 0; // what they hold in all: the longest unused go past 128 MB (a big grid's at render scale 6: 75 MB)
+    Renderer::CarPicture& c = g_r.cars[key];
+    if (c.tex)
+        let(c), bytes -= c.bytes;
+    c.tex = std::move(rb.car), rb.car.Reset();
+    c.s = uint32_t(d.Width) / w, c.sy = d.Height / h, c.bytes = uint32_t(d.Width) * d.Height * 4, c.lastUse = g_r.number;
+    c.srv = AllocSrv();
+    MakeSrv(c.tex.Get(), c.srv);
+    bytes += c.bytes;
+    while (bytes > 128u << 20)
+    {
+        auto old = g_r.cars.end();
+        for (auto it = g_r.cars.begin(); it != g_r.cars.end(); ++it)
+            if (it->first != key && (old == g_r.cars.end() || it->second.lastUse < old->second.lastUse))
+                old = it;
+        if (old == g_r.cars.end())
+            break;
+        let(old->second), bytes -= old->second.bytes;
+        g_r.cars.erase(old);
+    }
+    if (static int told = 0; told < 40)
+        told++, Log("gs renderer: a car's picture kept, %ux%u for %ux%u (%zu kept, %llu MB)", unsigned(d.Width), unsigned(d.Height), w, h, g_r.cars.size(), (unsigned long long)(bytes >> 20));
+}
+
+// the one that stands in for this texture, or null
+Renderer::CarPicture* CarFor(const hal::GsTexture& tx, uint64_t tex0)
+{
+    const bool half = tx.w == 64 && tx.h == 32;
+    if (g_r.cars.empty() || ((tex0 >> 20) & 0x3F) != 2 || !(half || (tx.w == 128 && tx.h == 64)))
+        return nullptr;
+    const auto c = g_r.cars.find(CarKey(half ? 64 : 96, half ? 32 : 64, [&](uint32_t x, uint32_t y) {
+        const uint32_t p = tx.pixels[size_t(y) * tx.w + x];
+        return ((p >> 3) & 0x1F) | ((p >> 6) & 0x3E0) | ((p >> 9) & 0x7C00);
+    }));
+    if (c == g_r.cars.end())
+        return nullptr;
+    c->second.lastUse = g_r.number;
+    return &c->second;
+}
+
 // The readback rectangles in targets drawn this frame: copied out of the target (one sample per GS
 // pixel is used later), into a readback buffer of this frame's slot
 // A frame closed for a readback (sync) copies its targets whether or not it drew them: a buffer
 // drawn a frame before its first readback had no copy yet (GT4's race-load car thumbnails: one
 // car's came back as stale bytes, a clipped car in the results table).
-void StartReadbacks(ID3D12GraphicsCommandList* list, bool sync)
+void StartReadbacks(ID3D12GraphicsCommandList* list, const hal::GsFrame& f)
 {
-    for (const hal::GsReadbackRect& r : hal::GsReadbackRects())
+    const bool sync = f.sync != 0;
+    std::vector<hal::GsReadbackRect> rects = hal::GsReadbackRects();
+    if (f.lamp.w)
+        rects.push_back(f.lamp);
+    for (const hal::GsReadbackRect& r : rects)
     {
         struct Slow { const hal::GsReadbackRect& r; int made = 0; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
             ~Slow() { const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); static int told = 0;
@@ -4858,13 +5374,13 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, bool sync)
             continue;
         const float s = it->second.sx, sy = it->second.sy;
         auto& slot = g_r.readbacks[g_r.frame];
-        auto rb = std::find_if(slot.begin(), slot.end(), [&](const Renderer::Readback& b) { return b.r == r; });
+        auto rb = std::find_if(slot.begin(), slot.end(), [&](const Renderer::Readback& b) { return b.r == r || (r.Lamp() && b.r.Lamp()); }); // (the flares' test moves about: one buffer)
         if (rb == slot.end())
         {
             slot.emplace_back();
             rb = slot.end() - 1;
-            rb->r = r;
         }
+        rb->r = r;
         // Above scale 1 the GS pixels are picked out on the GPU and only they come back: copied at
         // the render scale, the two 640x224 display fields mirrored every picture were 5 MB each
         // at scale 3, ~0.75 ms a picture of the GPU's time in a race. GT4_READBACK_FULL=1: as before.
@@ -4922,7 +5438,7 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, bool sync)
             const float m0[4] = { s, sy, r.x * s, r.y * sy };
             SetConsts(list, m0, 4, 8); // (cbuffer C's m0)
             list->SetGraphicsRootDescriptorTable(1, SrvGpu(t.srv));
-            g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(3, 1, 0, 0);
+            g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 3);
             std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
             NoteBarrier(), list->ResourceBarrier(1, &b);
             D3D12_TEXTURE_COPY_LOCATION dst{ rb->buf.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, src{ rb->picked.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
@@ -4939,8 +5455,24 @@ void StartReadbacks(ID3D12GraphicsCommandList* list, bool sync)
             const D3D12_BOX box{ UINT(r.x * s), UINT(r.y * sy), 0, UINT(r.x * s) + w, UINT(r.y * sy) + h, 1 };
             g_cnt.worked = true, g_cnt.copies++, list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
         }
+        if (sync && r == f.syncRect && r.Car() && SharpHud())
+            if (ComPtr<ID3D12Resource> car = Texture2D(r.w * s, r.h * sy, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nullptr))
+            {
+                Transition(list, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                D3D12_TEXTURE_COPY_LOCATION dst{ car.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, src{ t.tex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                dst.SubresourceIndex = src.SubresourceIndex = 0;
+                const D3D12_BOX box{ r.x * s, r.y * sy, 0, (r.x + r.w) * s, (r.y + r.h) * sy, 1 };
+                g_cnt.worked = true, g_cnt.copies++, list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                D3D12_RESOURCE_BARRIER b{};
+                b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                b.Transition = { car.Get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE };
+                NoteBarrier(), list->ResourceBarrier(1, &b);
+                rb->car = std::move(car);
+            }
         Transition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
         rb->pending = true;
+        if (r.Lamp())
+            rb->lampAt = f.lampAt;
     }
 }
 
@@ -4987,7 +5519,9 @@ void FinishReadbacks()
                 }
         const D3D12_RANGE none{ 0, 0 };
         rb.buf->Unmap(0, &none);
-        hal::GsReadbackDrawn(rb.r, px);
+        if (rb.car)
+            KeepCar(rb);
+        hal::GsReadbackDrawn(rb.r, px, rb.lampAt);
     }
 }
 
@@ -5236,11 +5770,12 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 // squeezed back by the same factor into the middle 16:9. Left as they are: the world's own buffers, the
 // passes that read a frame buffer back (the composite of the world into the shown buffer, the colour
 // passes' tiles), 3D drawn there (light flares: a perspective Q) and anything across the whole width (a
-// fade, a clear, a vignette: a primitive, or a VU1 batch as a whole).
+// fade, a clear, a vignette: a primitive, or a VU1 batch as a whole). A small buffer the HUD is put together
+// in first (the tyre display's) is HUD too: only plain sprites were drawn into it.
 void UltrawideHud(hal::GsFrame& f)
 {
     float k = 1.0f;
-    g_r.wide = UltrawideFrame(k);
+    g_r.wide = UltrawidePicture(k);
     if (!g_r.wide)
         return;
     const uint32_t fbp = uint32_t(f.displayFb & 0x1FF) * 32;
@@ -5261,9 +5796,16 @@ void UltrawideHud(hal::GsFrame& f)
             for (int n = 0; n < p.count; n++)
                 it->second.first = std::min(it->second.first, p.v[n].x), it->second.second = std::max(it->second.second, p.v[n].x);
         }
-    uint8_t drawn[512]{}; // (as UltrawideHud's: a small buffer of plain sprites, the tyre display's, is HUD too)
-    for (hal::GsPrim& p : f.prims)
+    // a fill of the whole screen (a replay's fade) is sprites side by side, 64 pixels wide each: the
+    // last of those that together reach from edge to edge
+    size_t across = 0;
+    uint8_t drawn[512]{}; // by FBP, what this frame has drawn there so far: 1 sprites of the game's own textures, 2 anything else
+    const auto fill = [&](const hal::GsPrim& p) {
+        return p.type == 6 && p.count == 2 && !((p.prim >> 4) & 1) && uint32_t(p.frame & 0x1FF) * 32 == fbp;
+    };
+    for (size_t i = 0; i < f.prims.size(); i++)
     {
+        hal::GsPrim& p = f.prims[i];
         if (p.type == kDeadPrim)
             continue;
         const uint32_t into = uint32_t(p.frame & 0x1FF);
@@ -5274,9 +5816,23 @@ void UltrawideHud(hal::GsFrame& f)
         }
         if ((p.fbTex >= 0 && drawn[(uint32_t(p.fbTex) / 32) & 0x1FF] != 1) || p.Mem() || p.count < 1)
             continue;
+        if (i >= across && fill(p) && p.v[0].x <= x0 + 1)
+        {
+            size_t e = i + 1;
+            while (e < f.prims.size() && fill(f.prims[e]) && std::abs(f.prims[e].v[0].x - f.prims[e - 1].v[1].x) < 1 && f.prims[e].v[0].y == p.v[0].y && f.prims[e].v[1].y == p.v[1].y)
+                e++;
+            if (f.prims[e - 1].v[1].x >= x0 + w - 1)
+                across = e;
+        }
+        if (i < across)
+            continue;
         if (p.batch)
             if (const auto& e = extent[p.batch]; e.first <= x0 + 1 && e.second >= x0 + w - 1)
                 continue;
+        // (wheel dust and smoke, drawn here after the composite at Q 1: tested against the world's depth,
+        // which nothing 2D is)
+        if (((p.test >> 16) & 1) && ((p.test >> 17) & 3) >= 2)
+            continue;
         // 2D: UV addressing, or Q 1 at every vertex (the world's light flares, drawn here after the
         // composite, carry their perspective Q even untextured)
         float lo = p.v[0].x, hi = p.v[0].x;
@@ -6104,6 +6660,8 @@ double InLagNs();
 
 void GsRendererFrame()
 {
+    static const bool spread = (hal::BusyThread(), true); // (this thread runs them all)
+    (void)spread;
     // (the first try says the renderer is coming, so the GS holds the boot's frames for it; one
     // failing and tried again each frame does not, or it would hold the game for good)
     if (!g_r.ready)
@@ -6212,6 +6770,14 @@ void GsRendererFrame()
         g_r.heldGen = hold ? g_r.snapGen : 0;
     g_triSkipSlot = skipSlot;
     g_drawView = have && !g_tri.untagged && MultiviewCount() > 1 ? f.view : -1;
+    if (have && f.racePic && PresenterFrameLogOn())
+    {
+        const hal::RacePic r = hal::RacePicture(f.racePic);
+        FrameLogLine l;
+        l.n = f.racePic, l.start = r.start, l.end = r.end, l.world = r.world, l.closed = r.closed, l.first = r.first, l.merged = f.merged, l.prims = uint32_t(f.prims.size());
+        l.taken = std::chrono::duration_cast<std::chrono::nanoseconds>(takenAt.time_since_epoch()).count();
+        PresenterFrameLog(l);
+    }
     DrawPicture(f, have, false, f.displayFb);
     g_drawView = -1;
     g_triSkipSlot = false;
@@ -6458,6 +7024,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     TrimTextures();
     TrimTargets();
     PhaseMark("free");
+    PackUploads(list);
     PrepareTextures(f, list);
     PhaseMark("textures");
     native::Allow(!ShapesInBetween()); // (the in-between pictures of menus still need triangles)
@@ -6804,6 +7371,12 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 i++;
                 continue;
             }
+            if (p0.IsLocalCopy())
+            {
+                RunLocalCopy(p0, list);
+                segEnd = ++i; // (the next draws' extent from them)
+                continue;
+            }
             const uint32_t fbp = uint32_t(p0.frame & 0x1FF) * 32; // FBP in 2048-word units -> blocks of 64 words... kept as an id
             if (sslDirty && ((p0.prim >> 4) & 1) && p0.fbTex >= 0 && uint32_t(p0.fbTex) == ssl.fbp && fbp != ssl.fbp)
                 sslApply(); // (the world read by another target: lit first)
@@ -6901,19 +7474,22 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // pixels of alpha 0x80 and up set to 0x80; without the test the whole picture was)
             const bool date = (p0.test >> 14) & 1, selfTex = textured && p0.fbTex >= 0 && uint32_t(p0.fbTex) == fbp;
             const bool darkens = p0.memIdx < -1; // (FoldDarken)
-            const bool shaderBlend = blend && p0.type == 6 && (darkens || BlendFloors(0x100 | unsigned(p0.alpha & 0xFF)));
+            // BlendFromCs: the shader blends on its own (no copy of the target), keeping As and FIX above 0x80
+            const bool fromCs = blend && !darkens && BlendFromCs(0x100 | unsigned(p0.alpha & 0xFF));
+            const bool shaderBlend = blend && ((p0.type == 6 && (darkens || BlendFloors(0x100 | unsigned(p0.alpha & 0xFF)))) || fromCs);
+            const bool needDst = shaderBlend && !fromCs; // the shader's blend reads Cd or Ad from a copy
             // A draw reading its own target where it draws (DATE, the shader's blend) gets a copy of only
             // the box its primitives cover, made once the run is known: whole-target copies were most of
             // the showroom's GPU time. One reading it as a texture (selfTex) can read anywhere: all of it.
             static const bool fullCopies = getenv("GT4_SELFCOPY_FULL") != nullptr; // GT4_SELFCOPY_FULL=1: whole copies (to compare)
             const bool ontoDisplay = darkens && p0.memIdxFbw; // (FoldScene: reads the scene where it draws, writes the display buffer)
-            const bool dcBox = (date || shaderBlend) && !selfTex && !fullCopies && !ontoDisplay;
+            const bool dcBox = (date || needDst) && !selfTex && !fullCopies && !ontoDisplay;
             // (no colour written, only depth by the alpha test: GT4 marks its sky's pixels far away so. The target
             // itself can be read then, with no render target bound: no copy)
             static const int inPlaceMode = getenv("GT4_SELF_INPLACE") ? atoi(getenv("GT4_SELF_INPLACE")) : 1; // (2: every other second)
             const bool inPlace = inPlaceMode != 0;
             const bool readsItself = inPlace && (inPlaceMode != 2 || (int(hal::GameSeconds()) & 1)) && selfTex && !date && !shaderBlend && uint32_t(p0.frame >> 32) == 0xFFFFFFFFu;
-            Target* dc = readsItself ? &t : selfTex || ((date || shaderBlend) && fullCopies) ? &SelfCopy(t, list) : ontoDisplay ? &TargetFor((p0.memIdxFbw - 1) * 32, list) : nullptr;
+            Target* dc = readsItself ? &t : selfTex || ((date || needDst) && fullCopies) ? &SelfCopy(t, list, nullptr, selfTex) : ontoDisplay ? &TargetFor((p0.memIdxFbw - 1) * 32, list) : nullptr;
             Target* fb = textured && p0.fbTex >= 0 ? (selfTex ? dc : &TargetFor(uint32_t(p0.fbTex), list)) : nullptr;
             // another view's last picture read as this one's: this view's own copy of it (ViewHistory)
             if (fb && !selfTex && g_drawView >= 0 && fb->writeNum != g_r.number && fb->writeView >= 0 && fb->writeView != g_drawView)
@@ -6991,6 +7567,12 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 AbTransition(list, *mi, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             if (mc)
                 Transition(list, *mc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE), AbTransition(list, *mc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            // a target read as a texture: its alpha bytes too (t2), for alphas above 0x80 (the target holds
+            // 1.0 at most). GT4's light flares copy and reduce each lamp's test patch, alpha 0xFF where it
+            // passed, and use the result as As in Cs As >> 7.
+            Target* fbAb = fb && !mi && fb->ab && ((p0.tex0 >> 20) & 0x3F) == 0 ? fb : nullptr; // (PSMCT32 reads: 16 and 24 bit alpha comes from TEXA)
+            if (fbAb)
+                AbTransition(list, *fbAb, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             UINT srv = mem ? (mi ? (idxAlpha ? 0 : mi->srv) : TextureFor(*f.textures[p0.memIdx], list))
                      : fb ? fb->srv : textured && p0.tex >= 0 ? TextureFor(*f.textures[p0.tex], list) : 0;
             const unsigned texLeast = g_texAlphaMin; // (p0.tex's, TextureFor's last)
@@ -6998,7 +7580,40 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // Enhancements, sharp UI: 2D art from a texture drawn larger (UpscaledFor), read through m6.x
             float uiScale = 1.0f;
             UINT uiBase = 0; // (t1: the texture as decoded, for a region clamp's edge texels: TexelHi)
-            if (const UINT up = UiUpscale(); up > 1 && srv && !mem && !fb && textured && p0.tex >= 0 && UiArt(p0))
+            // the race HUD's pictures redrawn as shapes (hud_art.h; the fraction marks them for the shader)
+            float hudRoom = 0;
+            int hudSome = 0;
+            const hal::GsTexture* hudLive = nullptr;
+            // a texture pack's picture goes before the port's own art: it was put there by hand
+            const UINT pack = srv && !mem && !fb && textured && p0.pack >= 0 ? PackFor(p0.pack / 4) : 0;
+            const hal::GsTexture* hud = !pack && srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? hal::HudArt(*f.textures[p0.tex], p0.clamp, hudRoom, hudSome, hudLive) : nullptr;
+            // (text with any character that is not redrawn keeps the game's own throughout: the two do not mix in a line)
+            if (hud && hudSome)
+                for (size_t k = i; hud && k < f.prims.size() && f.prims[k].tex == p0.tex && f.prims[k].tex0 == p0.tex0 && ((f.prims[k].prim >> 4) & 1); k++)
+                {
+                    const hal::GsPrim& p = f.prims[k];
+                    const bool fst = (p.prim >> 8) & 1; // (UVs, or S and T over Q)
+                    const auto at = [&](const hal::GsVertex& v, bool t) { return fst ? (t ? v.t : v.s) : (t ? v.t : v.s) / (v.q != 0 ? v.q : 1.0f) * float(1u << ((p.tex0 >> (t ? 30 : 26)) & 0xF)); };
+                    // a letter is a sprite (the race HUD) or two triangles (the menus), each from corner to corner of it
+                    float u0 = 1e9f, v0 = 1e9f, u1 = -1e9f, v1 = -1e9f;
+                    for (int n = 0; n < p.count; n++)
+                        u0 = std::min(u0, at(p.v[n], false)), u1 = std::max(u1, at(p.v[n], false)), v0 = std::min(v0, at(p.v[n], true)), v1 = std::max(v1, at(p.v[n], true));
+                    // (the room is for sprites only: the menus' letters have no edge)
+                    if ((!(p.type == 6 && p.count == 2) && !(hudRoom <= 0 && p.type >= 3 && p.type <= 5 && p.count == 3 && (fst || (p.v[0].q == p.v[1].q && p.v[1].q == p.v[2].q)))) || !hal::HudArtHas(hudSome, u0, v0, u1, v1))
+                        hud = nullptr, hudRoom = 0;
+                }
+            const Renderer::CarPicture* car = !hud && !pack && srv && !mem && !fb && textured && p0.tex >= 0 && SharpHud() ? CarFor(*f.textures[p0.tex], p0.tex0) : nullptr;
+            if (pack)
+                srv = pack, uiScale = float(p0.pack & 3);
+            else if (hud)
+            {
+                srv = TextureFor(*hud, list), uiScale = float(hal::kHudArtScale) + (hudRoom > 0 ? 0.75f : 0.25f);
+                if (hudLive)
+                    uiBase = TextureFor(*hudLive, list), uiScale = float(hal::kHudArtScale) + 0.5f;
+            }
+            else if (car) // a car's small picture as it was drawn, at the render scale
+                srv = car->srv, uiScale = float(car->s) + 0.25f;
+            else if (const UINT up = UiUpscale(); up > 1 && srv && !mem && !fb && textured && p0.tex >= 0 && UiArt(p0) && ((p0.tex0 >> 20) & 0x3F) != 0x3F) // (a race gauge's picture, dial_art.h, is sharp already)
                 if (const UINT hs = UpscaledFor(*f.textures[p0.tex], p0.tex0, srv, list, up))
                     uiBase = srv, srv = hs, uiScale = float(up);
             const bool curved = fb && !mem && p0.memPal >= 0; // (FoldCurves)
@@ -7046,7 +7661,9 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     Log("primlog: sprite run %u follows", 999 + n);
             }
             const uint32_t run = uint32_t(g_vertexRuns.size());
-            g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned });
+            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : kLayerNear; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
+            const bool layer = p0.batch && p0.type >= 3 && p0.type <= 5 && ztst == 2 && !zwrite && zpsm == 1;
+            g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned, hudRoom, layer ? layerNear : 0.0f });
             // the last 6 vertices are the present quad's (a merged frame filled the buffer to the end and
             // the quad was written past it)
             // native shapes: runs of their own, each an indexed draw (no vertices here)
@@ -7056,7 +7673,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 const hal::GsPrim& p = f.prims[j];
                 if ((p.type == native::kPrimShape) != shapes || p.type == kDeadPrim || p.type == kCurvePass)
                     break;
-                if (p.frame != p0.frame || ((p.prim >> 4) & 1) != textured || ((p.prim >> 6) & 1) != blend || (blend && p.alpha != p0.alpha) || (textured && (p.tex0 != p0.tex0 || p.tex != p0.tex || p.fbTex != p0.fbTex || p.memIdxFbp != p0.memIdxFbp ||
+                if (p.frame != p0.frame || p.scissor != p0.scissor || ((p.prim >> 4) & 1) != textured || ((p.prim >> 6) & 1) != blend || (blend && p.alpha != p0.alpha) || (textured && (p.tex0 != p0.tex0 || p.tex != p0.tex || p.fbTex != p0.fbTex || p.memIdxFbp != p0.memIdxFbp ||
                                   p.memClutFbp != p0.memClutFbp || p.clamp != p0.clamp || p.tex1 != p0.tex1 || p.memIdx != p0.memIdx || p.memPal != p0.memPal)) ||
                     p.test != p0.test || p.zbuf != p0.zbuf || ((p.prim >> 5) & 1 && (p.fogcol & 0xFFFFFF) != (p0.fogcol & 0xFFFFFF)) || (blend && p.type != p0.type && (p.type == 6 || p0.type == 6) && BlendFloors(0x100 | unsigned(p0.alpha & 0xFF))))
                     break;
@@ -7136,8 +7753,9 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     WritePng(nm, tx.w, tx.h, px);
                 }
                 // GT4_PRIMLOG_VERTS=tbp: every vertex of the runs textured from that base (x, y, z, s, t, q, colour, fog, PRIM)
-                static const int vertsTbp = getenv("GT4_PRIMLOG_VERTS") ? atoi(getenv("GT4_PRIMLOG_VERTS")) : -1;
-                if ((textured && int(p0.tex0 & 0x3FFF) == vertsTbp) || pix[0] >= 0 || vertsAlpha >= 0)
+                static const int vertsTbp = getenv("GT4_PRIMLOG_VERTS") ? atoi(getenv("GT4_PRIMLOG_VERTS")) : -1; // (tbp,tbp: a second one, to compare two passes; -2: every 3D run)
+                static const int vertsTbp2 = getenv("GT4_PRIMLOG_VERTS") && strchr(getenv("GT4_PRIMLOG_VERTS"), ',') ? atoi(strchr(getenv("GT4_PRIMLOG_VERTS"), ',') + 1) : -1;
+                if ((vertsTbp == -2 && p0.batch) || (textured && (int(p0.tex0 & 0x3FFF) == vertsTbp || int(p0.tex0 & 0x3FFF) == vertsTbp2)) || pix[0] >= 0 || vertsAlpha >= 0)
                     for (size_t k = i; k < j; k++)
                         for (int n = 0; n < f.prims[k].count && (pix[0] < 0 || covers(f.prims[k])); n++)
                         {
@@ -7361,7 +7979,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 const UINT xs = UINT(sc & 0x7FF), ys = UINT((sc >> 32) & 0x7FF);
                 const D3D12_RECT rect{ Rows(float(xs), s), Rows(float(ys), sy), Rows(float(std::max(xe, xs)), s), Rows(float(std::max(ye, ys)), sy) };
                 g_bound.Rect(list, vp, rect);
-                g_bound.Tables(list, { SrvGpu(srv), SrvGpu(srv1), SrvGpu(mi ? mi->abSrv : 0), SrvGpu(mc ? mc->abSrv : 0), SrvGpu(alphaSrv ? alphaSrv : date || shaderBlend ? dc->srv : 0) });
+                g_bound.Tables(list, { SrvGpu(srv), SrvGpu(srv1), SrvGpu(mi ? mi->abSrv : fbAb ? fbAb->abSrv : 0), SrvGpu(mc ? mc->abSrv : 0), SrvGpu(alphaSrv ? alphaSrv : date || needDst ? dc->srv : 0) });
                 D3D12_VERTEX_BUFFER_VIEW vbv{ g_r.vb[g_r.frame]->GetGPUVirtualAddress() + UINT64(first) * sizeof(Vertex), (used - first) * UINT(sizeof(Vertex)),
                                               sizeof(Vertex) };
                 if (!shapes)
@@ -7494,13 +8112,17 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               float((p0.tex0 >> 14) & 0x3F), float(p0.memIdxFbw),
                                               mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : darkens ? float(((-2 - p0.memIdx) >> 8) & 0xFF) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
                                               float(s), float(sy), float(p0.clamp & 15), (f.smode2 & 3) == 3 ? (float((p0.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f,
-                                              float((p0.clamp >> 4) & 0x3FF), float((p0.clamp >> 14) & 0x3FF), float((p0.clamp >> 24) & 0x3FF), float((p0.clamp >> 34) & 0x3FF),
+                                              // m4: CLAMP's region (a car's picture: all of it)
+                                              car ? 0.0f : float((p0.clamp >> 4) & 0x3FF), car ? (f.textures[p0.tex]->w == 64 ? 63.0f : 95.0f) : float((p0.clamp >> 14) & 0x3FF),
+                                              car ? 0.0f : float((p0.clamp >> 24) & 0x3FF), car ? float(f.textures[p0.tex]->h - 1) : float((p0.clamp >> 34) & 0x3FF),
                                               // m5: TEX1 MMAG linear, MMIN linear (LINEAR, LINEAR_MIPMAP_*: the base level filtered), LCM, K (signed 7.4)
                                               float((p0.tex1 >> 5) & 1), (((p0.tex1 >> 6) & 7) == 1 || ((p0.tex1 >> 6) & 7) >= 4) ? 1.0f : 0.0f,
                                               float(p0.tex1 & 1), float(int32_t(uint32_t(p0.tex1 >> 32) << 20) >> 20) / 16.0f,
                                               // m6: a render target bound whole: its GS size (the UVs' unit), on; TEST.DATE (1 + DATM). Else
-                                              // x: a UI texture's scale (UpscaledFor)
-                                              fb ? float(fb->w) : uiScale, float(fb ? fb->h : kTargetH), fb ? 1.0f : 0.0f, date ? (alphaSrv ? 3.0f : 1.0f) + float((p0.test >> 15) & 1) : 0.0f,
+                                              // x: a UI texture's scale (UpscaledFor; HudArt's and a quarter, three with room round the sprites, or a half with live colours;
+                                              // a car's picture's and a quarter); y: those two's scale down
+                                              fb ? float(fb->w) : uiScale, float(fb ? fb->h : car ? car->sy : hal::kHudArtScale), fb ? (fbAb ? 2.0f : 1.0f) : pack ? -1.0f : 0.0f,
+                                              date ? (alphaSrv ? 3.0f : 1.0f) + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
                                               GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (darkens ? ((-2 - p0.memIdx) & 0xFF) << 9 | 1 << 17 : int(((p0.alpha >> 32) & 0xFF) << 9))) : FloorBias(eq, p0.alpha) };
                     if (paintCoat != 0.0f && colour)
@@ -7630,7 +8252,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         SetConsts(list, own, 2, 48); // (m10.xy)
                         g_bound.Forget();
                         list->SetGraphicsRootDescriptorTable(1, SrvGpu(zsrv));
-                        g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(used - first, 1, 0, 0);
+                        g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, used - first, fbp, uint32_t(p0.tex0 & 0x3FFF), PsoKey(eq, ztst, zw, mask), UINT(rect.right - rect.left), UINT(rect.bottom - rect.top));
                         DepthBarrier(list, zs.tex.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
                         static int told = 0;
                         if (told < 4)
@@ -7732,7 +8354,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 next += 5000, Log("rblog: %u pictures, readbacks started in %u (Mid %u, view > 0 %u)", n, started, mids, views), n = started = mids = views = 0;
         }
         if (all || f.sync || stepOwn)
-            StartReadbacks(list, f.sync != 0);
+            StartReadbacks(list, f);
     }
     GpuMark(0);
     PhaseMark("readback start");
@@ -7996,7 +8618,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             const D3D12_VIEWPORT svp{ float(sx), float(sy0), float(kReplayW), float(kReplayH), 0, 1 };
             list->RSSetViewports(1, &svp);
             list->RSSetScissorRects(1, &sr);
-            g_cnt.worked = true, g_cnt.draws++, list->DrawInstanced(6, 1, 0, 0);
+            g_cnt.worked = true, g_cnt.draws++, PresenterDraw(list, __LINE__, 6);
             list->OMSetRenderTargets(1, &back, FALSE, nullptr);
             list->RSSetViewports(1, &vp);
             list->RSSetScissorRects(1, &rect);

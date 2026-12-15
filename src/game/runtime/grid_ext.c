@@ -2,6 +2,7 @@
 #include "../include/grid_ext.h"
 
 extern int gt4_grid_cars_host(void); /* src/hal/game.cpp: gt4.ini grid_cars / GT4_GRID_CARS */
+extern int gt4_lap_percent_host(void); /* src/hal/game.cpp: gt4.ini lap_multiplier / GT4_LAP_MULTIPLIER */
 extern void gt4_dbg(const char *, ...);
 
 int gt4_grid_cars(void)
@@ -17,6 +18,25 @@ int gt4_grid_cars(void)
             gt4_dbg("grid: races hold up to %d cars", n);
     }
     return n;
+}
+
+static int starts(const char *s, const char *with)
+{
+    while (*with)
+        if (*s++ != *with++)
+            return 0;
+    return 1;
+}
+
+int gt4_career_laps(int laps, const char *label)
+{
+    int percent = gt4_lap_percent_host(), n;
+    if (laps <= 0 || percent <= 100 || !label || !label[0] || !label[1])
+        return laps;
+    if (label[2] == 'l' || starts(label, "en_") || starts(label, "mt") || starts(label, "sample_") || starts(label, "preview_"))
+        return laps; /* a licence or mission, an endurance race, a machine test, Arcade's and the preview's rows */
+    n = (laps * percent + 50) / 100; /* to the nearest lap, a half up */
+    return n < GT4_LAPS_MAX ? n : GT4_LAPS_MAX;
 }
 
 int gt4_champ_slots = GT4_GRID_GAME;
@@ -121,3 +141,46 @@ extern int func_00575E60(int align, int size);
 extern void func_00575DA0(int p);
 int gt4_icon_buffer_alloc(int size) { return func_00575E60(0x40, size); }
 void gt4_icon_buffer_free(int p) { func_00575DA0(p); }
+
+/* The race event pages' entry list (src/hal/grid_list.c): every car's name, colour chip record and
+   time as the runner fills its six-row tables, by the same index (grid slot or rank) past the sixth. */
+extern char *func_00445450(char *entry);
+extern int func_00445AE8(char *entry, char *out16);
+static char g_noteName[GT4_GRID_MAX][0x80];
+static int g_noteChip[GT4_GRID_MAX][4];
+static int g_noteTime[GT4_GRID_MAX];
+
+void gt4_grid_note(int k, char *entry)
+{
+    const char *s;
+    int i;
+    if (k < 0 || k >= GT4_GRID_MAX || !entry)
+        return;
+    s = func_00445450(entry);
+    for (i = 0; i < 0x7F && s && s[i]; i++)
+        g_noteName[k][i] = s[i];
+    g_noteName[k][i] = 0;
+    func_00445AE8(entry, (char *)g_noteChip[k]);
+}
+void gt4_grid_note_time(int k, int t)
+{
+    if (k >= 0 && k < GT4_GRID_MAX)
+        g_noteTime[k] = t;
+}
+const char *gt4_grid_note_name(int k) { return k >= 0 && k < GT4_GRID_MAX ? g_noteName[k] : ""; }
+const int *gt4_grid_note_chip(int k) { return g_noteChip[k >= 0 && k < GT4_GRID_MAX ? k : 0]; }
+int gt4_grid_note_time_of(int k) { return k >= 0 && k < GT4_GRID_MAX ? g_noteTime[k] : 0; }
+/* power, weight and tyre type (the Arcade page's PS / KG / Tire columns: MQuickWork +0x364 / +0x37C /
+   +0x394); -1 leaves a value as it was */
+static int g_noteStat[GT4_GRID_MAX][3];
+void gt4_grid_note_stats(int k, int power, int weight, int tire)
+{
+    if (k < 0 || k >= GT4_GRID_MAX) return;
+    if (power != -1) g_noteStat[k][0] = power;
+    if (weight != -1) g_noteStat[k][1] = weight;
+    if (tire != -1) g_noteStat[k][2] = tire;
+}
+int gt4_grid_note_stat(int k, int which) { return k >= 0 && k < GT4_GRID_MAX && which >= 0 && which < 3 ? g_noteStat[k][which] : 0; }
+extern char D_006187A8[];
+/* MQuickWork's backing object (the race runner's info: car count +0x478, player's slot +0x4A0) or 0 */
+char *gt4_quick_work(void) { return *(char **)D_006187A8; }

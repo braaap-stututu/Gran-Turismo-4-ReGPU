@@ -44,6 +44,7 @@ extern void func_00267930(void *, void *);
 extern void func_0025BA68(void *, float, float);
 extern void func_0024B248(void *, int);
 extern int gt4_mouse_mode(void); /* host: the mouse moved since the last key or pad button */
+extern int gt4_dialog_pointer(void *window); /* input_natives.c: the mouse points at a dialog's buttons */
 extern int gt4_mouse_pointer_wanted(void); /* host: mouse mode, and the mouse moved in the last seconds */
 
 #define I32(p, o) (*(int *)((char *)(p) + (o)))
@@ -126,7 +127,7 @@ void game_22FFD0(char *self)
     end = (char **)PTR(self, 0x2C);
     for (it = (char **)PTR(self, 0x28); it != end; it++)
     {
-        if (I32(self, 0x1D48) != 0 && I32(self, 0x1D40) == 0)
+        if ((I32(self, 0x1D48) != 0 || gt4_dialog_pointer(self)) && I32(self, 0x1D40) == 0)
             func_0022F3A8(self, 0);
         update_child(self, *it);
     }

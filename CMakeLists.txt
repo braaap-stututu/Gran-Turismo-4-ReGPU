@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 # The version: gt4pc.exe's version resource (src/gt4pc.rc.in), which the launcher's updater reads.
-project(gt4pc VERSION 0.4.3 LANGUAGES C CXX RC)
+project(gt4pc VERSION 0.6.6 LANGUAGES C CXX RC)
 
 # 32-bit x86 on purpose: the decompiled game code assumes 4-byte pointers in its structs and in the
 # data it loads (docs/ARCHITECTURE.md, "Why 32-bit"). Configure through build.cmd, which sets up an
@@ -25,6 +25,14 @@ FetchContent_Declare(zlib
     URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
     URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23)
 FetchContent_MakeAvailable(zlib)
+# CHD disc images (src/disc/chd_image.cpp): libchdr, BSD-3-Clause, pinned to one commit
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(CHDR_WANT_TESTS OFF CACHE BOOL "" FORCE)
+set(INSTALL_STATIC_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(libchdr
+    URL https://github.com/rtissera/libchdr/archive/72db197125ab29f1ef3bec4066884ec0e10851c8.tar.gz
+    URL_HASH SHA256=e4978b4701cba7e429789c8db51af32c8b0032f85f51c140def49556eafd867d)
+FetchContent_MakeAvailable(libchdr)
 
 # src/native/shape_math.inl as text too, for the vertex shader (src/host/gs_renderer.cpp)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/native/shape_math.inl")
@@ -74,7 +82,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 else()
     target_compile_options(gt4pc PRIVATE /arch:${GT4_ARCH} /utf-8 /Zc:preprocessor)
 endif()
-target_link_libraries(gt4pc PRIVATE zlibstatic d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid)
+target_link_libraries(gt4pc PRIVATE zlibstatic chdr-static d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid windowscodecs ole32 mfplat mfreadwrite mfuuid)
 # Whole-program and profile-guided optimisation of the host code (MSVC only; link with MSVC's link.exe, not lld-link:
 # configure a build folder of its own with -DCMAKE_LINKER=link.exe). GT4_PGO: off; ltcg (/GL + /LTCG); gen (instrumented:
 # run it, then exit normally, which writes gt4pc!N.pgc beside the .pgd); use (built with GT4_PGO_PGD and its .pgc files).
@@ -101,7 +109,8 @@ add_custom_command(TARGET gt4pc POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_dire
 add_custom_command(TARGET gt4pc POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/openxr/bin/openxr_loader.dll" "$<TARGET_FILE_DIR:gt4pc>/openxr_loader.dll")
 # The executable loads at 0x60000000, clear of the PS2 RAM map at 0x00100000-0x3FFFFFFF
 # (src/hal/memory.h); the default 0x00400000 would collide with it.
-target_link_options(gt4pc PRIVATE /SUBSYSTEM:CONSOLE /LARGEADDRESSAWARE /DYNAMICBASE:NO /BASE:0x60000000 /MAP /SAFESEH:NO)
+# /FIXED: no relocations, so that Mandatory ASLR (Windows Security, Exploit protection) leaves it there.
+target_link_options(gt4pc PRIVATE /SUBSYSTEM:CONSOLE /LARGEADDRESSAWARE /DYNAMICBASE:NO /FIXED /BASE:0x60000000 /MAP /SAFESEH:NO)
 if(EXISTS "${GT4_GAME_LIB}")
     target_compile_definitions(gt4pc PRIVATE GT4_HAVE_GAME=1)
     # /FORCE:MULTIPLE: some decomp sources also define helpers they inlined (docs/GAME-BUILD.md).
@@ -131,8 +140,8 @@ if(EXISTS "${GT4_SPECII_LIB}" AND EXISTS "${GT4_SPECII_VU0}")
     else()
         target_compile_options(gt4pc-specii PRIVATE /arch:SSE2 /utf-8 /Zc:preprocessor)
     endif()
-    target_link_libraries(gt4pc-specii PRIVATE zlibstatic d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid "${GT4_SPECII_LIB}")
-    target_link_options(gt4pc-specii PRIVATE /SUBSYSTEM:CONSOLE /LARGEADDRESSAWARE /DYNAMICBASE:NO /BASE:0x60000000 /MAP /SAFESEH:NO "/INCLUDE:_gt4s_functable")
+    target_link_libraries(gt4pc-specii PRIVATE zlibstatic chdr-static d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid windowscodecs ole32 mfplat mfreadwrite mfuuid "${GT4_SPECII_LIB}")
+    target_link_options(gt4pc-specii PRIVATE /SUBSYSTEM:CONSOLE /LARGEADDRESSAWARE /DYNAMICBASE:NO /FIXED /BASE:0x60000000 /MAP /SAFESEH:NO "/INCLUDE:_gt4s_functable")
     set_property(TARGET gt4pc-specii APPEND PROPERTY LINK_DEPENDS "${GT4_SPECII_LIB}")
     add_custom_command(TARGET gt4pc-specii POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/fonts" "$<TARGET_FILE_DIR:gt4pc-specii>/fonts")
 endif()

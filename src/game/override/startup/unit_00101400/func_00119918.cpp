@@ -59,6 +59,7 @@ extern "C" void func_00119918(Self *self, Run *run, W *w) {
     for (i = 0; i < n; i++) {
         char *base = (char *)self + 4;
         Car *car = course->p60->p8[i];
+        gt4_grid_note(car->f3444, (char *)car + 0x20); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
         s32 idx = gt4_grid_row(car->f3444, course->p60->p8[0]->f3444); /* GT4 port: grid > 6 cars: the tables have six rows (gt4_grid_row: a player past the sixth takes the last) */
         if (idx >= 0) {
         func_005A609C((char *)self + idx * 0x80 + 4, func_00445450((char *)car + 0x20));

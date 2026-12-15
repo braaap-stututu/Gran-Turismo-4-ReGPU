@@ -27,6 +27,7 @@ extern "C" void func_00110898(Obj *arg0, Other *arg1) {
         arg0->z[i].w[3] = 0;
         arg0->w[i] = 0x157529FF;
     }
+    for (s32 i = 0; i < n; i++) gt4_grid_note_time(i, 0x157529FF); /* GT4 port: the entry list's times (src/game/runtime/grid_list.c) */
     arg0->f478 = n;
     func_005A609C(arg0->name, (const char *)func_004472A0(arg1->f70));
 }

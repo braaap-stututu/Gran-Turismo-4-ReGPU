@@ -300,6 +300,12 @@ SIG_EXTRA = {
     0x004A8BB0: ("f", "f"),         # exp(x)
     0x004729D0: ("f", "f"),         # x * 0.98618
     0x004729E8: ("f", "f"),         # x * 0.73550
+    # ComputeSlowEnemyBoost / ComputeFastEnemyRestrain (fade, car, laps, distance): the rival's speed
+    # factor, a float in f0. Returned as an int it left their caller a NaN, so the pace car's step
+    # went to -8e36: licences B-5, B-10 and B-15 failed at once, then hung
+    0x00365688: ("f", "iiif"), 0x00365718: ("f", "iiif"),
+    # (owner, position, index): a weight, exp()'s f0 handed straight on. func_00451AB0 multiplies by it
+    0x004522D8: ("f", "iii"),
 }
 # Signatures this generator worked out itself (tools/recomp_synth_sigs.json, rewritten by each
 # run): a function whose code reads f12.. while no declaration gives it float parameters (the

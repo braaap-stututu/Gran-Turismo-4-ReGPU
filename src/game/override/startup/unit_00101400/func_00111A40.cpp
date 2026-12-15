@@ -23,6 +23,7 @@ extern "C" void func_00111A40(char *self, W *w) {
            six slots; later grid slots ran on into the next heap block (the race information). A player
            (item 0) starting past the sixth slot takes the last row (gt4_grid_row), the row the scripts'
            playerGridNumber shows then (func_005C4660). */
+        gt4_grid_note(idx, c + 0x20); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
         idx = gt4_grid_row(idx, *(s32 *)((char *)ITEM(q, 0) + 0x3444));
         if (idx < 0) { i++; continue; }
         func_005A609C(self + (idx << 7) + 4, func_00445450(c + 0x20));

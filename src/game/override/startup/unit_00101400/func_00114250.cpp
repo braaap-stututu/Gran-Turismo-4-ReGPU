@@ -38,6 +38,7 @@ extern "C" void func_00114250(char *self, W *w) {
         i++;
         B60 *b = (B60 *)q->p60;
         char *o = *(char **)(off + b->p8);
+        gt4_grid_note(*(s32 *)(o + 0x3444), o + 0x20); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
         s32 idx = gt4_grid_row(*(s32 *)(o + 0x3444), *(s32 *)(((A8 *)((B60 *)q->p60)->p8)->p0 + 0x3444)); /* GT4 port: grid > 6 cars: the tables have six rows (gt4_grid_row: a player past the sixth takes the last) */
         if (idx < 0) continue;
         func_005A609C(self + idx * 0x80 + 4, func_00445450(o + 0x20));

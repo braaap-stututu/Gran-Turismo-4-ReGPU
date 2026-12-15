@@ -135,6 +135,23 @@ unsigned gt4port_hfr_serial = 0; /* every simulation step's number (the same) */
    n-1's load older than 600 steps, n + 1 is tried when n's load leaves room (render under 14 ms, EE under 11 ms),
    starting from n's load; a try taken down again within 300 steps doubles the next wait. One
    picture is always tried that way. */
+/* port: the skip mission waits option (race_options.h). The "catch the cars ahead" missions hold the player's
+   car for up to two minutes while the others drive off. The steps of that wait run back to back, a few dozen a
+   picture, until four seconds are left (the 3, 2, 1 plays as ever): the same steps as waiting runs, so the cars
+   ahead are where they would be and the replay is the same race. */
+#include "race_options.h"
+extern "C" int gt4port_start_wait; /* frames left, set by each step (race func_0034DB30) */
+static int skip_wait(void) {
+    const unsigned from = gt4_hfr_now_us();
+    int ran = 0;
+    while (gt4port_start_wait > 240 && D_00617D84 == 0 && gt4_skip_mission_wait() && gt4_hfr_now_us() - from < 25000u) {
+        gt4port_start_wait = 0; /* (a step sets it again; a pause or the race's end does not) */
+        func_00100E40((s32)D_00617CB8);
+        ran++;
+    }
+    return ran;
+}
+
 #define HFR_MAX 16
 static int g_n = 1, g_fit = 0, g_shown = 1;
 static unsigned g_freeVs = 0; /* the uncapped loop's last VBLANK (0: not in a race) */
@@ -222,16 +239,19 @@ extern "C" void func_001016E8(void) {
                (func_0033EAB8); the high frame rate loop's pictures are off */
             const int views = gt4port_hfr_race ? gt4_views() : 0;
             const int tri = views > 1;
-            const int hfr = !tri && gt4port_hfr_race && gt4_hfr_on();
+            int hfr = !tri && gt4port_hfr_race && gt4_hfr_on();
             /* uncapped (physics above 60 Hz): pictures one after another until the next VBLANK, each
                drawn as far through the step as the screen will be when it is shown; a 60 Hz screen
                with vsync on shows one a step, so it gets one at the step as before */
-            const int fr = !tri && gt4port_hfr_race && !hfr && gt4_race_free() && gt4_hfr_display_cap() != 1u;
+            int fr = !tri && gt4port_hfr_race && !hfr && gt4_race_free() && gt4_hfr_display_cap() != 1u;
             gt4port_hfr_race = 0;
             gt4port_hfr_steps = 0;
+            gt4port_start_wait = 0;
             const unsigned stepFrom = gt4_hfr_now_us();
             func_00100E40((s32)D_00617CB8); /* func_00101400: the update list, */
             gt4_step_time(gt4port_hfr_steps, gt4_hfr_now_us() - stepFrom); /* (GT4_STEP_LOG) */
+            if (gt4port_start_wait > 240 && skip_wait() != 0)
+                hfr = fr = 0; /* one picture a pass meanwhile, and no VBLANKs to catch up on */
             const int n = hfr && gt4port_hfr_steps != 0 ? hfr_pictures() : 1;
             gt4port_hfr_t = gt4_hfr_test_flat() ? 0.0f : fr && gt4port_hfr_steps != 0 ? gt4_race_free_t() : (float)(n - 1) / (float)n;
             /* (uncapped, the views get sets of pictures between the steps too: all of a set at one time) */

@@ -23,6 +23,7 @@ void DmaThreadHere();  // this thread walks the DMA chains (gif.cpp, RingPush)
 void VuStageFlush();   // what it has staged to the VU1 thread
 bool GifTrxRegs(uint64_t out[3]); // the DMA thread's copy of BITBLTBUF, TRXPOS, TRXREG (false: not sure of them)
 void Vif1BatchStart(uint32_t entry); // MSCAL (not MSCNT) // IMAGE-mode chunks PATH3 has carried so far (counted as queued)
+void Vif1Chain(bool on); // the DMA thread starts (ends) a VIF1 chain: its data goes to the VU1 side in batches
 void Vif1Data(const uint8_t* data, uint32_t qwc);
 void Vif1Tag(const uint8_t* upper); // the upper 64 bits of a DMA tag with TTE set
 // A wait of the emulated side on the host (scope object): with GT4_WAIT_LOG=<ms>, logged when it

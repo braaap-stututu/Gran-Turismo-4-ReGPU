@@ -2,6 +2,11 @@
 // cycle, and its in-race settings page (drawn by the renderer, src/host/boot_screen.cpp).
 #pragma once
 #include <cstdint>
+#include <filesystem>
+
+// Your own race cameras (cameras.ini: chase_camera.cpp has the format), after the chase views in the
+// change-view cycle. Set at start-up; the file is read again whenever it changes.
+void ChaseCamerasFile(const std::filesystem::path& file);
 
 // The pad (iop_pad.cpp), while driving: Select was pressed. True when the chase camera takes the press
 // (GT4's chase view on screen: the chase camera comes on instead of GT4 going on to the hood view).

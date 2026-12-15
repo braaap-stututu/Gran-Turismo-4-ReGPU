@@ -64,6 +64,11 @@ Trace g_trace;
 
 // The conductor is RaceBase+0x70 (func_0034DB30's self); frame is the port's simulation frame count.
 extern "C" void gt4_watch_set(unsigned addr); // main.cpp
+#if GT4_SPECII // (races of six)
+static void* gt4_grid_slot(void* base, unsigned off, unsigned stride, int i) { return static_cast<uint8_t*>(base) + off + unsigned(i) * stride; }
+#else
+extern "C" void* gt4_grid_slot(void* base, unsigned off, unsigned stride, int i); // src/game/runtime/grid_ext.c
+#endif
 
 extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
 {
@@ -120,7 +125,7 @@ extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
     const uint8_t* c = (const uint8_t*)conductor;
     int32_t count;
     memcpy(&count, c + kCountOff, 4);
-    if (count < 0 || count > 8)
+    if (count < 0 || count > 32) // (GT4_GRID_MAX)
         count = 0;
     const uint32_t head[4] = {0x52544850u /* PHTR */, frame, (uint32_t)count, kEntrantSize};
     const size_t rec = sizeof head + kClockSize + (size_t)count * kEntrantSize;
@@ -130,7 +135,9 @@ extern "C" void gt4_phys_trace(const void* conductor, unsigned frame)
     t.buf.resize(at + sizeof head + kClockSize + (size_t)count * kEntrantSize);
     memcpy(t.buf.data() + at, head, sizeof head);
     memcpy(t.buf.data() + at + sizeof head, c + kClockBase, kClockSize);
-    memcpy(t.buf.data() + at + sizeof head + kClockSize, c + kEntrantBase, (size_t)count * kEntrantSize);
+    for (int i = 0; i < count; i++) // (cars past the sixth are in the grid's overflow storage)
+        memcpy(t.buf.data() + at + sizeof head + kClockSize + (size_t)i * kEntrantSize,
+               gt4_grid_slot(const_cast<void*>(conductor), kEntrantBase, kEntrantSize, i), kEntrantSize);
     if (++t.frames >= t.limit)
         t.Flush();
     if (t.frames == t.limit)
@@ -155,21 +162,20 @@ extern "C" int gt4_phys_car_div_env(void)
 
 extern "C" int gt4_phys_div_env(void)
 {
-    static int div = -1;
+    static int env = -1, last = 0;
     if (const int f = gt4_phys_probe_forced())
         return f;
-    if (div < 0)
+    if (env < 0)
     {
         char num[16];
         DWORD n = GetEnvironmentVariableA("GT4_PHYS_DIV", num, sizeof num);
-        div = n > 0 && n < sizeof num ? atoi(num) : int(GetSettings().physicsHz / 60);
-        if (div < 1)
-            div = 1;
-        if (div > 16)
-            div = 16;
-        if (div > 1)
-            Log("physics: %d ticks a frame (%d Hz)", div, div * 60);
+        env = n > 0 && n < sizeof num ? std::clamp(atoi(num), 1, 16) : 0;
     }
+    // (the setting can change between races: the game's Options screen, regpu_menu.cpp)
+    const int div = env ? env : std::clamp(int(GetSettings().physicsHz / 60), 1, 16);
+    if (div != last && (div > 1 || last))
+        Log("physics: %d ticks a frame (%d Hz)", div, div * 60);
+    last = div;
     return div;
 }
 

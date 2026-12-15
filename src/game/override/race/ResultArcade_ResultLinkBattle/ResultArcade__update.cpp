@@ -2,6 +2,7 @@
 typedef int s32;
 typedef unsigned char u8;
 #include "grid_ext.h"
+#include "results_list.h"
 /* GT4 port: grid > 6 cars: per-car slot of the 6-entry array at +0x2C (ids >= 6 live in overflow storage) */
 static inline s32 *gt4_res_slot(void *self, unsigned off, int id) { return id < 6 ? (s32 *)((char *)self + off) + id : (s32 *)gt4_grid_slot((void *)((unsigned)self - 0x40000000u), 0x40000000u | off, 4, id); }
 
@@ -40,6 +41,7 @@ extern "C" void ResultArcade__update(Self *self, Org *org, void *input) {
                 func_003EBF40(self->f54, self->f5C, input);
             }
             func_003DFAE0(self, org);
+            gt4_res_poll(self);
         }
     }
 }

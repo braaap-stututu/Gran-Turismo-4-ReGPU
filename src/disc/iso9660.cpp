@@ -1,7 +1,11 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #include "iso9660.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 
 #include "host/log.h"
@@ -19,24 +23,95 @@ bool SameName(const std::string& a, const std::string& b)
 }
 }
 
+IsoImage::IsoImage() = default;
 IsoImage::~IsoImage()
 {
+    chd_.reset();
     if (file_)
-        fclose(file_);
+        CloseHandle(file_);
+    if (behind_)
+        CloseHandle(behind_);
 }
 
+static bool ReadAt(void* file, uint64_t offset, void* out, size_t size)
+{
+    // (an offset of its own with every read: no shared file position, so any thread may read)
+    uint8_t* to = static_cast<uint8_t*>(out);
+    while (file && size)
+    {
+        OVERLAPPED at = {};
+        at.Offset = DWORD(offset), at.OffsetHigh = DWORD(offset >> 32);
+        DWORD got = 0;
+        if (!ReadFile(file, to, DWORD(std::min<size_t>(size, 64u << 20)), &got, &at) || !got)
+            return false;
+        to += got, offset += got, size -= got;
+    }
+    return file != nullptr;
+}
+bool IsoImage::ReadRaw(void* file, uint64_t offset, void* out, size_t size)
+{
+    return chd_ ? ReadChd(offset, out, size) : ReadAt(file, offset, out, size);
+}
+bool IsoImage::ReadOverlaid(void* file, uint64_t offset, void* out, size_t size)
+{
+    const size_t inside = offset >= size_ ? 0 : size_t(std::min<uint64_t>(size, size_ - offset));
+    if (inside && !ReadRaw(file, offset, out, inside))
+        return false;
+    memset(static_cast<uint8_t*>(out) + inside, 0, size - inside);
+    overlay_(offset, out, size);
+    return true;
+}
 bool IsoImage::Read(uint64_t offset, void* out, size_t size)
 {
-    return _fseeki64(file_, int64_t(offset), SEEK_SET) == 0 && fread(out, 1, size, file_) == size;
+    if (overlay_)
+        return ReadOverlaid(file_, offset, out, size);
+    // GT4_DISC_LOG=ms (test runs): reads that take that long, which hold the game's threads up
+    static const double ms = getenv("GT4_DISC_LOG") ? atof(getenv("GT4_DISC_LOG")) : 0.0;
+    if (ms <= 0.0)
+        return ReadRaw(file_, offset, out, size);
+    LARGE_INTEGER f, a, b;
+    QueryPerformanceFrequency(&f), QueryPerformanceCounter(&a);
+    const bool ok = ReadRaw(file_, offset, out, size);
+    QueryPerformanceCounter(&b);
+    if (const double took = double(b.QuadPart - a.QuadPart) * 1000.0 / double(f.QuadPart); took >= ms)
+        Log("disc: %zu KB at sector %llu took %.1f ms", size / 1024, (unsigned long long)(offset / 2048), took);
+    return ok;
+}
+bool IsoImage::ReadBehind(uint64_t offset, void* out, size_t size)
+{
+    void* file = behind_ ? behind_ : file_;
+    return overlay_ ? ReadOverlaid(file, offset, out, size) : ReadRaw(file, offset, out, size);
 }
 
 bool IsoImage::Open(const std::filesystem::path& path)
 {
-    file_ = _wfopen(path.c_str(), L"rb");
+    const auto open = [&](DWORD flags) {
+        const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, flags, nullptr);
+        return h == INVALID_HANDLE_VALUE ? nullptr : h;
+    };
+    file_ = open(FILE_ATTRIBUTE_NORMAL);
     if (!file_)
     {
         Log("iso: cannot open %s", path.string().c_str());
         return false;
+    }
+    char magic[8] = {};
+    if (ReadAt(file_, 0, magic, sizeof magic) && !memcmp(magic, "MComprHD", 8)) // a .chd
+    {
+        void* file = file_;
+        file_ = nullptr; // the reader has it now, and closes it even when it cannot open the image
+        if (!OpenChd(file))
+        {
+            Log("iso: %s is a CHD image the port cannot read", path.string().c_str());
+            return false;
+        }
+    }
+    else
+    {
+        behind_ = open(FILE_FLAG_SEQUENTIAL_SCAN);
+        LARGE_INTEGER length{};
+        GetFileSizeEx(static_cast<HANDLE>(file_), &length);
+        size_ = uint64_t(length.QuadPart);
     }
     uint8_t pvd[kSector];
     if (!Read(16ull * kSector, pvd, kSector) || pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0)

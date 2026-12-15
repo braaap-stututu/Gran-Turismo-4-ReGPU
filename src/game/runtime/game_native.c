@@ -629,42 +629,33 @@ long long game_57F360(float f)
  * whole rest of the record: B-3 and B-5's demo record counts came out as 0x7F7F7F7F and loading
  * them wrote past the end of RAM.
  * Tables: 0x00655C90 (bytes), 0x00655888 (256 floats, all in [1, 2)). */
-/* one radix-4 Booth partial product (digit k of b) of a, 32 bits wide, and its negate bit */
-static unsigned ee_booth(unsigned a, unsigned b, int k, unsigned *neg)
-{
-    const unsigned t = (k == 0 ? b << 1 : b >> (2 * k - 1)) & 7;
-    unsigned p = a << (2 * k);
-    *neg = 0;
-    if (t == 3 || t == 4) p += p;
-    if (t >= 4 && t <= 6) { p ^= 0xFFFFFFFFu << (2 * k); *neg = 1u << (2 * k); }
-    return (t == 0 || t == 7) ? 0 : p;
-}
-/* carry-save add: *lo the sum bits, *hi the carries shifted into place */
-static void ee_add3(unsigned x, unsigned y, unsigned z, unsigned *lo, unsigned *hi)
-{
-    const unsigned u = x ^ y;
-    *lo = u ^ z;
-    *hi = ((u & z) | (x & y)) << 1;
-}
 /* 24 x 24 mantissa product as the EE multiplier forms it: exact, except that bit 15 comes from a
-   partial Booth tree and a mismatch there takes 2^15 off (which can borrow into the kept bits) */
+   partial Booth tree (radix 4, the low eight digits of b) and a mismatch there takes 2^15 off (which can
+   borrow into the kept bits). neg: the digits whose multiple is negated, which want a 1 added at their
+   place; LO/HI: a carry-save add's sum bits and its carries. Checked against a digit-by-digit version
+   of the tree (400 million pairs). */
 static unsigned long long ee_mul_mant(unsigned a, unsigned b)
 {
-    unsigned d[8], n[8], l0, h0, l1, h1, l2, h2, l3, h3, l4, h4, l5, h5;
-    for (int k = 0; k < 8; k++) d[k] = ee_booth(a, b, k, &n[k]);
-    ee_add3(d[1], d[2], d[3], &l0, &h0);
-    ee_add3(d[4] & ~0x7FFu, d[5] & ~0xFFFu, d[6], &l1, &h1);
-    h1 |= n[6] | (d[5] & 0x800);
-    d[7] |= (d[5] & 0x400) + n[5];
-    ee_add3(d[0], l0, h0, &l2, &h2);
-    ee_add3(d[7], l1, h1, &l3, &h3);
-    ee_add3(h2, l3, h3, &l4, &h4);
-    ee_add3(l2, l4, h4, &l5, &h5);
-    h5 += n[7];
-    const unsigned sum = (l5 & 0xFFFF8000u) + (h5 & 0xFFFF8000u);
+    /* the eight Booth multiples by digit, shifted to each digit's place */
+    const unsigned A[8] = { 0, a, a, a + a, ~(a + a), ~a, ~a, 0 };
+#define D(k) (A[(b >> (2 * (k) - 1)) & 7] << (2 * (k)))
+#define T(k) ((b >> (2 * (k) - 1)) & 7)
+    static const unsigned neg[8] = { 0, 0, 0, 0, 1, 1, 1, 0 };
+    const unsigned d0 = A[(b << 1) & 7], d1 = D(1), d2 = D(2), d3 = D(3), d4 = D(4) & ~0x7FFu, d5 = D(5), d6 = D(6);
+    unsigned d7 = D(7) | ((d5 & 0x400) + (neg[T(5)] << 10));
+    const unsigned d5m = d5 & ~0xFFFu;
+#define LO(x, y, z) ((x) ^ (y) ^ (z))
+#define HI(x, y, z) ((((x) ^ (y)) & (z) | (x) & (y)) << 1)
+    const unsigned l0 = LO(d1, d2, d3), h0 = HI(d1, d2, d3), l1 = LO(d4, d5m, d6), h1 = HI(d4, d5m, d6) | neg[T(6)] << 12 | (d5 & 0x800);
+    const unsigned l2 = LO(d0, l0, h0), h2 = HI(d0, l0, h0), l3 = LO(d7, l1, h1), h3 = HI(d7, l1, h1);
+    const unsigned l4 = LO(h2, l3, h3), h4 = HI(h2, l3, h3), l5 = LO(l2, l4, h4), h5 = HI(l2, l4, h4) + (neg[T(7)] << 14);
     const unsigned long long full = (unsigned long long)a * b;
-    return full - ((sum ^ full) & 0x8000);
+    return full - ((l5 ^ h5 ^ (unsigned)full) & 0x8000u);
 }
+#undef D
+#undef T
+#undef LO
+#undef HI
 unsigned long long gt4_ee_mul_mant(unsigned a, unsigned b) { return ee_mul_mant(a, b); } /* ee_float.c */
 static unsigned ee_mul(unsigned x, unsigned y)
 {

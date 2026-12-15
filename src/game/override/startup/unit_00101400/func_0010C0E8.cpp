@@ -65,7 +65,7 @@ extern "C" void RaceSplitBattleInformation__structor_1(Info *, s32);
 extern "C" void RaceSplitBattle__structor_0(Run *);
 extern "C" Course *func_003B7850(Info *);
 extern "C" void func_003BB440(Info *, char *);
-extern "C" void RaceInformation__setCourseCode(Info *, s32);
+extern "C" void RaceInformation__setCourseCode(Info *, long long);
 extern "C" void RaceInformation__setEntryCars(Info *, s32);
 extern "C" s64 *func_00441248(char *);
 extern "C" s64 func_004454C0(s64 *);

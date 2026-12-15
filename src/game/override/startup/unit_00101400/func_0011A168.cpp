@@ -42,6 +42,7 @@ extern "C" void func_0011A168(char *arg0, Obj *arg1, A2 *arg2) {
     it = fp->p60->head;
     if (fp->p60->count > 0) {
         do {
+            gt4_grid_note(i, (char *)it + 0x20); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
             s32 row = gt4_grid_row(i, player);
             char *nm = (char *)it + 0x20;
             if (it->f14 == 0) *(s32 *)(arg0 + 0x4A0) = i;
@@ -55,6 +56,10 @@ extern "C" void func_0011A168(char *arg0, Obj *arg1, A2 *arg2) {
                 *c2 = func_00447598(fp->p70, i);
                 VEntry *e = (VEntry *)(arg1->vt + 0x60);
                 *c3 = e->fn((char *)arg1 + e->delta, it->f14);
+                gt4_grid_note_stats(i, *c3, *c2, -1);
+            } else {
+                VEntry *e = (VEntry *)(arg1->vt + 0x60);
+                gt4_grid_note_stats(i, e->fn((char *)arg1 + e->delta, it->f14), func_00447598(fp->p70, i), -1);
             }
             i++;
             it = it->next;

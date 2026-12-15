@@ -4,9 +4,11 @@
 // core's work area of sound RAM. The cores' routing is simplified: both cores' dry and effect returns
 // reach the output through their master volumes.
 #include "hal/spu2.h"
+#include "hal/spu2_filter.h"
 
 #include <cstdlib>
 #include "host/log.h"
+#include "host/settings.h"
 
 #include <algorithm>
 #include <cstring>
@@ -86,7 +88,8 @@ struct Voice
     int16_t block[28]{};
     uint32_t blockPos = 28; // next sample in block (28: decode the block at nax)
     int32_t prev1 = 0, prev2 = 0;
-    int16_t hist[4]{}; // last four samples, oldest first
+    int32_t hist[kSincTaps * 2]{}; // the last 16 samples, a ring written twice: oldest first from hist[histPos]
+    uint32_t histPos = 0;
     int32_t out = 0;   // the last output before volume (pitch modulation source)
     int32_t peak = 0;  // GT4_SPU_LOG: the largest |output after volume| since the last log
     bool endFlag = false;
@@ -218,6 +221,7 @@ void KeyOn(Core& c, uint32_t mask)
             v.prev1 = v.prev2 = 0;
             v.counter = 0;
             memset(v.hist, 0, sizeof v.hist);
+            v.histPos = 0;
             v.phase = Phase::Attack;
             v.env = 0;
             v.envWait = 0;
@@ -313,6 +317,7 @@ void ReverbStep(Core& c, int32_t inL, int32_t inR, int32_t& outL, int32_t& outR)
 void CoreFrame(uint32_t ci, int32_t& dryL, int32_t& dryR, int32_t& wetL, int32_t& wetR)
 {
     Core& c = g_cores[ci];
+    const bool clear = GetSettings().clearSound;
     StepNoise(c);
     int32_t prevOut = 0;
     for (int i = 0; i < 24; i++)
@@ -329,19 +334,16 @@ void CoreFrame(uint32_t ci, int32_t& dryL, int32_t& dryR, int32_t& wetL, int32_t
         uint32_t step = std::min<uint32_t>(v.pitch, 0x3FFF);
         if (i > 0 && (c.pmon & (1u << i)))
             step = uint32_t(std::clamp<int64_t>((int64_t(step) * (0x8000 + prevOut)) >> 15, 0, 0x3FFF));
-        // Catmull-Rom over the last four samples at the 12-bit fraction
-        const float t = float(v.counter & 0xFFF) * (1.0f / 4096.0f);
-        const float p0 = v.hist[0], p1 = v.hist[1], p2 = v.hist[2], p3 = v.hist[3];
-        float s = p1 + 0.5f * t * (p2 - p0 + t * (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3 + t * (3.0f * (p1 - p2) + p3 - p0)));
-        int32_t sample = int32_t(std::clamp(s, -32768.0f, 32767.0f));
+        const int32_t* hist = v.hist + v.histPos;
+        int32_t sample = clear ? SincSample(SincWeights(), hist, v.counter, step) : GaussSample(hist + kSincTaps - 4, v.counter);
         if (c.non & (1u << i))
             sample = int16_t(c.noise);
         v.counter += step;
         while (v.counter >= 0x1000)
         {
             v.counter -= 0x1000;
-            v.hist[0] = v.hist[1], v.hist[1] = v.hist[2], v.hist[2] = v.hist[3];
-            v.hist[3] = NextSample(v, ci);
+            v.hist[v.histPos] = v.hist[v.histPos + kSincTaps] = NextSample(v, ci);
+            v.histPos = (v.histPos + 1) % kSincTaps;
         }
         StepEnvelope(v);
         const int32_t o = (sample * v.env) >> 15;

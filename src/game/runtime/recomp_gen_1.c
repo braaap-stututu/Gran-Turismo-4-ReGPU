@@ -13010,8 +13010,8 @@ L_00360298:;
 }
 
 /* ComputeSlowEnemyBoost (0x00365688) */
-int gr_00365688_528(int a0, int a1, int a2, int a3, int t0, int t1, int t2, int t3, int f12_in) __asm__("_ComputeSlowEnemyBoost");
-int gr_00365688_528(int a0, int a1, int a2, int a3, int t0, int t1, int t2, int t3, int f12_in)
+float gr_00365688_528(int a0, int a1, int a2, int f12_in, int a3, int t0, int t1, int t2, int t3) __asm__("_ComputeSlowEnemyBoost");
+float gr_00365688_528(int a0, int a1, int a2, int f12_in, int a3, int t0, int t1, int t2, int t3)
 {
     int at = 0, v0 = 0, v1 = 0, t4 = 0, t5 = 0, t6 = 0, t7 = 0, s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0, t8 = 0, t9 = 0, k0 = 0, k1 = 0, gp = 0, sp = 0, fp = 0, ra = 0, hi = 0, lo = 0, hi1 = 0, lo1 = 0, fcc = 0;
     float acc = 0;
@@ -13037,7 +13037,7 @@ L_003656B8:;
     f0 = at;
 L_003656C4:;
     f0 = FI(FL(f1) + FL(f0));
-    return v0;
+    return FL(f0);
 L_003656D0:;
     fcc = FL(f0) < FL(f12);
     { int c_ = !fcc;  if (c_) goto L_00365708; }
@@ -13049,18 +13049,18 @@ L_003656D0:;
     f0 = FI(FDIV(FL(f0), FL(f3)));
     f1 = FI(FL(f1) * FL(f0));
     f0 = FI(FL(f1) + FL(f2));
-    return v0;
+    return FL(f0);
 L_00365708:;
     at = 0x3F800000;
     f0 = at;
 L_00365710:;
-    return v0;
-    return v0;
+    return FL(f0);
+    return FL(f0);
 }
 
 /* ComputeFastEnemyRestrain (0x00365718) */
-int gr_00365718_529(int a0, int a1, int a2, int a3, int t0, int t1, int t2, int t3, int f12_in) __asm__("_ComputeFastEnemyRestrain");
-int gr_00365718_529(int a0, int a1, int a2, int a3, int t0, int t1, int t2, int t3, int f12_in)
+float gr_00365718_529(int a0, int a1, int a2, int f12_in, int a3, int t0, int t1, int t2, int t3) __asm__("_ComputeFastEnemyRestrain");
+float gr_00365718_529(int a0, int a1, int a2, int f12_in, int a3, int t0, int t1, int t2, int t3)
 {
     int at = 0, v0 = 0, v1 = 0, t4 = 0, t5 = 0, t6 = 0, t7 = 0, s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0, t8 = 0, t9 = 0, k0 = 0, k1 = 0, gp = 0, sp = 0, fp = 0, ra = 0, hi = 0, lo = 0, hi1 = 0, lo1 = 0, fcc = 0;
     float acc = 0;
@@ -13081,7 +13081,7 @@ L_00365734:;
     at = 0x3F800000;
     f0 = at;
     f0 = FI(FL(f0) - FL(f1));
-    return v0;
+    return FL(f0);
 L_00365748:;
     fcc = FL(f0) < FL(f12);
     { int c_ = !fcc;  if (c_) goto L_00365780; }
@@ -13093,12 +13093,12 @@ L_00365748:;
     f0 = FI(FDIV(FL(f0), FL(f3)));
     f1 = FI(FL(f1) * FL(f0));
     f0 = FI(FL(f2) - FL(f1));
-    return v0;
+    return FL(f0);
 L_00365780:;
     at = 0x3F800000;
     f0 = at;
-    return v0;
-    return v0;
+    return FL(f0);
+    return FL(f0);
 }
 
 /* func_00366D68 (0x00366D68) */

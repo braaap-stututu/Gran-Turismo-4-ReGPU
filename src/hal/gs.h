@@ -12,9 +12,13 @@ namespace hal
 void GsPacked(int reg, uint64_t lo, uint64_t hi); // a PACKED-mode GIF quadword
 void GsWrite(int address, uint64_t value);        // an A+D register write (or REGLIST)
 inline void GsRegisterList(int reg, uint64_t value) { GsWrite(reg, value); }
-void GsReadback(uint8_t* dst, uint32_t qwc);        // local -> host
+void GsReadback(uint8_t* dst, uint32_t qwc);        // local -> host (waits for the GS threads itself)
 // the same from what the renderer drew there only, with these BITBLTBUF, TRXPOS, TRXREG: false if it has not all of it, or the rectangle is new
 bool GsReadbackDrawnOnly(const uint64_t regs[3], uint8_t* dst, uint32_t qwc);
+// The light flares' test without its wait (src/hal/gs.cpp, "LampTest"): the DMA side raises the FINISH a
+// stopped VIF1 chain waits for, and the GS thread runs the readback in its place in the stream.
+bool GsLampFinish();
+void GsLampRecord();
 double FrameSeconds();                              // game frames shown / 59.94 (see gs.cpp) transfer data (VIF1, FDR)
 void GsImage(const uint8_t* data, uint32_t qwc);   // IMAGE-mode data (HWREG)
 
@@ -23,10 +27,14 @@ void GsImage(const uint8_t* data, uint32_t qwc);   // IMAGE-mode data (HWREG)
 struct GsReadbackRect
 {
     uint32_t bp, bw, psm, x, y, w, h;
+    // one of GT4's small pictures of a car (results, split times, entry lists): drawn, read back once and used as a texture
+    bool Car() const { return psm == 2 && ((w == 96 && h == 64) || (w == 64 && h == 32)); }
+    // the light flares' visibility test (src/hal/gs.cpp, LampTest): read back every picture, from wherever the game's texture memory had room
+    bool Lamp() const { return psm == 0 && w == 64 && h == 8; }
     bool operator==(const GsReadbackRect& o) const { return bp == o.bp && bw == o.bw && psm == o.psm && x == o.x && y == o.y && w == o.w && h == o.h; }
 };
 std::vector<GsReadbackRect> GsReadbackRects();                      // the rectangles read back (PSMCT32/24/16), GT4's capture ones first
-void GsReadbackDrawn(const GsReadbackRect& r, std::vector<uint32_t>& px); // w*h pixels in GS PSMCT32 form; px gets the rectangle's last buffer back (or none)
+void GsReadbackDrawn(const GsReadbackRect& r, std::vector<uint32_t>& px, std::vector<float>& lampAt); // w*h pixels in GS PSMCT32 form; px gets the rectangle's last buffer back (or none); lampAt: GsFrame's
 void GsSyncDone(uint64_t sync); // the renderer drew GsFrame::sync's frame and handed its readbacks over
 
 struct GsVertex
@@ -62,7 +70,13 @@ struct GsPrim
     int memIdxFbp = -1, memClutFbp = -1;
     uint32_t memIdxFbw = 0, memClutFbw = 0;
     int memIdx = -1, memPal = -1;
+    int pack = -1; // a texture pack's picture drawn in the texture's place (texpack.h): its number * 4 + the axes CLAMP cuts; -1 none
     bool Mem() const { return memIdxFbp >= 0 || memClutFbp >= 0; }
+    // A GS local -> local transfer out of a frame buffer the renderer drew (gs.cpp LocalCopy): type
+    // kLocalCopy (PRIM's reserved 7), no vertices, BITBLTBUF in tex0, TRXPOS in clamp, TRXREG in
+    // texa, FRAME the destination with kLocalCopyMark in its unused bits 9-15 and every bit masked
+    enum : uint32_t { kLocalCopy = 7, kLocalCopyMark = 0x7F };
+    bool IsLocalCopy() const { return type == int(kLocalCopy) && count == 0 && ((frame >> 9) & 0x7F) == kLocalCopyMark; }
     // Kick sets every field: Fill skips the zeroing value-initialisation does first
     struct Fill {};
     GsPrim() = default;
@@ -88,12 +102,16 @@ struct GsFrame
     uint64_t smode2 = 0;     // SMODE2: INT (bit 0), FFMD (bit 1)
     uint64_t number = 0;
     uint64_t sync = 0;       // not 0: closed early for a readback of what it drew (GsSyncDone once copied out)
+    GsReadbackRect syncRect{}; // (that readback's)
+    GsReadbackRect lamp{};     // the picture's light flare test (w 0: none): copied out for the next ones
+    std::vector<float> lampAt; // and where each of its pixels' lamp was: x, y (-1e9: no lamp), its full light, 1 for the sun
     int64_t presentAt = 0;   // not 0: show it no earlier than this (steady_clock ns; the high frame rate loop's half-frame picture)
     int64_t vblankAt = 0;    // closed by a VBLANK: when that VBLANK was due (steady_clock ns)
     uint8_t why = 0;         // what closed it (GsClose)
     uint8_t merged = 1;      // game frames in it: more than one when the renderer fell behind
     int8_t view = -1;        // triple screen / VR stereo (src/hal/triple.h): the screen or eye whose race picture this is; -1 none
     uint32_t pose = 0;       // VR stereo: the eye pose snapshot it was drawn with (src/host/xr.h)
+    uint64_t racePic = 0;    // an uncapped race's picture: its number (RacePicture), else 0
 };
 
 // The last complete frame (the GS back end closes a frame at each VBLANK).
@@ -110,8 +128,11 @@ bool GsWaitFrame(unsigned ms); // waits until a finished frame is there to take;
 // While those come, the VBLANK closes no frame: the game says when each picture is shown.
 enum class GsClose { Vblank, Tick, Mid };
 void GsEndFrame(GsClose why = GsClose::Vblank, int64_t afterVblankNs = 0, int view = -1, uint32_t pose = 0); // queued to the GS thread (src/hal/gif.cpp); view: GsFrame::view
+struct RacePic { int64_t start = 0, end = 0, world = 0, closed = 0; bool first = false; }; // (steady_clock ns)
+RacePic RacePicture(uint64_t n); // an uncapped race's picture n: the EE's start and end, the race's moment in it (VBLANK time), its close
 int64_t HfrRaceAt(); // when the race's high frame rate loop last showed a picture (steady_clock ns; 0: never)
 void GsCloseFrame(const uint64_t priv[4], GsClose why, int64_t presentAt = 0, int view = -1, uint32_t pose = 0); // the GS thread's end of frame
+void GifLampRecord(); // queues GsLampRecord behind what VIF1 has sent so far (src/hal/gif.cpp)
 void GsDrain(); // waits until the GS thread has processed everything queued
 void GsBusyPause(); // the calling render thread waits (src/hal/gif.cpp: its busy time stops)
 void GsBusyResume();

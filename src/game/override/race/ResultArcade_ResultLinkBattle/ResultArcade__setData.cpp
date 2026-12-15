@@ -1,7 +1,8 @@
 #include "types.h"
 #include "grid_ext.h"
+#include "results_list.h"
 /* GT4 port: grid > 6 cars: the done flags past the game's slots are the overflow copy ResultArcade__update uses,
-   and the result rows hold six cars */
+   the rows past the sixth results_list.h's */
 static inline s32 *gt4_res_slot(void *self, unsigned off, int id) { return id < 6 ? (s32 *)((char *)self + off) + id : (s32 *)gt4_grid_slot((void *)((unsigned)self - 0x40000000u), 0x40000000u | off, 4, id); }
 struct func_003DFEB0_Auto {
     char pad0[0x6CC];
@@ -48,13 +49,13 @@ extern "C" void func_003E0490(func_003DFEB0_Entry *e, float v);
 
 extern "C" void ResultArcade__setData(func_003DFEB0_Self *self, int index, func_003DFEB0_Car *car) {
     if ((gt4_grid_on() ? *gt4_res_slot(self, 0x2C, car->slot) : self->done[car->slot]) != 0) return;
-    if (gt4_grid_on() && index >= GT4_GRID_GAME) return;
+    func_003DFEB0_Entry *entry = (func_003DFEB0_Entry *)gt4_res_row(self, index);
     func_003DFEB0_Auto *a = car->automobile;
     int lap = Automobile__GetExplicitCurrentLap(a);
     switch (self->mode) {
     case 3:
-        self->entries[index].gas.mileage = ToyotaPrius_GetAverageGasMileage10(a);
-        self->entries[index].gas.consumption = ToyotaPrius_GetGasConsumption(a) * 1000.0f;
+        entry->gas.mileage = ToyotaPrius_GetAverageGasMileage10(a);
+        entry->gas.consumption = ToyotaPrius_GetGasConsumption(a) * 1000.0f;
     case 0:
         func_003E0030(self, index, a->time, lap);
         break;
@@ -62,10 +63,10 @@ extern "C" void ResultArcade__setData(func_003DFEB0_Self *self, int index, func_
         func_003E00B0(self, index, a->time, lap);
         break;
     case 2:
-        func_003E02C8(&self->entries[index], func_003FA920(a));
+        func_003E02C8(entry, func_003FA920(a));
         break;
     case 4:
-        func_003E0490(&self->entries[index], a->distance);
+        func_003E0490(entry, a->distance);
         break;
     case 5:
         func_003E0030(self, index, car->bestLap, lap);

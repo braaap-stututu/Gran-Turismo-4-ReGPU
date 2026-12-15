@@ -34,8 +34,10 @@ public static class DiscSound
     /// (Find); throws with the reason when there is none. Cached per image.</summary>
     public static byte[] Ok(string picked)
     {
-        var disc = File.Exists(picked) ? picked : Find()
-            ?? throw new InvalidOperationException("Pick your Gran Turismo 4 disc image (Play page) to hear its chime.");
+        var chd = File.Exists(picked) && IsChdFile(picked);
+        var disc = File.Exists(picked) && !chd ? picked : Find()
+            ?? throw new InvalidOperationException(chd ? "The chime plays from an .iso of the disc; yours is a .chd."
+                                                       : "Pick your Gran Turismo 4 disc image (Play page) to hear its chime.");
         var key = disc + "|" + File.GetLastWriteTimeUtc(disc).Ticks;
         lock (Lock)
         {
@@ -45,6 +47,12 @@ public static class DiscSound
             _cache = (key, wav);
             return wav;
         }
+    }
+
+    static bool IsChdFile(string path)
+    {
+        try { using var f = File.OpenRead(path); return Game.IsChd(f); }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>A GT4 disc image (.iso with GT4.VOL) in the install folder or gt4pc.exe's, when none is picked.</summary>

@@ -85,6 +85,7 @@ struct Thread
     int wakeups = 0;
     int wokeBy = -1; // (GT4_PROF: what woke it last: an INTC cause, 100 + a DMA channel, 200 an alarm, 1000 + a thread)
     bool suspended = false;
+    bool semaDeleted = false; // woken because the semaphore it waited on was deleted
     HANDLE event = nullptr; // set when this thread becomes g_current
     HANDLE host = nullptr;
     DWORD hostTid = 0; // the host thread's id (asking Windows for it is a system call)
@@ -184,6 +185,17 @@ int PickReady()
 
 void RunHandlers(uint32_t causes);
 
+// The calling game thread has interrupts off (di): nothing may be delivered on it until its ei. The game
+// guards its lists so, and one such lock (Spec II 0x00522A40) counts its nesting in the object: a handler's
+// wake-up that switched threads inside it left a thread's interrupts off for good, after which all its
+// locks and waits did nothing. Retail's native code has no di to ask.
+#if GT4_SPECII
+extern "C" int gt4s_interrupts_off(void); // src/specii/rt/specii_rt.c
+bool InterruptsOff() { return gt4s_interrupts_off() != 0; }
+#else
+constexpr bool InterruptsOff() { return false; }
+#endif
+
 // Give the CPU to the best ready thread and, if that is not `self`, wait until `self` is chosen
 // again. `self` must already be in its new state (ready, waiting, ...). Releases every level of g_k this thread holds while it waits.
 void Reschedule(int self)
@@ -198,7 +210,7 @@ void Reschedule(int self)
     }
     for (;;)
     {
-        if (g_pendingIntc && !g_inHandler)
+        if (g_pendingIntc && !g_inHandler && !(self && g_threads[self].status == kRun && InterruptsOff()))
         {
             const uint32_t c = g_pendingIntc;
             g_pendingIntc = 0;
@@ -240,6 +252,9 @@ void Reschedule(int self)
         static const bool prof = getenv("GT4_PROF") != nullptr;
         int why = me->status * 16 + me->waitType;
         const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+        static const double waitLog = getenv("GT4_EE_WAITS") ? atof(getenv("GT4_EE_WAITS")) : 0.0;
+        const auto w0 = std::chrono::steady_clock::now();
+        const int waitType = me->waitType, waitId = me->waitId;
         WaitForSingleObject(me->event, INFINITE);
         const double waited = prof ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() : 0.0;
         RelockAll(depth);
@@ -260,6 +275,19 @@ void Reschedule(int self)
                 sum.clear(), next = GetTickCount64() + 5000;
             }
         }
+        // GT4_EE_WAITS=ms (test): the game threads' waits that long or longer, what for and who asked
+        if (waitLog > 0)
+            if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count(); ms >= waitLog)
+            {
+                // (return addresses up the stack, stale ones among them)
+                char by[260] = "";
+                const uint32_t* sp = reinterpret_cast<const uint32_t*>(_AddressOfReturnAddress());
+                const uint32_t* const top = reinterpret_cast<const uint32_t*>(reinterpret_cast<const NT_TIB*>(NtCurrentTeb())->StackBase);
+                for (int i = 0, o = 0, n = 0; i < 400 && sp + i < top && n < 24; i++)
+                    if (sp[i] > 0x60001008 && sp[i] < 0x60790000 && reinterpret_cast<const uint8_t*>(uintptr_t(sp[i]))[-5] == 0xE8)
+                        o += snprintf(by + o, sizeof by - size_t(o), " %x", sp[i]), n++;
+                Log("eewait: thread %d %.2f ms, type %d id %d, woke with %d, by%s", self, ms, waitType, waitId, next, by);
+            }
         if (schedLog) Log("sched: thread %d woke (current %d)", self, g_current);
         if (g_current == self && g_threads[self].status == kRun)
             return;
@@ -498,10 +526,36 @@ uint32_t NativeCode(uint32_t f)
 
 std::map<int, bool> g_unknownSeen;
 
+// The EE kernel has 256 threads and 256 semaphores and reuses their numbers, and the game counts on
+// it: libstream keeps a 256-entry table of each by number (0x00874950 and 0x00874550, game_578968 and
+// func_005782E8). Every DelayThread makes a semaphore, so numbers that only went up ran off the
+// table's end, through the game's data, and from some 48000 on through the script names at the bottom
+// of the game heap. Returns the next free number after the last one given out, -1 with none left.
+template <class T> int FreeId(const std::map<int, T>& used, int& next)
+{
+    constexpr int kIds = 255; // 1..255
+    for (int n = 0; n < kIds; n++)
+    {
+        const int id = next;
+        next = id % kIds + 1;
+        if (!used.count(id))
+            return id;
+    }
+    return -1;
+}
+
 int CreateThreadK(const ThreadParam* p)
 {
+    const int id = FreeId(g_threads, g_nextThread);
+    if (id < 0)
+    {
+        static bool said = false;
+        if (!std::exchange(said, true))
+            Log("kernel: no thread number is free");
+        return -1;
+    }
     Thread t;
-    t.id = g_nextThread++;
+    t.id = id;
     t.func = NativeCode(p->func);
     t.stack = p->stack;
     t.stackSize = p->stackSize;
@@ -517,6 +571,7 @@ int CreateThreadK(const ThreadParam* p)
 
 DWORD WINAPI ThreadMain(void* param)
 {
+    hal::BusyThread(); // (the game's threads run one at a time: together one busy thread)
     gt4_fpe_thread_init();
     // room for the crash handler's log after a stack overflow (else a second fault ends the process unlogged)
     ULONG guarantee = 64 * 1024;
@@ -539,6 +594,14 @@ DWORD WINAPI ThreadMain(void* param)
     t->status = kDormant;
     Reschedule(0);
     return 0;
+}
+
+void DropThread(Thread& t)
+{
+    CloseHandle(t.event);
+    if (t.host)
+        CloseHandle(t.host);
+    g_threads.erase(t.id);
 }
 
 int StartThreadK(int id, uint32_t arg)
@@ -678,6 +741,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
             }
             Log("kernel: Exit stack%s", trace);
         }
+        PadStop();
         LogFlush();
         ExitProcess(a0);
     case 0x10: return AddHandler(g_intc, a0, uint32_t(a1), a2, uint32_t(a3)); // AddIntcHandler
@@ -712,7 +776,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         auto it = g_threads.find(a0);
         if (it == g_threads.end() || it->second.status != kDormant)
             return -1;
-        g_threads.erase(it);
+        DropThread(it->second);
         return 0;
     }
     case 0x22: // StartThread
@@ -728,6 +792,8 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         {
             me->status = kDormant;
             Reschedule(0);
+            if (c == 0x24)
+                DropThread(*me); // its number is free again
             UnlockAll(t_depth);
             ExitThread(0);
         }
@@ -900,13 +966,20 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
     case 0x3E: return 0;       // EndOfHeap
     case 0x40: // CreateSema
     {
+        const int id = FreeId(g_semas, g_nextSema);
+        if (id < 0)
+        {
+            static bool said = false;
+            if (!std::exchange(said, true))
+                Log("kernel: no semaphore number is free");
+            return -1;
+        }
         const SemaParam* p = Guest<SemaParam>(uint32_t(a0));
         Sema s;
         s.count = s.init = p->initCount;
         s.max = p->maxCount;
         s.attr = p->attr;
         s.option = p->option;
-        const int id = g_nextSema++;
         g_semas[id] = s;
         return id;
     }
@@ -916,7 +989,10 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         if (it == g_semas.end())
             return -1;
         for (int tid : it->second.waiters)
+        {
+            g_threads[tid].semaDeleted = true;
             Wake(g_threads[tid]);
+        }
         g_semas.erase(it);
         if (me)
             Reschedule(me->id);
@@ -941,6 +1017,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
             return a0;
         }
         it->second.waiters.push_back(me->id);
+        me->semaDeleted = false;
         {
             // GT4_PROF: what each semaphore held each thread up for
             static const bool prof = getenv("GT4_PROF") != nullptr;
@@ -962,7 +1039,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
                 }
             }
         }
-        return g_semas.count(a0) ? a0 : -1;
+        return me->semaDeleted ? -1 : a0; // (its number may be another semaphore's by now)
     }
     case 0x45: // PollSema
     case 0x46:
@@ -1096,16 +1173,17 @@ extern "C" int gt4_syscall(int number, int a0, int a1, int a2, int a3)
     g_syscallCount[number & 0xFF]++;
     g_lastCaller[number & 0xFF] = uint32_t(uintptr_t(_ReturnAddress()));
     KLock lock;
-    if (g_pendingIntc && !g_inHandler)
+    const bool deliver = !g_inHandler && !InterruptsOff();
+    if (g_pendingIntc && deliver)
     {
         const uint32_t c = std::exchange(g_pendingIntc, 0);
         RunHandlers(c & 0x7FFFFFFF);
         if (c & 0x80000000u)
             RunAlarms();
     }
-    if (g_pendingDmac && !g_inHandler)
+    if (g_pendingDmac && deliver)
         RunDmacHandlers(std::exchange(g_pendingDmac, 0));
-    if (!g_sifDone.empty() && !g_inHandler)
+    if (!g_sifDone.empty() && deliver)
         RunSifCallbacks();
     const int r = Dispatch(number, a0, a1, a2, a3);
     if (g_needResched && !g_inHandler && g_current)
@@ -1126,6 +1204,38 @@ extern "C" void gt4_sif_complete(uint32_t fn, uint32_t arg)
 extern "C" int func_004AB548(void);   // the game's VIF1 interrupt handler
 extern "C" int func_004AB6D8(int ch); // and its DMA channel one (src/game/runtime/gfx_dma.c)
 #endif
+// The interrupts a picture's display list stops for: VIF1's (a texture comes next), the GS's and the
+// transfers' ends of VIF1 and the GIF. A race picture has some 170 such stops. With the CPU idle the
+// raising thread runs the handler at once, but a game thread that was computing took them at its next
+// kernel call only: half a millisecond to 5 ms each time, about 4 ms a picture with 16 cars, all of it
+// with VIF1 stopped (and the game then waiting for VIF1). So the game's code looks at gt4_irq_gfx in
+// its divisions and square roots (src/game/runtime/ee_float.c) and model drawing, and takes them
+// there, as the EE would at any instruction. Only these, and no thread switch: a thread one of them
+// wakes still waits for the next kernel call. GT4_IRQ_POLL=0: the old way.
+extern "C" volatile unsigned gt4_irq_gfx = 0;
+constexpr uint32_t kGfxIntc = 1u << hal::kIntcGs | 1u << hal::kIntcVif1, kGfxDmac = 1u << 1 | 1u << 2;
+static const bool g_irqPoll = !getenv("GT4_IRQ_POLL") || atoi(getenv("GT4_IRQ_POLL")) != 0;
+extern "C" void gt4_irq_take(void)
+{
+    KLock lock;
+    if (!g_current || g_inHandler || g_threads[g_current].hostTid != GetCurrentThreadId() || InterruptsOff())
+    {
+        gt4_irq_gfx = 0; // (not here: the next kernel call has them)
+        return;
+    }
+    gt4_irq_gfx = 0;
+    if (const uint32_t c = g_pendingIntc & kGfxIntc)
+    {
+        g_pendingIntc &= ~c;
+        RunHandlers(c);
+    }
+    if (const uint32_t c = g_pendingDmac & kGfxDmac)
+    {
+        g_pendingDmac &= ~c;
+        RunDmacHandlers(c);
+    }
+}
+
 namespace hal
 {
 namespace
@@ -1176,11 +1286,25 @@ void RaiseDmac(int channel)
     }
 #endif
     g_pendingDmac |= 1u << channel;
-    if (g_current == 0)
+    if (g_current == 0 && g_irqPoll && !g_inHandler && (kGfxDmac >> channel & 1))
+    {
+        // idle CPU: here and now, as RaiseIntc does VIF1's
+        RunDmacHandlers(std::exchange(g_pendingDmac, 0));
+        if (g_current == 0 && PickReady())
+            Reschedule(0);
+    }
+    else if (g_current == 0)
         SetEvent(g_idleEvent); // idle CPU: let the timer thread run the handler now
+    else if (g_irqPoll && (kGfxDmac >> channel & 1))
+        gt4_irq_gfx = 1;
 }
 
 void KernelBarrier() { KLock lock; }
+bool DmacPending()
+{
+    KLock lock;
+    return g_pendingDmac != 0 || g_inHandler;
+}
 bool IntcEnabled(int cause) { return (g_intcMask >> cause) & 1; }
 
 uint32_t ThreadFuncOfHost(unsigned long tid)
@@ -1205,6 +1329,8 @@ void KernelPoll()
     const Thread& me = g_threads[g_current];
     if (!me.host || me.hostTid != GetCurrentThreadId())
         return; // not the running game thread (a device thread, or a thread waiting its turn)
+    if (InterruptsOff())
+        return;
     if (g_pendingIntc)
     {
         const uint32_t c = std::exchange(g_pendingIntc, 0);
@@ -1236,7 +1362,11 @@ void RaiseIntc(int cause)
 #endif
     g_pendingIntc |= 1u << cause;
     if (g_current != 0)
+    {
+        if (g_irqPoll && (kGfxIntc >> cause & 1))
+            gt4_irq_gfx = 1;
         return;
+    }
     // idle CPU: the raising thread runs the handlers as the timer thread would (VIF1's come some
     // 80 times a picture, its DMA waiting on each: a wake-up of the timer thread for every one
     // was a tenth of the VIF1 thread's time); others go to the timer thread
@@ -1259,6 +1389,51 @@ std::chrono::steady_clock::time_point LastVblankTime()
     return g_vblankAt;
 }
 double GameSeconds() { return double(g_vsyncs) / 59.94; }
+
+void BusyThread()
+{
+    static const std::vector<ULONG> first = [] {
+        std::vector<ULONG> ids;
+        if (const char* e = getenv("GT4_SPREAD"), *w = getenv("GT4_VU_WORKERS"); (e && !atoi(e)) || (!e && w && atoi(w) == 2)) // (two more busy threads: they need the cores' second halves)
+            return ids;
+        ULONG len = 0;
+        GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+        std::vector<uint8_t> buf(len);
+        if (!len || !GetSystemCpuSetInformation(reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buf.data()), len, &len, GetCurrentProcess(), 0))
+            return ids;
+        struct Core { ULONG id; BYTE core, cls; };
+        std::vector<Core> cores;
+        BYTE best = 0;
+        size_t logical = 0;
+        for (ULONG at = 0; at < len;)
+        {
+            const auto* i = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + at);
+            at += i->Size;
+            if (i->Type != CpuSetInformation || i->CpuSet.Group != 0 || (i->CpuSet.Allocated && !i->CpuSet.AllocatedToTargetProcess))
+                continue;
+            logical++;
+            best = std::max(best, i->CpuSet.EfficiencyClass);
+            if (std::find_if(cores.begin(), cores.end(), [&](const Core& c) { return c.core == i->CpuSet.CoreIndex; }) == cores.end())
+                cores.push_back({ i->CpuSet.Id, i->CpuSet.CoreIndex, i->CpuSet.EfficiencyClass });
+        }
+        // (a processor with slower cores too: the fast ones alone when there are enough)
+        const size_t fast = size_t(std::count_if(cores.begin(), cores.end(), [&](const Core& c) { return c.cls == best; }));
+        for (const Core& c : cores)
+            if (fast < 6 || c.cls == best)
+                ids.push_back(c.id);
+        if (const char* e = getenv("GT4_OWN_CORES"); e && ids.size() > 6)
+            ids.resize(ids.size() - std::min<size_t>(ids.size() - 5, size_t(atoi(e)))); // (OwnCore takes the last ones)
+        // GT4_SPREAD=n (test): as on a processor with n cores (run it with their affinity)
+        if (const char* e = getenv("GT4_SPREAD"); e && atoi(e) > 1 && ids.size() > size_t(atoi(e)))
+            ids.resize(size_t(atoi(e)));
+        if (ids.size() < 6 || logical == cores.size()) // (too few, or no SMT to keep apart)
+            ids.clear();
+        Log("cores: %zu, %zu logical; the busy threads each on a core of %zu", cores.size(), logical, ids.size());
+        return ids;
+    }();
+    if (!first.empty())
+        SetThreadSelectedCpuSets(GetCurrentThread(), first.data(), ULONG(first.size()));
+}
 
 void OwnCore(int rank)
 {

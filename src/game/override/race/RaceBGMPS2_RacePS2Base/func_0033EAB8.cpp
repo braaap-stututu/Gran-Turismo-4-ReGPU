@@ -332,6 +332,7 @@ static void look_view(char *cam, f32 t) {
 /* port: ultrawide windows (src/hal/ultrawide.cpp): every race picture's projection widened to the
    window's shape (GT4's widescreen option, D_006184F0, says what shape the game drew it for) */
 extern "C" void gt4_wide_projection(f32 *p, s32 gameWide);
+extern "C" void gt4_wide_squeeze(f32 *v);
 extern int D_006184F0;
 /* port: triple screen (src/hal/triple.h): the frame loop runs this once a screen (gt4port_view 0
    left, 1 centre, 2 right), each pass's projection mapped to its screen's (in place of the
@@ -463,7 +464,9 @@ extern "C" void func_0033EAB8(char *self, void *buf, void *cur, void *aux, f32 t
         r->scale = 1.3f;
         r->w = (f32)rw;
         r->h = (f32)rh;
-        r->x = (f32)(w / 2 - rw / 2);
+        gt4_wide_squeeze(&r->w); /* port: ultrawide: the mirror keeps its shape, with the HUD in the middle */
+        r->w = (f32)(s32)r->w;
+        r->x = (f32)(w / 2 - (s32)r->w / 2);
         r->y = (f32)(cy - rh / 2);
         if (I(self, 0xE324)) {
             if (0.5f < F(self, 0xE328)) func_00341D88(self, buf, 0);

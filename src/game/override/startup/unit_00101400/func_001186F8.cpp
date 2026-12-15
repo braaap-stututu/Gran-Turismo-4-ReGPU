@@ -21,6 +21,7 @@ extern "C" void func_001186F8(char *self, Obj *o) {
             s32 off = i << 2;
             i++;
             Car *car = CAR(o, off);
+            gt4_grid_note(car->idx, car->x); /* GT4 port: every car, for the entry list (src/game/runtime/grid_list.c) */
             s32 idx = gt4_grid_row(car->idx, CAR(o, 0)->idx); /* GT4 port: grid > 6 cars: the tables have six rows (gt4_grid_row: a player past the sixth takes the last) */
             if (idx < 0) continue;
             func_005A609C(self + (idx << 7) + 4, func_00445450(car->x));

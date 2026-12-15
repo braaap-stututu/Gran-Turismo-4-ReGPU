@@ -18,7 +18,9 @@
 //
 // GT4_WHEEL_FAKE = "t:steer,throttle,brake;..." scripts a wheel instead (from t seconds after the first
 // read; steer -1..1, pedals 0..1); its keyboard bindings still apply (GT4_INPUT's #KEY presses), for
-// tests without one. GT4_WHEEL_TRACE=1 logs every effect update and every change of the inputs.
+// tests without one. GT4_WHEEL_FAKE_AXES = "t:x,y,z,rx,ry,rz,s0,s1;..." scripts a DirectInput wheel instead
+// (its raw axes, -32768..32767, from t seconds after it is first read; here and in --wheel-watch), for
+// tests of how the axes are read. GT4_WHEEL_TRACE=1 logs every effect update and every change of the inputs.
 #define DIRECTINPUT_VERSION 0x0800
 #include <windows.h>
 #include <dinput.h>
@@ -74,6 +76,7 @@ constexpr int kDfpBit[] = { 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 constexpr Target kDefaultButtons[] = { tCross, tSquare, tCircle, tTriangle, tR1, tL1, tR2, tL2, tSelect, tStart, tR3, tL3 };
 
 const int kAxisOfs[8] = { DIJOFS_X, DIJOFS_Y, DIJOFS_Z, DIJOFS_RX, DIJOFS_RY, DIJOFS_RZ, DIJOFS_SLIDER(0), DIJOFS_SLIDER(1) };
+constexpr int32_t kUnreported = 256; // an axis this near the centre may not have been reported yet (SettleRest)
 const char* const kAxisNames[8] = { "x", "y", "z", "rx", "ry", "rz", "s0", "s1" };
 
 struct Source
@@ -103,8 +106,6 @@ struct Axis
 {
     int offset = -1; // into DIJOYSTATE2
     int sign = 0;    // +1 / -1: the way pressed; 0: away from the rest
-    bool rested = false;
-    int32_t rest = 0;
 };
 
 struct Fake
@@ -128,9 +129,9 @@ struct Device
     bool wheel = false;  // the one GT4 drives with (steering, force feedback)
     bool ffb = false, acquired = false, levelSet = false, ok = false;
     DIJOYSTATE2 s{};
-    int32_t rest[8] = {};
-    bool reported[8] = {};
-    Clock::time_point opened{};
+    // where each axis rests (SettleRest)
+    int32_t rest[8] = {}, first[8] = {};
+    bool moved[8] = {}, seen = false, reported = false;
     uint32_t axes = 0; // which of kAxisOfs it has (bit n)
     int buttons = 0, povs = 0;
 };
@@ -200,25 +201,26 @@ int32_t AxisAt(const DIJOYSTATE2& s, int offset)
     return offset < 0 ? 0 : *reinterpret_cast<const LONG*>(reinterpret_cast<const uint8_t*>(&s) + offset);
 }
 
-// a gt4.ini pedal 0..1 pressed: from where it rested at the first sample towards the far end, or the
-// way its sign says
-float Pedal(const DIJOYSTATE2& s, Axis& a)
+// how far a pedal or lever is pressed, 0..1: either way from its rest, so none needs reversing. A pedal
+// resting at an end has the whole range to go, a centred axis half.
+float FromRest(int32_t v, int32_t rest)
 {
-    if (a.offset < 0)
+    const float span = std::abs(rest) > 16384 ? 65535.0f : 32767.0f;
+    return std::clamp(float(std::abs(v - rest)) / span, 0.0f, 1.0f);
+}
+
+// a gt4.ini pedal 0..1 pressed: from its rest, or the way its sign says
+float Pedal(const Device& d, const Axis& a)
+{
+    const int i = int(std::find(std::begin(kAxisOfs), std::end(kAxisOfs), a.offset) - std::begin(kAxisOfs));
+    if (a.offset < 0 || i >= 8)
         return 0.0f;
-    const int32_t v = AxisAt(s, a.offset);
-    if (!a.rested)
-        a.rest = v, a.rested = true;
-    float f;
-    if (a.sign)
-        f = (float(v) * a.sign + 32768.0f) / 65535.0f;
-    else
-    {
-        const bool down = a.rest > 0; // resting high: pressing lowers it
-        const float from = float(a.rest), to = down ? -32768.0f : 32767.0f;
-        f = std::fabs(to - from) < 1.0f ? 0.0f : (float(v) - from) / (to - from);
-    }
-    return std::clamp(f, 0.0f, 1.0f);
+    const int32_t v = AxisAt(d.s, a.offset);
+    if (!a.sign)
+        return FromRest(v, d.rest[i]);
+    if (!d.moved[i] && std::abs(v) <= kUnreported)
+        return 0.0f; // not reported yet, rather than half pressed
+    return std::clamp((float(v) * a.sign + 32768.0f) / 65535.0f, 0.0f, 1.0f);
 }
 
 std::string Narrow(const wchar_t* w)
@@ -243,6 +245,49 @@ std::vector<DIDEVICEINSTANCEW> Enumerate(IDirectInput8W* di, DWORD flags)
 
 bool IsXInput(uint16_t vid) { return vid == 0x045E; } // Microsoft's pads: the port reads them through XInput
 
+// GT4_WHEEL_FAKE_AXES: the scripted wheel, a Logitech G920 by its ids
+struct RawStep
+{
+    double t;
+    LONG a[8];
+};
+
+const std::vector<RawStep>& RawScript()
+{
+    static const std::vector<RawStep> script = [] {
+        std::vector<RawStep> out;
+        const char* c = getenv("GT4_WHEEL_FAKE_AXES");
+        while (c && *c)
+        {
+            RawStep r{};
+            char* end;
+            r.t = std::strtod(c, &end);
+            if (*end != ':')
+                break;
+            for (int i = 0; i < 8 && (*end == ':' || *end == ','); i++)
+                r.a[i] = std::strtol(end + 1, &end, 10);
+            out.push_back(r);
+            if (*end != ';')
+                break;
+            c = end + 1;
+        }
+        return out;
+    }();
+    return script;
+}
+
+void RawState(DIJOYSTATE2& s)
+{
+    static const Clock::time_point start = Clock::now();
+    const double t = std::chrono::duration<double>(Clock::now() - start).count();
+    s = DIJOYSTATE2{};
+    std::fill(std::begin(s.rgdwPOV), std::end(s.rgdwPOV), DWORD(-1));
+    for (const RawStep& r : RawScript())
+        if (r.t <= t)
+            for (int i = 0; i < 8; i++)
+                *reinterpret_cast<LONG*>(reinterpret_cast<uint8_t*>(&s) + kAxisOfs[i]) = r.a[i];
+}
+
 // The game controllers DirectInput lists, named as wheel_bindings.ini names them: the same rule here, in
 // the game and in the launcher's watch (both are this code), so a binding finds its device again.
 std::vector<DevInfo> ListDevices(IDirectInput8W* di)
@@ -266,6 +311,14 @@ std::vector<DevInfo> ListDevices(IDirectInput8W* di)
         wsprintfA(id, same ? "%04x%04x#%d" : "%04x%04x", i.vid, i.pid, same);
         i.id = id;
         out.push_back(i);
+    }
+    if (!RawScript().empty())
+    {
+        DevInfo i;
+        i.id = "fake", i.name = "Scripted wheel (GT4_WHEEL_FAKE_AXES)";
+        i.vid = 0x046D, i.pid = 0xC262;
+        i.driving = true;
+        out.insert(out.begin(), i);
     }
     return out;
 }
@@ -387,6 +440,12 @@ bool OpenDevice(const DevInfo& info, bool wheel)
     Device d;
     d.info = info;
     d.wheel = wheel;
+    if (info.id == "fake")
+    {
+        d.axes = 0xFF, d.acquired = true; // no DirectInput device behind it
+        g.devs.push_back(d);
+        return true;
+    }
     if (FAILED(g.di->CreateDevice(info.instance, &d.dev, nullptr)) || FAILED(d.dev->SetDataFormat(&c_dfDIJoystick2)))
     {
         Log("wheel: could not open '%s'", info.name.c_str());
@@ -409,7 +468,6 @@ bool OpenDevice(const DevInfo& info, bool wheel)
         if (SUCCEEDED(d.dev->GetObjectInfo(&oi, DWORD(kAxisOfs[i]), DIPH_BYOFFSET)))
             d.axes |= 1u << i;
     }
-    d.opened = Clock::now();
     g.devs.push_back(d);
     return true;
 }
@@ -519,6 +577,7 @@ bool Acquire(Device& d)
     if (FAILED(d.dev->Acquire()))
         return false;
     d.acquired = true;
+    d.seen = d.reported = false; // and nothing is reported again until it moves
     if (d.wheel)
         // effects do not survive losing the device: send them again
         for (Wheel::Fx& f : g.fx)
@@ -531,22 +590,46 @@ bool Acquire(Device& d)
     return true;
 }
 
-// A bound axis's rest: it follows the axis until the device has reported it (a wheel base can take
-// seconds after it opens; a value of exactly 0 is taken as not yet reported, for 3 s), and moves out
-// when a pedal pressed at the start is let go. As the PGR4 and FM2 ports (input/wheel.cpp SettleRest).
+// Where each axis rests. DirectInput reads an axis as its centre until the device has reported it, and a
+// wheel reports only when something on it moves: a Logitech G920 left alone reads 0 on its pedals for as
+// long as nobody touches it, then jumps to their real rest at an end. So the first value stands only
+// until the axis moves, and a first move that is such a jump gives the rest. (Taking 0 for the rest, as
+// this did after 3 s, left both pedals floored for good.) A pedal held down at the start has its rest
+// move out as it is let go.
 void SettleRest(Device& d)
 {
-    const bool early = Clock::now() - d.opened < std::chrono::seconds(3);
+    int32_t v[8];
+    for (int i = 0; i < 8; i++)
+        v[i] = AxisAt(d.s, kAxisOfs[i]);
+    if (!d.seen)
+    {
+        std::copy(std::begin(v), std::end(v), d.first);
+        std::copy(std::begin(v), std::end(v), d.rest);
+        std::fill(std::begin(d.moved), std::end(d.moved), false);
+        d.seen = true;
+        return;
+    }
+    const bool report = !d.reported && std::memcmp(v, d.first, sizeof v) != 0; // the device's first
+    d.reported |= report;
     for (int i = 0; i < 8; i++)
     {
-        const int32_t v = AxisAt(d.s, kAxisOfs[i]);
-        if (!d.reported[i])
+        if (!d.moved[i])
         {
-            d.rest[i] = v;
-            d.reported[i] = v != 0 || !early;
+            if (v[i] == d.first[i])
+                continue;
+            d.moved[i] = true;
+            const int32_t from = d.first[i];
+            if (std::abs(from) <= kUnreported)
+            {
+                if (report || std::abs(v[i] - from) > 4096)
+                    d.rest[i] = v[i];
+            }
+            // a driver that starts them at the other end instead: only the first report can cross over at once
+            else if (report && std::abs(from) > 28000 && std::abs(v[i]) > 28000 && (v[i] > 0) != (from > 0))
+                d.rest[i] = v[i];
         }
-        else if (std::abs(d.rest[i]) > 4096 && (v > 0) == (d.rest[i] > 0) && std::abs(v) > std::abs(d.rest[i]) + 256)
-            d.rest[i] = v;
+        else if (std::abs(d.rest[i]) > 4096 && (v[i] > 0) == (d.rest[i] > 0) && std::abs(v[i]) > std::abs(d.rest[i]))
+            d.rest[i] = v[i];
     }
 }
 
@@ -555,8 +638,11 @@ void PollDevice(Device& d)
     d.ok = false;
     if (!Acquire(d))
         return;
-    d.dev->Poll();
-    const HRESULT hr = d.dev->GetDeviceState(sizeof d.s, &d.s);
+    HRESULT hr = DI_OK;
+    if (d.dev)
+        d.dev->Poll(), hr = d.dev->GetDeviceState(sizeof d.s, &d.s);
+    else
+        RawState(d.s);
     if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED)
     {
         d.acquired = false;
@@ -611,11 +697,7 @@ float Value(const Source& s, bool centred)
         const int32_t v = AxisAt(d.s, kAxisOfs[s.index]);
         if (centred)
             return std::clamp(float(v) / 32767.0f, -1.0f, 1.0f) * (s.reversed ? -1.0f : 1.0f);
-        // pressed from its rest: a pedal resting at an end has the whole range to go, a centred axis half
-        const int32_t rest = d.rest[s.index];
-        const float span = std::abs(rest) > 16384 ? 65535.0f : 32767.0f;
-        // either way from the rest, so a pedal needs no reversing ("-" is for steering)
-        return std::clamp(float(std::abs(v - rest)) / span, 0.0f, 1.0f);
+        return FromRest(v, d.rest[s.index]); // ("-" is for steering)
     }
     }
     return 0.0f;
@@ -736,6 +818,8 @@ bool Params(const Effect& e, GUID& guid, DICONSTANTFORCE& cf, DICONDITION& cond,
     return false;
 }
 
+std::atomic<bool> g_resend{ false }; // WheelSettingsChanged
+
 // GT4's effects as they stand, taken under the lock; the DirectInput calls (which can wait on the
 // wheel's USB) happen after, on this thread only
 void ApplyEffects()
@@ -745,9 +829,17 @@ void ApplyEffects()
     Device& w = g.devs[g.wheel];
     if (!w.ffb || !w.acquired)
         return;
+    const bool resend = g_resend.exchange(false);
+    if (resend)
+    {
+        DIPROPDWORD gain{ { sizeof(DIPROPDWORD), sizeof(DIPROPHEADER), 0, DIPH_DEVICE }, DWORD(GetSettings().wheel.gain * 100.0f) };
+        w.dev->SetProperty(DIPROP_FFGAIN, &gain.diph);
+    }
     Effect snap[kMaxEffects];
     {
         std::lock_guard<std::mutex> l(g.lock);
+        for (Effect& e : g.effects)
+            e.dirty |= resend;
         for (int i = 0; i < kMaxEffects; i++)
             snap[i] = g.effects[i], g.effects[i].dirty = false;
     }
@@ -798,7 +890,8 @@ void TraceInput(const WheelInput& in)
     static bool first = true;
     if (!Trace())
         return;
-    if (first || in.buttons != last.buttons || in.hat != last.hat || in.gear != last.gear || (in.handbrake >= 0.5f) != (last.handbrake >= 0.5f))
+    if (first || in.buttons != last.buttons || in.hat != last.hat || in.gear != last.gear || (in.handbrake >= 0.5f) != (last.handbrake >= 0.5f) ||
+        in.throttle / 16384 != last.throttle / 16384 || in.brake / 16384 != last.brake / 16384)
         Log("wheel: buttons %08X hat %u gear %d handbrake %.2f steer %d throttle %u brake %u", in.buttons, in.hat, in.gear, in.handbrake, in.steer, in.throttle, in.brake);
     last = in, first = false;
 }
@@ -823,13 +916,13 @@ void Poll()
     steer *= ws.rotation / 900.0f; // the driver's lock onto the Driving Force Pro's 900 degrees
     steer += KeySteer();
     in.steer = int16_t(std::lround(std::clamp(steer, -1.0f, 1.0f) * 32767.0f));
-    auto pedal = [&](Target t, Axis& a) {
-        const float f = !g.bound[t].empty() ? Bound(t) : w ? Pedal(w->s, a) : 0.0f;
+    auto pedal = [&](Target t, const Axis& a) {
+        const float f = !g.bound[t].empty() ? Bound(t) : w ? Pedal(*w, a) : 0.0f;
         return uint16_t(std::clamp(f, 0.0f, 1.0f) * 65535.0f + 0.5f);
     };
     in.throttle = pedal(tThrottle, g.throttle);
     in.brake = pedal(tBrake, g.brake);
-    in.clutch = w ? uint16_t(Pedal(w->s, g.clutch) * 65535.0f + 0.5f) : 0;
+    in.clutch = w ? uint16_t(Pedal(*w, g.clutch) * 65535.0f + 0.5f) : 0;
     Buttons(in);
     TraceInput(in);
     {
@@ -1070,6 +1163,8 @@ void WheelEffectRun(int id, bool on)
     }
 }
 
+void WheelSettingsChanged() { g_resend = true; }
+
 void WheelEffectDestroy(int id)
 {
     if (id < 0 || id >= kMaxEffects)
@@ -1137,7 +1232,7 @@ int WheelProbe(const wchar_t* file, double seconds)
     json += "]";
     if (g.di)
         g.di->Release(), g.di = nullptr;
-    if (seconds > 0 && Open() && g.wheel >= 0)
+    if (seconds > 0 && Open() && g.wheel >= 0 && g.devs[g.wheel].dev)
     {
         Device& w = g.devs[g.wheel];
         // no game window here: a hidden one of our own for DirectInput
@@ -1197,7 +1292,7 @@ int WheelWatch()
         const std::string l = line + "\n";
         return WriteFile(out, l.data(), DWORD(l.size()), &wrote, nullptr) && wrote == l.size();
     };
-    Clock::time_point listed{};
+    Clock::time_point listed{}, wrote{};
     for (;;)
     {
         const auto now = Clock::now();
@@ -1209,14 +1304,16 @@ int WheelWatch()
             for (size_t i = g.devs.size(); i-- > 0;)
                 if (std::none_of(list.begin(), list.end(), [&](const DevInfo& d) { return d.instance == g.devs[i].info.instance && d.id == g.devs[i].info.id; }))
                 {
-                    g.devs[i].dev->Unacquire(), g.devs[i].dev->Release();
+                    if (g.devs[i].dev)
+                        g.devs[i].dev->Unacquire(), g.devs[i].dev->Release();
                     g.devs.erase(g.devs.begin() + std::ptrdiff_t(i));
                 }
             for (const DevInfo& d : list)
                 if (std::none_of(g.devs.begin(), g.devs.end(), [&](const Device& o) { return o.info.instance == d.instance && o.info.id == d.id; }) && OpenDevice(d, false))
                 {
                     Device& o = g.devs.back();
-                    o.dev->SetCooperativeLevel(hwnd, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+                    if (o.dev)
+                        o.dev->SetCooperativeLevel(hwnd, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
                     o.levelSet = true;
                 }
             std::string json = "{\"devices\":[";
@@ -1228,23 +1325,28 @@ int WheelWatch()
             if (!write(json + "]}"))
                 break;
         }
+        // read as often as the game does, for the rests; written about 30 times a second
+        for (Device& d : g.devs)
+            PollDevice(d);
+        if (now - wrote < std::chrono::milliseconds(33))
+        {
+            Sleep(2);
+            continue;
+        }
+        wrote = now;
         std::string json = "{\"state\":{";
         bool first = true;
         for (Device& d : g.devs)
         {
-            if (!d.acquired && SUCCEEDED(d.dev->Acquire()))
-                d.acquired = true;
-            d.dev->Poll();
-            const HRESULT hr = d.dev->GetDeviceState(sizeof d.s, &d.s);
-            if (FAILED(hr))
-            {
-                d.acquired = false;
+            if (!d.ok)
                 continue;
-            }
             json += std::string(first ? "" : ",") + JsonString(d.info.id) + ":{\"a\":[";
             first = false;
             for (int i = 0; i < 8; i++)
                 json += std::string(i ? "," : "") + std::to_string(AxisAt(d.s, kAxisOfs[i]));
+            json += "],\"r\":[";
+            for (int i = 0; i < 8; i++)
+                json += std::string(i ? "," : "") + std::to_string(d.rest[i]);
             json += "],\"b\":\"";
             for (int i = 0; i < d.buttons; i++)
                 json += (d.s.rgbButtons[i] & 0x80) ? '1' : '0';
@@ -1258,7 +1360,6 @@ int WheelWatch()
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE))
             DispatchMessageW(&m);
-        Sleep(33);
     }
     DestroyWindow(hwnd);
     return 0;

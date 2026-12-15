@@ -23,7 +23,8 @@ public static class Saves
     /// <summary>A card. Active: GT4 plays it. SpecII: it has a Spec II save. SpecIIActive: Spec II plays it.</summary>
     public sealed record Card(string Name, long Bytes, DateTime? LastSaved, bool Active, bool Gt4, string[] Saves,
         // (named for the page as written: camelCase would make them specII, specIIActive)
-        [property: JsonPropertyName("specii")] bool SpecII = false, [property: JsonPropertyName("speciiActive")] bool SpecIIActive = false);
+        [property: JsonPropertyName("specii")] bool SpecII = false, [property: JsonPropertyName("speciiActive")] bool SpecIIActive = false,
+        Cheats? Cheats = null);
     public sealed record Backup(string File, string Card, long Bytes, DateTime Made, string Tag);
 
     public static string ActiveName => string.IsNullOrWhiteSpace(GameSettings.Load().MemoryCard) ? Default : GameSettings.Load().MemoryCard;
@@ -57,6 +58,7 @@ public static class Saves
         DateTime? last = null;
         foreach (var f in d.EnumerateFiles("*", SearchOption.AllDirectories))
         {
+            if (f.Name == Cheats.FileName) continue; // the launcher's, not a save
             bytes += f.Length;
             if (last is null || f.LastWriteTime > last) last = f.LastWriteTime;
         }
@@ -65,7 +67,7 @@ public static class Saves
             + (string.Equals(s.Name, SpecIISave, StringComparison.OrdinalIgnoreCase) ? " (Spec II)" : "")).ToArray();
         var gt4 = File.Exists(Path.Combine(d.FullName, Gt4Save, Gt4Save));
         var specii = Directory.Exists(Path.Combine(d.FullName, SpecIISave));
-        return new Card(d.Name, bytes, last, active, gt4, saves, specii, specActive);
+        return new Card(d.Name, bytes, last, active, gt4, saves, specii, specActive, Cheats.Load(d.FullName));
     }
 
     /// <summary>A save's title from its icon.sys (Shift-JIS, often full-width letters), on one line.</summary>
@@ -151,6 +153,14 @@ public static class Saves
         name = Clean(name);
         if (!Directory.Exists(Path.Combine(Root, name)) && name != GT4Launcher.SpecII.DefaultCard) throw new ArgumentException($"There's no card called {name}.");
         GT4Launcher.SpecII.SetCard(name);
+    }
+
+    /// <summary>A card's cheats, from the next start of the game that plays it.</summary>
+    public static void SetCheats(string name, Cheats cheats)
+    {
+        name = Clean(name);
+        if (!List().Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase))) throw new ArgumentException($"There's no card called {name}.");
+        cheats.Save(Path.Combine(Root, name)); // (made here when the game hasn't yet)
     }
 
     public static string Create(string name)
@@ -579,5 +589,40 @@ public static class Ps2Save
             ms.Write(new byte[(1024 - data.Length % 1024) % 1024]);
         }
         return ms.ToArray();
+    }
+}
+
+/// <summary>A memory card's cheats: cheats.ini in its folder, read by the game as it starts (src/hal/cheats.cpp). They
+/// are undone when turned off: the save's own money, licences and Arcade unlocks are back.</summary>
+public sealed class Cheats
+{
+    public const string FileName = "cheats.ini";
+    public bool Money { get; set; }
+    public bool Licenses { get; set; }
+    public bool Arcade { get; set; }
+
+    public static Cheats Load(string card)
+    {
+        var c = new Cheats();
+        var file = Path.Combine(card, FileName);
+        if (!File.Exists(file)) return c;
+        foreach (var line in File.ReadAllLines(file))
+        {
+            var kv = line.Split('=', 2, StringSplitOptions.TrimEntries);
+            if (kv.Length != 2) continue;
+            var on = kv[1] == "1";
+            if (kv[0] == "infinite_money") c.Money = on;
+            else if (kv[0] == "all_licenses") c.Licenses = on;
+            else if (kv[0] == "arcade_unlock") c.Arcade = on;
+        }
+        return c;
+    }
+
+    public void Save(string card)
+    {
+        var file = Path.Combine(card, FileName);
+        if (!Money && !Licenses && !Arcade) { if (File.Exists(file)) File.Delete(file); return; }
+        Directory.CreateDirectory(card);
+        File.WriteAllText(file, $"[cheats]\r\ninfinite_money={(Money ? 1 : 0)}\r\nall_licenses={(Licenses ? 1 : 0)}\r\narcade_unlock={(Arcade ? 1 : 0)}\r\n");
     }
 }
