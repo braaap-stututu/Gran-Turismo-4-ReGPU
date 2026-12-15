@@ -23,6 +23,10 @@
 #include "hal/memory.h"
 #include "host/log.h"
 
+#if GT4_SPECII
+extern "C" uint8_t* gt4s_low_ram(uint32_t pa); // src/specii/rt/interp.c
+#endif
+
 namespace
 {
 constexpr uint32_t kChannelBase[10] = { 0x10008000, 0x10009000, 0x1000A000, 0x1000B000, 0x1000B400,
@@ -37,6 +41,12 @@ const uint8_t* Source(uint32_t address, bool spr)
     if (spr || (address & 0x70000000) == 0x70000000)
         return reinterpret_cast<const uint8_t*>(uintptr_t(hal::kScratchpad + (address & 0x3FF0)));
     address = hal::RamPhys(address) & ~15u;
+#if GT4_SPECII
+    // The RAM below the executable (0x80000-0xFFFFF), which Spec II leaves free: the Rygar Edition's
+    // headlights keep their GIF packets there. The interpreter, which runs a mod's code, holds it.
+    if (const uint8_t* low = gt4s_low_ram(address))
+        return low;
+#endif
     if (address < hal::kRamFirst)
         return nullptr; // the code region: never a DMA source in this build
     return reinterpret_cast<const uint8_t*>(uintptr_t(address));
