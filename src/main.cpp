@@ -21,6 +21,7 @@
 #include "disc/iso9660.h"
 #include "host/gs_renderer.h"
 #include "hal/disc_volume.h"
+#include "hal/chase_camera.h"
 #include "hal/dmac.h"
 #include "hal/gs.h"
 #include "hal/mp3_music.h"
@@ -1268,6 +1269,10 @@ int wmain(int argc, wchar_t** argv)
     {
         const char* e = getenv("GT4_PACK_DIR"); // test runs: another folder of texture packs
         hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
+    }
+    {
+        const char* e = getenv("GT4_CAMERAS"); // test runs: another cameras file
+        ChaseCamerasFile(e && *e ? std::filesystem::path(e) : ExeDir() / "cameras.ini");
     }
 #ifndef GT4_SPECII // the folder beside the exe holds GT4's files, not Spec II's
     {

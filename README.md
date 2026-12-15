@@ -110,6 +110,8 @@ What works:
 - **GT3 camera:** GT4's own chase view follows the car as loosely as Gran Turismo 3's did, so the car turns in front of
   the camera in corners. By [Silent](https://github.com/CookiePLMonster). Off by default; switch it on in the launcher
   (Enhancements, Racing) or on the game's own Options screen (ReGPU, Cameras).
+- **Your own race cameras:** views you place off the car in a `cameras.ini` (helicopter, wheel, bumper looking back,
+  whatever you like), added to the change-view cycle after the chase views. See [Your own cameras](#your-own-cameras).
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off
   by default, on the launcher's Enhancements tab. Not in Spec II yet.
 - **Look around** in races with the right stick.
@@ -200,7 +202,8 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   ([third_party/regpu](third_party/regpu)).
 - **[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)** (MIT), the engine of
   [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design,
-  how PCSX2 names the pictures of a texture pack, and what the DualSense's triggers do
+  how PCSX2 names the pictures of a texture pack, what the DualSense's triggers do, and the idea and settings of
+  your own race cameras
   ([third_party/gt3-revisited](third_party/gt3-revisited)).
 - **[Console Cheat Codes](https://github.com/CookiePLMonster/Console-Cheat-Codes)** by Silent (Adrian Zdanowicz, MIT):
   the GT3 camera's values ([third_party/silent-cheats](third_party/silent-cheats)).
@@ -352,6 +355,16 @@ The steering wheel's keys (the launcher's Wheel tab writes them):
 | `ffb_invert` | `false` | true, false | the road and tyre forces push the other way (for a wheel that pulls the wrong way) |
 
 Wheel, pedal, shifter and handbrake bindings are in `wheel_bindings.ini`, beside `gt4.ini`.
+
+### Your own cameras
+
+Race cameras of your own go in `cameras.ini` beside `gt4pc.exe`: copy
+[cameras.ini.example](cameras.ini.example) (in `docs` in a release) and edit it. Change view goes through GT4's
+views as before; after GT4's chase view (and the Ultracam) come your cameras in the file's order. Each one is a
+`[camera]` section: a mount (`follow`: behind the car, level, eased after its heading; `body`: fixed to the car,
+pitching and rolling with it), the eye's place from the car's middle in metres (`x` right, `y` up, `z` back), the
+view's `yaw`, `pitch` and `roll` in degrees, and its `fov`. The game reads the file again when it changes, so you
+can edit a camera with a race running. The idea comes from GT3 Revisited's race cameras.
 
 ### Controls
 
