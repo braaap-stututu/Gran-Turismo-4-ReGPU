@@ -388,8 +388,18 @@ int Pdi(uint32_t fno, void* send, uint32_t ssize, void* recv, uint32_t rsize)
     }
     return 0;
 }
-int PdiEvents(uint32_t, void*, uint32_t, void* recv, uint32_t rsize)
+// The game's one call hands over the address of a block this module keeps up to date in its memory:
+//   +0 u32 the clock, seconds since 1 January 2000, in the console's local time; +8, +0xC disc error counts (0 here).
+// Every date the game stamps starts from it, and some of its random seeds.
+std::atomic<uint32_t> g_pdiBlock{ 0 };
+
+int PdiEvents(uint32_t, void* send, uint32_t ssize, void* recv, uint32_t rsize)
 {
+    if (send && ssize >= 4)
+    {
+        g_pdiBlock = *static_cast<const uint32_t*>(send);
+        hal::PdiClock();
+    }
     if (recv && rsize)
         memset(recv, 0, rsize);
     return 0;
@@ -882,6 +892,30 @@ int Mpg1(uint32_t fno, void* send, uint32_t ssize, void* recv, uint32_t rsize)
 }
 namespace hal
 {
+// The PC's local time. A PS2's own clock runs on Japanese time and the game adds the zone from the console's
+// settings; GetOsdConfigParam in kernel.cpp gives it the one that adds nothing.
+// GT4_CLOCK=n holds it at n, for runs to compare (the game seeds some of its random numbers from it).
+void PdiClock()
+{
+    const uint32_t block = g_pdiBlock;
+    if (!block)
+        return;
+    static const char* const fixed = getenv("GT4_CLOCK");
+    uint32_t now;
+    if (fixed)
+        now = uint32_t(strtoul(fixed, nullptr, 10));
+    else
+    {
+        SYSTEMTIME local;
+        FILETIME ft;
+        GetLocalTime(&local);
+        SystemTimeToFileTime(&local, &ft);
+        const uint64_t seconds = (uint64_t(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) / 10000000; // from 1601
+        now = uint32_t(seconds - 12591158400ull);
+    }
+    memcpy(Ee(block), &now, 4);
+}
+
 void PdiInit()
 {
     RegisterRpcServer(0x4D504731, Mpg1);

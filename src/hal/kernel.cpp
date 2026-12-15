@@ -457,6 +457,8 @@ DWORD WINAPI TimerThread(void*)
                     _InterlockedOr(csr, 0x8), _InterlockedAnd(csr, ~0x2000L);
             }
             hal::GsEndFrame();
+            if ((g_vsyncs & 15) == 0)
+                hal::PdiClock();
             causes |= (1u << kIntcVblankStart) | (1u << kIntcVblankEnd);
         }
         if (g_current == 0)
@@ -1017,7 +1019,16 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         p->option = it->second.option;
         return a0;
     }
-    case 0x4A: case 0x4B: return 0; // Set/GetOsdConfigParam (GetOsdConfigParam fills a zeroed config)
+    case 0x4A: return 0; // SetOsdConfigParam
+    // GetOsdConfigParam(config): the console's settings. Left unwritten, the game read its stack for them: the
+    // dates then moved by any number of hours. An English console, 4:3, 540 minutes ahead of GMT, which is
+    // the console clock's own zone: the game adds nothing to the time it is given (see PdiClock)
+    case 0x4B:
+        *Guest<uint32_t>(uint32_t(a0)) = 1u << 4 | 1u << 13 | 1u << 16 | 540u << 21; // not Japanese, version 1, English
+        return 0;
+    case 0x6F: // GetOsdConfigParam2(config, size, offset): daylight saving off, 24 hours, year first
+        memset(Guest<uint8_t>(uint32_t(a0)), 0, size_t(a1));
+        return 0;
     case 0x5C: return SetHandlerEnabled(g_intc, a1, true);  // EnableIntcHandler(cause, id)
     case 0x5D: return SetHandlerEnabled(g_intc, a1, false);
     case 0x5E: return SetHandlerEnabled(g_dmac, a1, true);
