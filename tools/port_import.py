@@ -526,12 +526,23 @@ def name_lone_function(text, rel, stats):
     return f"#define {names.pop()} {stem}\n" + text
 
 
+# The files under libstream/ that are not the iostream library: their `long` is the EE's 64-bit one.
+# Cut to 32 bits, the clock -> date conversion gave wrong dates, strtod lost digits past the ninth, and
+# the sound and movie structs below had every field after the `long` in the wrong place.
+LIBSTREAM_LONG64 = {
+    "func_00579BA0", "func_00579BD8",                   # date <-> seconds
+    "func_0057ADE0",                                    # bit writer (replay control records)
+    "func_0057ECD0",                                    # strtod
+    "func_00553E38", "func_0055A748", "func_0055A790",  # movie and sound structs
+}
+
+
 def transform(text, is_c, rel=""):
     stats = {"label": 0, "mips": 0, "libc-decl": 0, "long": 0}
     # libstream (gcc's iostream library) overloads on long and long long separately: on the EE
     # they are distinct 64-bit types with distinct functions, which one x86 type cannot keep
     # apart. Its sources keep a 32-bit `long`; the struct typedefs come from the rewritten headers.
-    if not rel.startswith("libstream/"):
+    if not rel.startswith("libstream/") or rel.split("/")[-1].split(".")[0] in LIBSTREAM_LONG64:
         text, stats["long"] = rewrite_long(text)
     else:
         # libstream's own 64-bit names (the inflate bit buffer) still need 64 bits

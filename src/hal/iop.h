@@ -35,6 +35,7 @@ void PadInit(); // src/hal/iop_pad.cpp
 void PadStop(); // the same: the controller's motors still and triggers free, before the process ends
 int LgDevRpc(uint32_t fno, void* send, uint32_t ssize, void* recv, uint32_t rsize); // src/hal/iop_lgdev.cpp
 void PdiInit(); // src/hal/iop_cdvd.cpp
+void PdiClock(); // the same: the clock in the game's memory, kept up to date from the VBLANK thread
 void McInit(); // src/hal/iop_mc.cpp
 void SoundInit(); // src/hal/iop_sound.cpp
 void BgmInit(); // src/hal/iop_bgm.cpp

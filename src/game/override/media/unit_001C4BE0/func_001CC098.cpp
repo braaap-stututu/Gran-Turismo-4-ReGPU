@@ -2,7 +2,7 @@ struct Tm { unsigned short year; unsigned char month, day, hour, min, sec, pad; 
 struct Stamp { unsigned char flag, sec, min, hour, day, month; unsigned short year; } __attribute__((aligned(8)));
 struct Obj { int m0, m4; Stamp now; Stamp saved; char pad[0x48 - 0x18]; unsigned short flags; };
 extern "C" long long func_00548918(...);
-extern "C" void func_00579BD8(Tm *, int);
+extern "C" void func_00579BD8(Tm *, long long); /* GT4 port: the time is 64 bits (it does not fit in 32) */
 extern "C" void *func_005A48D8(void *, int, unsigned int);
 
 extern "C" void func_001CC098(Obj *o)

@@ -1,6 +1,6 @@
 /* compiler: ee-gcc2.96-no-strict-aliasing */
 struct Vec { float x,y,z; };
-struct Range { int a,b; };
+struct Range { int a,b,c; }; /* GT4 port: three words are written */
 extern char D_006AB1F0[];
 extern "C" void func_0045B4D8(Range *, void *, void *);
 extern "C" void GT4Model__BinStreamWriter__write8u(void *, int);
