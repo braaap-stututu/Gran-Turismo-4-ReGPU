@@ -53,13 +53,13 @@ typedef vector<Elem, PlainAlloc40<Elem> > Vec;
 
 extern "C" unsigned int func_00575D00(...);
 extern "C" void func_005CD968(Vec *);
-/* Note that the constructor's setup reads the fields before setting them: bytes() is computed
-   from uninitialised values, as in the original, so the old size is effectively arbitrary. */
+/* The original constructor's setup reads the fields before anything sets them. GT4 port: they start
+   at 0; the compiler took the uninitialised read as "never happens" and dropped the whole function. */
 struct Image { ~Image() {} /* GT4 port: a memory return, as g++ 2.96 makes any class with a constructor */
     Vec pixels;
     int width, height, depth, layers, bytesPerPixel;
     float scale;
-    Image(int w, int h, int d, int l, int b) { setup(w, h, d, l, b); }
+    Image(int w, int h, int d, int l, int b) : width(0), height(0), depth(0), layers(0), bytesPerPixel(0) { setup(w, h, d, l, b); }
     void clear() { func_005CD968(&pixels); width = 0; height = 0; }
     unsigned int pitch() const { return width * bytesPerPixel; }
     unsigned int bytes() const { return pitch() * height * (depth * layers); }

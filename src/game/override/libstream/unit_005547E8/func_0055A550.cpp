@@ -25,9 +25,8 @@ extern "C" void func_0055C9A0(s32, void *, void *, void *, s32);
 extern "C" void func_00576140(void *);
 
 extern "C" void func_0055A550(s32 *arg0, void *arg1) {
-    s32 buf0[4];
-    s32 buf1[4 * 2]; /* one buffer: the decomp split it into 2 pieces */
-    s32 buf3[4];
+    s32 buf0[16]; /* GT4 port: one 0x38-byte VoiceFilter; the decomp split it */
+    s32 *buf1 = buf0 + 4, *buf3 = buf0 + 12;
     char *v_s2;
     v_s2 = (char *)&D_00655340;
     func_00576100(v_s2);
