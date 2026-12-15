@@ -71,11 +71,11 @@ public sealed class Bridge
             case "disc.pick":
                 {
                     var files = await _window.ShowOpenFileAsync("Choose your Gran Turismo 4 disc image", null, false,
-                        [("PS2 disc images", ["*.iso", "*.bin", "*.img"]), ("All files", ["*.*"])]);
+                        [("PS2 disc images", ["*.iso", "*.chd", "*.bin", "*.img"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return State();
                     var file = files[0];
                     if (file.Contains('#')) throw new ArgumentException("The game can't read a path with # in it: move or rename the image.");
-                    if (!Game.IsDiscImage(file)) throw new ArgumentException($"{Path.GetFileName(file)} isn't a PS2 DVD image (an .iso of the disc).");
+                    if (!Game.IsDiscImage(file)) throw new ArgumentException($"{Path.GetFileName(file)} isn't a PS2 DVD image (an .iso of the disc, or a .chd).");
                     var s = GameSettings.Load();
                     s.Disc = file;
                     s.Save();

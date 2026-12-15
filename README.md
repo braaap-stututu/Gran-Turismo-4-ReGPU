@@ -11,7 +11,8 @@ renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also r
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
 
-> **No game data is included.** You need your own Gran Turismo 4 disc, as an `.iso` image. The port reads
+> **No game data is included.** You need your own Gran Turismo 4 disc, as an `.iso` image (or a `.chd` made
+> from it). The port reads
 > everything (code tables, cars, tracks, sound, music) from it while it runs.
 >
 > An independent project, not affiliated with or endorsed by Sony Interactive Entertainment, Polyphony Digital
@@ -206,6 +207,8 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 - [PCSX2](https://pcsx2.net/): the reference the picture and sound were checked against. No PCSX2 code is
   used.
 - [xxHash](https://github.com/Cyan4973/xxHash) by Yann Collet (BSD 2-Clause, [third_party/xxhash](third_party/xxhash)).
+- [libchdr](https://github.com/rtissera/libchdr) by Romain Tisserand (BSD 3-Clause, with miniz, Zstandard and the
+  LZMA SDK; [third_party/libchdr/NOTICE.txt](third_party/libchdr/NOTICE.txt)) for CHD disc images.
 - [zlib](https://zlib.net/) (zlib licence), [Photino.NET](https://www.tryphotino.io/) (Apache 2.0) for
   the launcher.
 - [TeX Gyre Adventor](https://www.gust.org.pl/projects/e-foundry/tex-gyre) by the GUST e-foundry (GUST Font
@@ -249,6 +252,12 @@ exactly this one:
 
 The installer reads the whole image to check it (about a minute). Other versions and regions don't work:
 the port is compiled from this disc's code. Your image stays where it is; the port reads it while it runs.
+
+**CHD images** work too: MAME's compressed disc images, about 15% smaller here, made from the `.iso` with
+`chdman createdvd -i "SCUS-97328 (1.01).iso" -o gt4.chd` (chdman comes with
+[MAME](https://www.mamedev.org/release.html)). The installer checks one from the SHA-1 it records of the disc,
+which is the table's, so it needs no full read. The port reads it through
+[libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause). Spec II still needs `.iso` images.
 
 Needs 64-bit Windows 10 or 11 and a Direct3D 12 GPU. The launcher uses Microsoft Edge WebView2, which the
 installer downloads if it is missing.
@@ -369,6 +378,7 @@ and `tools/wine/run.sh` runs a build in it.
 
 The port's own code is MIT ([LICENSE](LICENSE)). Sources from gt4-decomp keep their MIT licence;
 ReGPU's files are MIT ([third_party/regpu/LICENSE](third_party/regpu/LICENSE)), and so are the GT3 camera's values
-([third_party/silent-cheats/LICENSE](third_party/silent-cheats/LICENSE)); zlib under the zlib licence;
+([third_party/silent-cheats/LICENSE](third_party/silent-cheats/LICENSE)); zlib under the zlib licence; libchdr and
+what it bundles under their own ([third_party/libchdr/NOTICE.txt](third_party/libchdr/NOTICE.txt));
 TeX Gyre Adventor under the GUST Font License ([assets/fonts/GUST-FONT-LICENSE.txt](assets/fonts/GUST-FONT-LICENSE.txt)).
 Gran Turismo is a trademark of Sony Interactive Entertainment.

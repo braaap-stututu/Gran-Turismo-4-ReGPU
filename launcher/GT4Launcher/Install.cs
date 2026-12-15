@@ -474,12 +474,21 @@ public static class Game
     });
 
     /// <summary>A PS2 DVD image: an ISO 9660 volume (CD001 at sector 16) of at least 1 GB.</summary>
+    /// <summary>A CHD image (MAME's compressed hunks of data): "MComprHD" at its start.</summary>
+    public static bool IsChd(Stream f)
+    {
+        var magic = new byte[8];
+        f.Position = 0;
+        return f.Read(magic, 0, 8) == 8 && Encoding.ASCII.GetString(magic) == "MComprHD";
+    }
+
     public static bool IsDiscImage(string path)
     {
         try
         {
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
             using var f = File.OpenRead(path);
+            if (IsChd(f)) return f.Length >= (256L << 20); // MAME's compressed image (chdman createdvd); gt4pc reads it
             if (f.Length < (1L << 30)) return false;
             var id = new byte[5];
             f.Position = 16 * 2048 + 1;

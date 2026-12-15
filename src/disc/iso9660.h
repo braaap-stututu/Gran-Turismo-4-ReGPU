@@ -1,8 +1,10 @@
 #pragma once
-// Read-only ISO 9660 access to the user's own GT4 disc image. The port reads game data straight from
-// the image (or an extracted folder later); nothing from the disc is ever bundled.
+// Read-only ISO 9660 access to the user's own GT4 disc image: an .iso, or a .chd (MAME's compressed disc
+// image, chdman createdvd), read through libchdr (src/disc/chd_image.cpp). The port reads game data straight
+// from the image; nothing from the disc is ever bundled.
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -19,6 +21,7 @@ public:
     };
 
     bool Open(const std::filesystem::path& path);
+    IsoImage();
     ~IsoImage();
 
     const std::string& VolumeId() const { return volumeId_; }
@@ -42,6 +45,15 @@ private:
     std::string volumeId_;
     Entry root_;
     uint64_t size_ = 0;
+    struct Chd; // a .chd's reader, when the image is one (src/disc/chd_image.cpp)
+    struct ChdClose
+    {
+        void operator()(Chd* chd) const;
+    };
+    std::unique_ptr<Chd, ChdClose> chd_;
+    bool OpenChd(void* file); // takes the file handle, sets size_
+    bool ReadChd(uint64_t offset, void* out, size_t size);
+    bool ReadRaw(void* file, uint64_t offset, void* out, size_t size);
     Overlay overlay_ = nullptr;
     bool ReadOverlaid(void* file, uint64_t offset, void* out, size_t size);
 };
