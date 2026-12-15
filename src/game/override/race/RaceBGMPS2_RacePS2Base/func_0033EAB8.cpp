@@ -61,6 +61,9 @@ void func_004A7698(char *);
 extern "C" f32 gt4port_hfr_t;  /* startup func_001016E8 */
 extern "C" s32 gt4port_hfr_race;
 extern "C" unsigned gt4port_hfr_serial;
+extern "C" int gt4port_view; /* triple screen / VR stereo: the pass's screen or eye (startup func_001016E8) */
+extern "C" void gt4_view_adjust(f32 *m, int view); /* VR stereo: the eye's pose on the view (src/hal/triple.cpp) */
+extern "C" int gt4_view_mirror(int view);
 extern "C" void func_004A74B4(const void *); /* the matrix stack's top: load */
 extern "C" void func_004A7550(void *);       /* and store */
 static inline bool hasFlag(char *obj, s32 mask) { return (I(obj, 0x10) & mask) != 0; }
@@ -292,6 +295,8 @@ extern "C" f32 func_00344828(char *, f32);
    the heading). */
 extern "C" void gt4_chase_view(f32 *m, s32 kind, const f32 *pivot0, const f32 *pivotT, const f32 *ang0, const f32 *angT, unsigned serial, f32 hfrT);
 extern "C" void gt4_chase_projection(f32 *p);
+/* port: the chase views moved along their view to make up for a changed field of view (chase_camera.cpp) */
+extern "C" void gt4_fov_distance(f32 *m, s32 kind, const f32 *pivot);
 extern "C" f32 func_00344858(char *, f32);
 extern "C" f32 func_00344888(char *, f32);
 extern "C" f32 func_003448B8(char *, f32);
@@ -319,16 +324,30 @@ static void look_view(char *cam, f32 t) {
     func_004A7550(m);
     gt4_chase_view(m, kind, kind ? pivot0 : 0, kind ? pivot : 0, ang0, ang, gt4port_hfr_serial, gt4port_hfr_t);
     gt4_look_view(m, kind, kind ? pivot : 0, gt4port_hfr_serial, gt4port_hfr_t);
+    gt4_fov_distance(m, kind, kind ? pivot : 0);
+    if (gt4port_view >= 0)
+        gt4_view_adjust(m, gt4port_view);
     func_004A74B4(m);
 }
 /* port: ultrawide windows (src/hal/ultrawide.cpp): every race picture's projection widened to the
    window's shape (GT4's widescreen option, D_006184F0, says what shape the game drew it for) */
 extern "C" void gt4_wide_projection(f32 *p, s32 gameWide);
 extern int D_006184F0;
+/* port: triple screen (src/hal/triple.h): the frame loop runs this once a screen (gt4port_view 0
+   left, 1 centre, 2 right), each pass's projection mapped to its screen's (in place of the
+   ultrawide widening): culling, level of detail and clipping follow from it */
+extern "C" void gt4_triple_projection(f32 *p, int view, int gameWide);
+/* port: screen-space lighting and paint (src/host/sslight.h): the sun (the flare's source, scene + 0xAD0, while
+   the scene has one: flag 0x800) and the view it is seen with */
+extern "C" void gt4_sun_view(int view, const f32 *viewMatrix, const f32 *sun, int on);
+extern "C" void gt4_triple_screen(const f32 *screen, const f32 *composite);
 static void wide_projection(void) {
     f32 p[16];
     func_004A7550(p);
-    gt4_wide_projection(p, D_006184F0);
+    if (gt4port_view >= 0)
+        gt4_triple_projection(p, gt4port_view, D_006184F0);
+    else
+        gt4_wide_projection(p, D_006184F0);
     func_004A74B4(p);
 }
 static void chase_projection(char *cam) {
@@ -365,11 +384,17 @@ extern "C" void func_0033EAB8(char *self, void *buf, void *cur, void *aux, f32 t
     chase_projection(cam);
     wide_projection();
     func_004A7698(self + 0xE36C);
+    if (gt4port_view >= 0) { /* port: triple screen: the screen matrix, to scale the projection's units */
+        f32 m[16];
+        func_004A7550(m);
+        gt4_triple_screen((const f32 *)(self + 0xE36C), m);
+    }
     func_00456918(one);
     RaceEntryCar__update(0);
     func_004A7454(self, buf, cur, aux);
     hfr_view(cam, t, t - gt4port_hfr_t);
     look_view(cam, t);
+    { f32 vm[16]; func_004A7550(vm); gt4_sun_view(gt4port_view, vm, (const f32 *)(scene + 0xAD0), hasFlag(scene, 0x800)); }
     func_00397CE0(scene);
     if (I(self, 0xE340)) {
         func_00396B80(course, P(course, 0x54), -1, one, 1000.0f);
@@ -427,7 +452,8 @@ extern "C" void func_0033EAB8(char *self, void *buf, void *cur, void *aux, f32 t
     s32 flag = 0;
     if (F(self, 0xE328) <= 0.999f) flag = on != 0;
     I(self, 0xE324) = flag;
-    if (on && !gt4_look_hides_mirror()) { /* port: not while the look turns the view aside */
+    /* port: not while the look turns the view aside, nor on a triple screen's side screens */
+    if (on && !gt4_look_hides_mirror() && gt4_view_mirror(gt4port_view)) {
         s32 w = I(buf, 8);
         s32 h = func_00105818(buf);
         s32 rh = h * 58 / 448;

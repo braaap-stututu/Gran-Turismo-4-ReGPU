@@ -1,0 +1,1 @@
+OpenXR-SDK-Source release-1.1.65 (openxr_loader_windows-1.1.65.zip: include and Win32/bin/openxr_loader.dll), https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/tag/release-1.1.65

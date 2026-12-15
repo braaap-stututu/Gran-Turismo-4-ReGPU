@@ -65,7 +65,7 @@ public sealed class Bridge
                     _watch.Stop();
                     var s = a?["settings"]?.Deserialize<GameSettings>(Json);
                     if (s is not null) { var on = GameSettings.Load(); s.Disc = on.Disc; s.MemoryCard = on.MemoryCard; s.Save(); }
-                    await Game.Launch();
+                    await Game.Launch(a?["mode"]?.GetValue<string>() ?? "normal");
                     return null;
                 }
             case "disc.pick":
@@ -327,6 +327,7 @@ public sealed class Bridge
                 save = File.Exists(Path.Combine(mc, Saves.Gt4Save, Saves.Gt4Save)),
                 card = Saves.ActiveName,
                 running = Game.Running,
+                openxr = Game.VrBuilt,
             },
             options = new
             {
@@ -339,6 +340,9 @@ public sealed class Bridge
                 uiUpscale = Options.UiUpscale.Select(x => new { value = x.Value, name = x.Name, scale = x.Scale }),
                 fonts = Options.InstalledFonts().Where(f => f != Options.BundledFont),
                 bundledFont = Options.BundledFont,
+                tripleFov = Options.TripleFov.Select(x => new { value = x.Value, name = x.Name }),
+                tripleResolutions = Options.TripleResolutions(),
+                vrModes = Options.VrModes.Select(x => new { value = x.Value, name = x.Name }),
             },
         };
     }

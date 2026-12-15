@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <fstream>
@@ -43,6 +44,7 @@ const ChaseKey kChaseKeys[] = {
     { "chase_speed_fov", &ChaseCamSettings::speedFov, 0.0f, 25.0f },
     { "chase_speed_distance", &ChaseCamSettings::speedDistance, -2.0f, 4.0f },
     { "chase_shake", &ChaseCamSettings::shake, 0.0f, 100.0f },
+    { "chase_fov_distance", &ChaseCamSettings::fovDistance, 0.0f, 100.0f },
 };
 
 // a float as gt4.ini has it: up to 2 decimals, no trailing zeros
@@ -153,13 +155,16 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "settings_version") version = std::strtoul(value.c_str(), nullptr, 10);
         else if (key == "physics_hz") s.physicsHz = std::clamp(uint32_t(std::strtoul(value.c_str(), nullptr, 10) + 30) / 60, 1u, 16u) * 60;
         else if (key == "grid_cars") s.gridCars = std::clamp(uint32_t(std::strtoul(value.c_str(), nullptr, 10)), 6u, 32u);
-        else if (key == "render_scale") s.renderScale = std::clamp(float(std::atof(value.c_str())), 0.25f, 8.0f);
+        else if (key == "render_scale") s.renderScale = value == "native" || value == "auto" || std::atof(value.c_str()) <= 0.0 ? 0.0f : std::clamp(float(std::atof(value.c_str())), 0.25f, 8.0f);
         else if (key == "clarity") s.clarity = ParseBool(value);
         else if (key == "deflicker") s.deflicker = ParseBool(value);
         else if (key == "look_camera") s.lookCamera = ParseBool(value);
         else if (key == "ui_upscale") s.uiUpscale = ParseUiUpscale(value);
         else if (key == "ui_font") s.uiFont = value;
         else if (key == "disc") s.disc = value;
+        else if (key == "telemetry") s.telemetry = ParseBool(value);
+        else if (key == "telemetry_target") s.telemetryTarget = value;
+        else if (key == "telemetry_format") s.telemetryHorizon = value == "horizon" || value == "fh" || value == "fh4" || value == "fh5";
         else if (key == "memory_card") s.memoryCard = value;
         else if (key == "chase_camera") s.chase.inCycle = ParseBool(value);
         else if (key == "chase_orbit")
@@ -191,11 +196,64 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "ffb_invert") s.wheel.invert = ParseBool(value);
         else if (key == "ultrawide")
             s.ultrawide = ParseBool(value);
+        else if (key == "triple") s.triple.on = ParseBool(value);
+        else if (key == "tonemap") s.tonemap = ParseBool(value);
+        else if (key == "hdr") s.hdr = ParseBool(value);
+        else if (key == "hdr_peak") s.hdrPeak = ParseFloat(value, 0.0f, 10000.0f, s.hdrPeak);
+        else if (key == "hdr_highlights") s.hdrHighlights = ParseFloat(value, 0.0f, 20.0f, s.hdrHighlights);
+        else if (key == "tonemap_highlights") s.tonemapHighlights = ParseFloat(value, 0.0f, 5.0f, s.tonemapHighlights);
+        else if (key == "ss_lighting") s.ssLighting = ParseBool(value);
+        else if (key == "ss_lighting_strength") s.ssLightingStrength = ParseFloat(value, 0.0f, 2.0f, s.ssLightingStrength);
+        else if (key == "rt_shadows") s.rtShadows = ParseBool(value);
+        else if (key == "paint_coat") s.paintCoat = ParseFloat(value, 0.0f, 1.0f, s.paintCoat);
+        else if (key == "native_lines") s.nativeLines = ParseBool(value);
+        else if (key == "scene_lines") s.sceneLines = ParseFloat(value, 1.0f, 2.0f, s.sceneLines);
+        else if (key == "msaa") s.msaa = uint32_t(std::clamp(std::atoi(value.c_str()), 0, 8));
+        else if (key == "sharp_textures") s.sharpTextures = ParseBool(value);
+        else if (key == "ss_shadows") s.ssShadows = ParseBool(value);
+        else if (key == "ss_lighting_radius") s.ssLightingRadius = ParseFloat(value, 0.2f, 6.0f, s.ssLightingRadius);
+        else if (key == "vibrance") s.vibrance = ParseFloat(value, 0.0f, 1.0f, s.vibrance);
+        else if (key == "wide_gamut") s.wideGamut = ParseFloat(value, 0.0f, 1.0f, s.wideGamut);
+        else if (key == "tonemap_exposure") s.tonemapExposure = ParseFloat(value, 0.5f, 10.0f, s.tonemapExposure);
+        else if (key == "vr") s.vr.mode = value == "stereo" ? 2 : value == "screen" ? 1 : 0;
+        else if (key == "vr_screen_width") s.vr.screenWidth = ParseFloat(value, 0.5f, 10.0f, s.vr.screenWidth);
+        else if (key == "vr_screen_distance") s.vr.screenDistance = ParseFloat(value, 0.5f, 20.0f, s.vr.screenDistance);
+        else if (key == "vr_hud_distance") s.vr.hudDistance = ParseFloat(value, 0.3f, 20.0f, s.vr.hudDistance);
+        else if (key == "vr_hud_size") s.vr.hudFov = ParseFloat(value, 15.0f, 100.0f, s.vr.hudFov);
+        else if (key == "vr_ipd") s.vr.ipdMm = ParseFloat(value, 0.0f, 80.0f, s.vr.ipdMm);
+        else if (key == "vr_eye_scale") s.vr.eyeScale = ParseFloat(value, 0.5f, 2.0f, s.vr.eyeScale);
+        else if (key == "triple_mode") s.triple.physical = value == "physical";
+        else if (key == "triple_fov") s.triple.fov = ParseFloat(value, 0.0f, 150.0f, s.triple.fov);
+        else if (key == "triple_angle") s.triple.angle = ParseFloat(value, 0.0f, 89.0f, s.triple.angle);
+        else if (key == "triple_bezel") s.triple.bezel = ParseFloat(value, -20.0f, 30.0f, s.triple.bezel);
+        else if (key == "triple_diag") s.triple.diag = ParseFloat(value, 5.0f, 100.0f, s.triple.diag);
+        else if (key == "triple_dist") s.triple.dist = ParseFloat(value, 20.0f, 500.0f, s.triple.dist);
+        else if (key == "triple_bezel_mm") s.triple.bezelMm = ParseFloat(value, 0.0f, 200.0f, s.triple.bezelMm);
+        else if (key == "triple_car_size") s.triple.carSize = ParseFloat(value, 0.0f, 100.0f, s.triple.carSize);
+        else if (key == "triple_gap_mm") s.triple.gapMm = ParseFloat(value, 0.0f, 500.0f, s.triple.gapMm);
+        else if (key == "triple_angle_left") s.triple.angleLeft = ParseFloat(value, 0.0f, 89.0f, s.triple.angleLeft);
+        else if (key == "triple_angle_right") s.triple.angleRight = ParseFloat(value, 0.0f, 89.0f, s.triple.angleRight);
+        else if (key == "triple_resolution" || key == "triple_fullscreen" || key == "vr_resolution" || key == "vr_mode") {} // the launcher's (a Triple screens / VR run's window: GT4_RESOLUTION, GT4_FULLSCREEN)
         else if (key == "aspect")
             s.aspect = value == "16:9" ? AspectMode::Wide : value == "4:3" ? AspectMode::Classic : AspectMode::Native;
         else
             Log("settings: unknown key '%s'", key.c_str());
     }
+    // A run the launcher's Triple screens or VR tab started: that mode, and its window, for this run only (gt4.ini keeps
+    // triple = false and vr = off, so the Play tab's runs are on one screen). GT4_TRIPLE=1, GT4_VR=stereo|screen,
+    // GT4_RESOLUTION=WIDTHxHEIGHT, GT4_FULLSCREEN=0|1.
+    if (const char* e = getenv("GT4_TRIPLE"); e && *e)
+        s.triple.on = ParseBool(e);
+    if (const char* e = getenv("GT4_VR"); e && *e)
+        s.vr.mode = std::string(e) == "stereo" ? 2 : std::string(e) == "screen" ? 1 : 0;
+    if (const char* e = getenv("GT4_RESOLUTION"); e && *e)
+    {
+        unsigned w = 0, h = 0;
+        if (sscanf(e, "%ux%u", &w, &h) == 2 && w && h)
+            s.width = w, s.height = h;
+    }
+    if (const char* e = getenv("GT4_FULLSCREEN"); e && *e)
+        s.fullscreen = ParseBool(e);
     // Before settings_version 2 the defaults were 60 Hz physics with frame interpolation, and the launcher
     // wrote them out: such a file takes the new defaults (360 Hz, uncapped races). A version-2 file is
     // as the player set it.
@@ -208,9 +266,19 @@ void LoadSettings(const std::filesystem::path& ini)
     Log("settings: chase camera %s, orbit %d (0 rear, 1 middle, 2 front), fov %.0f, distance %.1f m, height %.1f m, tilt %.1f, swing %.0f %%, smoothing %.0f %%, look ahead %.2f m, speed fov %.0f, speed pull-back %.1f m, shake %.0f %%",
         s.chase.inCycle ? "in the view cycle" : "off", s.chase.orbit, s.chase.fov, s.chase.distance, s.chase.height, s.chase.tilt, s.chase.swing, s.chase.smoothing, s.chase.lookAhead, s.chase.speedFov,
         s.chase.speedDistance, s.chase.shake);
+    if (s.vr.mode)
+    {
+        if (s.triple.on)
+            Log("settings: VR is on: triple screen off"), s.triple.on = false;
+        Log("settings: VR %s (virtual screen %.1f m wide at %.1f m, ipd %.0f mm (0: the headset's), eye scale %.2f)", s.vr.mode == 2 ? "stereo" : "screen", s.vr.screenWidth, s.vr.screenDistance,
+            s.vr.ipdMm, s.vr.eyeScale);
+    }
+    if (s.triple.on)
+        Log("settings: triple screen, %s layout (fov %.1f, angle %.1f, bezel %.1f deg; diag %.1f in, dist %.0f cm, bezel %.0f mm, gap %.0f mm, angles %.1f / %.1f)", s.triple.physical ? "physical" : "auto",
+            s.triple.fov, s.triple.angle, s.triple.bezel, s.triple.diag, s.triple.dist, s.triple.bezelMm, s.triple.gapMm, s.triple.angleLeft, s.triple.angleRight);
     s.width = std::max<uint32_t>(s.width, 320);
     s.height = std::max<uint32_t>(s.height, 240);
-    Log("settings: %ux%u%s, aspect %s, vsync %d, max fps %u (0: none), frame interpolation %d, physics %u Hz, scale %.2f, ui upscale %ux, ui font '%s'", s.width, s.height, s.fullscreen ? " fullscreen" : "",
+    Log("settings: %ux%u%s, aspect %s, vsync %d, max fps %u (0: none), frame interpolation %d, physics %u Hz, scale %.2f (0: native), ui upscale %ux, ui font '%s'", s.width, s.height, s.fullscreen ? " fullscreen" : "",
         s.aspect == AspectMode::Native ? "native" : s.aspect == AspectMode::Wide ? "16:9" : "4:3", s.vsync, s.maxFps, s.frameInterpolation, s.physicsHz, s.renderScale, s.uiUpscale, s.uiFont.c_str());
 }
 
@@ -222,7 +290,9 @@ extern "C" int gt4_look_camera(void)
 
 // The chase camera's keys into gt4.ini: lines with those keys rewritten in place, missing ones added at
 // the end, everything else as it was (Win32 file I/O: no CRT stdio in host code)
-bool SaveChaseSettings()
+// Keys written into gt4.ini in place (each where it stands; ones not there yet at the end, under
+// header), the rest of the file as it was; what: for the log
+static bool SaveKeys(const std::vector<std::pair<std::string, std::string>>& want, const char* header, const char* what)
 {
     if (g_iniPath.empty())
         return false;
@@ -240,12 +310,6 @@ bool SaveChaseSettings()
         }
         CloseHandle(f);
     }
-    const ChaseCamSettings& c = g_settings.chase;
-    static const char* const kOrbit[3] = { "rear", "middle", "front" };
-    std::vector<std::pair<std::string, std::string>> want{ { "chase_camera", c.inCycle ? "true" : "false" },
-                                                           { "chase_orbit", kOrbit[std::clamp(c.orbit, 0, 2)] } };
-    for (const ChaseKey& k : kChaseKeys)
-        want.emplace_back(k.name, FloatText(c.*k.field));
     std::vector<bool> done(want.size(), false);
     std::string out;
     const bool crlf = text.find("\r\n") != std::string::npos || text.empty();
@@ -276,12 +340,12 @@ bool SaveChaseSettings()
         out += line;
         out += nl;
     }
-    bool header = false;
+    bool wroteHeader = false;
     for (size_t i = 0; i < want.size(); i++)
         if (!done[i])
         {
-            if (!header)
-                out += "# the chase camera (its page: the race pause menu, Select / Tab)", out += nl, header = true;
+            if (!wroteHeader)
+                out += header ? header : "", out += nl, wroteHeader = true;
             out += want[i].first + " = " + want[i].second + nl;
         }
     // through a temporary file, so a failed write leaves the old gt4.ini
@@ -319,8 +383,51 @@ bool SaveChaseSettings()
         }
         Log("settings: %s rewritten in place (its replace was refused: error %lu)", g_iniPath.string().c_str(), err);
     }
-    Log("settings: chase camera saved to %s", g_iniPath.string().c_str());
+    Log("settings: %s saved to %s", what, g_iniPath.string().c_str());
     return true;
+}
+
+bool SaveChaseSettings()
+{
+    const ChaseCamSettings& c = g_settings.chase;
+    static const char* const kOrbit[3] = { "rear", "middle", "front" };
+    std::vector<std::pair<std::string, std::string>> want{ { "chase_camera", c.inCycle ? "true" : "false" },
+                                                           { "chase_orbit", kOrbit[std::clamp(c.orbit, 0, 2)] } };
+    for (const ChaseKey& k : kChaseKeys)
+        want.emplace_back(k.name, FloatText(c.*k.field));
+    return SaveKeys(want, "# the chase camera (its page: the race pause menu, Select / Tab)", "chase camera");
+}
+
+// The triple screen layout as its in-game page (F7, hal/triple.cpp) left it (not triple itself: the
+// launcher turns that on per run)
+bool SaveTripleSettings()
+{
+    const TripleSettings& t = g_settings.triple;
+    const std::vector<std::pair<std::string, std::string>> want{
+        { "triple_mode", t.physical ? "physical" : "auto" }, { "triple_fov", FloatText(t.fov) },          { "triple_angle", FloatText(t.angle) },
+        { "triple_bezel", FloatText(t.bezel) },              { "triple_diag", FloatText(t.diag) },        { "triple_dist", FloatText(t.dist) },
+        { "triple_bezel_mm", FloatText(t.bezelMm) },         { "triple_gap_mm", FloatText(t.gapMm) },     { "triple_angle_left", FloatText(t.angleLeft) },
+        { "triple_angle_right", FloatText(t.angleRight) },
+        { "triple_car_size", FloatText(t.carSize) },
+    };
+    return SaveKeys(want, "# triple screen layout (its in-game page: F7)", "triple screen layout");
+}
+
+bool SaveSharpTextures()
+{
+    return SaveKeys({ { "sharp_textures", g_settings.sharpTextures ? "true" : "false" } }, "# sharper textures in the 3D world (F6 in the game)", "sharp textures");
+}
+
+bool SaveSceneLines()
+{
+    return SaveKeys({ { "scene_lines", FloatText(g_settings.sceneLines) } }, "# lines the 3D scene is drawn with: 2 smoothest, 1.5, 1 fastest (F5 in the game)", "scene lines");
+}
+
+bool SaveVrHudSettings()
+{
+    const VrSettings& v = g_settings.vr;
+    const std::vector<std::pair<std::string, std::string>> want{ { "vr_hud_distance", FloatText(v.hudDistance) }, { "vr_hud_size", FloatText(v.hudFov) } };
+    return SaveKeys(want, "# VR race HUD (its in-game adjust mode: F7)", "VR HUD");
 }
 
 // the game side asks (it cannot include the host headers): the chase camera's settings, read each picture

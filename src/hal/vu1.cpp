@@ -18,6 +18,7 @@
 #include "hal/kernel.h"
 #include "hal/vu1_rt.h"
 #include "host/log.h"
+#include "native/shape.h"
 
 namespace
 {
@@ -78,9 +79,27 @@ void MsCal(uint32_t entry)
     g_vu.top = g_r.top;
     g_vu.itop = g_r.itop;
     const uint32_t pc = entry == 0xFFFFFFFFu ? g_endPc : entry * 8;
+    // one of the shape programs: drawn natively (src/native), nothing to run
+    if (native::On() && native::TryShape(g_data, g_vu, pc / 8))
+        return;
+    struct Tiles // (the colour curves' tiles: src/hal/gif.cpp)
+    {
+        const bool on;
+        Tiles(bool o) : on(o) { if (on) hal::TilesBegin(); }
+        ~Tiles() { if (on) hal::TilesEnd(); }
+    } tiles{ pc / 8 == 0x7AA };
     {
         // GT4_VU1_STATS=t: the programs started during 70 ms, t seconds in, go to the log
         static const ULONGLONG start = GetTickCount64();
+        static bool dumped = false;
+        if (!dumped && g_micro[0x1B08] | g_micro[0x1B0C])
+            dumped = [] { // GT4_VU1_MICRO=file: the decoded programs, for tools/vudis.py
+            if (const char* e = getenv("GT4_VU1_MICRO"))
+                if (FILE* f = fopen(e, "wb"))
+                    fwrite(g_micro, 1, sizeof g_micro, f), fclose(f);
+            return true;
+        }();
+        (void)dumped;
         if (at >= 0)
         {
             const ULONGLONG now = GetTickCount64();
@@ -88,11 +107,11 @@ void MsCal(uint32_t entry)
             {
                 if (!from)
                     from = now;
-                hist[pc].first++;
+                hist[pc | g_r.itop << 16].first++;
                 if (now - from > 70)
                 {
                     for (const auto& [p, n] : hist)
-                        Log("vu1stats: program %04X x%u, %u kicks", p, n.first, n.second);
+                        Log("vu1stats: program %03X itop %03X x%u, %u kicks", (p & 0xFFFF) / 8, p >> 16, n.first, n.second);
                     at = -1;
                 }
             }
@@ -154,7 +173,7 @@ void MsCal(uint32_t entry)
     const uint32_t end = hal::Vu1Exec(g_vu, pc);
     _mm_setcsr(csr);
     if (at >= 0 && from)
-        hist[pc].second += hal::g_path1Kicks - k0;
+        hist[pc | g_r.itop << 16].second += hal::g_path1Kicks - k0;
     if (rate)
     {
         static uint64_t calls = 0, cycles = 0, ticks = 0;
