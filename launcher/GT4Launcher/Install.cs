@@ -101,6 +101,12 @@ public sealed class GameSettings
     public int GridCars { get; set; } = 6;
     /// <summary>Enhancements, Extended Grid: GT Mode events and championships run this many times their laps (lap_multiplier; 1 is GT4's own).</summary>
     public double LapMultiplier { get; set; } = 1;
+    /// <summary>Enhancements, race options: how ordinary races start, original, rolling or standing (start_type).</summary>
+    public string StartType { get; set; } = "original";
+    /// <summary>Enhancements, race options: missions that hold the player's car run that wait at speed (skip_mission_wait).</summary>
+    public bool SkipMissionWait { get; set; }
+    /// <summary>Enhancements, race options: ASM and TCS in GT Mode, original (each car's own), tcs or off (driving_aids).</summary>
+    public string DrivingAids { get; set; } = "original";
     /// <summary>Enhancements, race gauge: the chase view's revs, gear and speed, GT4's own or an analogue gauge (race_gauge).</summary>
     public string RaceGauge { get; set; } = "original";
     /// <summary>Wheel page: the steering wheel (wheel = auto | off | part of its name) and its set-up, wheel_* and ffb_*
@@ -166,6 +172,9 @@ public sealed class GameSettings
                 case "race_gauge": s.RaceGauge = Options.RaceGaugeOf(v); break;
                 case "grid_cars": s.GridCars = (int)Num(v, 6, Options.GridCarsMax, 6); break;
                 case "lap_multiplier": s.LapMultiplier = Num(v, 1, Options.LapMultiplierMax, 1); break;
+                case "start_type": s.StartType = Options.OneOf(Options.StartTypes, v); break;
+                case "skip_mission_wait": s.SkipMissionWait = Bool(v); break;
+                case "driving_aids": s.DrivingAids = Options.OneOf(Options.DrivingAids, v); break;
                 case "wheel": s.Wheel = v; break;
                 case "wheel_rotation": s.WheelRotation = Num(v, 90, 2520, 900); break;
                 case "wheel_deadzone": s.WheelDeadzone = Num(v, 0, 20, 0); break;
@@ -232,6 +241,9 @@ public sealed class GameSettings
             ("race_gauge", Options.RaceGaugeOf(RaceGauge)),
             ("grid_cars", Math.Clamp(GridCars, 6, Options.GridCarsMax).ToString(CultureInfo.InvariantCulture)),
             ("lap_multiplier", N(Math.Clamp(LapMultiplier, 1, Options.LapMultiplierMax))),
+            ("start_type", Options.OneOf(Options.StartTypes, StartType)),
+            ("skip_mission_wait", B(SkipMissionWait)),
+            ("driving_aids", Options.OneOf(Options.DrivingAids, DrivingAids)),
             ("wheel", string.IsNullOrWhiteSpace(Wheel) || Wheel.Contains('#') || Wheel.Any(char.IsControl) ? "auto" : Wheel.Trim()),
             ("wheel_rotation", N(Math.Clamp(WheelRotation, 90, 2520))),
             ("wheel_deadzone", N(Math.Clamp(WheelDeadzone, 0, 20))),
@@ -307,6 +319,11 @@ public static class Options
     public const double LapMultiplierMax = 10;
     public static readonly double[] LapMultipliers = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, LapMultiplierMax];
     /// <summary>How far away race cars keep their detailed models (car_detail).</summary>
+    public static readonly (string Value, string Name)[] StartTypes = [("original", "Original (by course)"), ("rolling", "Rolling"), ("standing", "Standing")];
+    public static readonly (string Value, string Name)[] DrivingAids = [("original", "Each car's own"), ("tcs", "TCS only"), ("off", "Off")];
+    /// <summary>The choice v names, or the first (GT4's own).</summary>
+    public static string OneOf((string Value, string Name)[] choices, string v) =>
+        choices.Select(c => c.Value).FirstOrDefault(c => c == v.Trim().ToLowerInvariant()) ?? choices[0].Value;
     public static readonly (string Value, string Name)[] CarDetails = [("original", "Original (PS2)"), ("high", "High"), ("ultra", "Ultra")];
     public static string CarDetailOf(string v) =>
         CarDetails.Select(d => d.Value).FirstOrDefault(d => d == v.Trim().ToLowerInvariant()) ?? "high";

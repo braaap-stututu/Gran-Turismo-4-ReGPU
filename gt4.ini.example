@@ -47,6 +47,12 @@ race_gauge = original
 # championships run, to the nearest lap (1 to 10; 1 is GT4's own)
 grid_cars = 6
 lap_multiplier = 1
+# how ordinary races start: original (as the course has it), rolling or standing
+start_type = original
+# run through the waits in missions 25 to 34, which hold your car while the others drive off
+skip_mission_wait = false
+# ASM and TCS in GT Mode: original (each car's own settings), tcs (TCS only) or off
+driving_aids = original
 # GT4's own chase view follows the car's heading as loosely as GT3's did: the car turns further in front of the camera
 gt3_camera = false
 # the chase camera (an extra race view after GT4's chase view; its page: the race pause menu, Tab / View)

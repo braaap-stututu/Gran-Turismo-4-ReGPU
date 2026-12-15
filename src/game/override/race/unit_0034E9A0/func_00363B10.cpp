@@ -119,6 +119,7 @@ static inline I128 vhi(I128 v) { I128 r; (__builtin_memcpy(&(r), (char *)&(v) + 
    its real slot's sideways offset from that lane, measured square to the course there: two staggered
    columns all the way back, not one file. */
 extern "C" void gt4_dbg(const char *, ...);
+extern "C" int gt4port_start_used; /* DynamicsConductor__initialize.cpp: the start the player chose */
 static int gt4_nearest(Con *con, int lane, float bx, float by, int from, int to, int step) {
     int best = from, id;
     float bestErr = 1e30f, x, y, z, a;
@@ -155,6 +156,12 @@ static void gt4_back_row(Con *con, Race *race, int slot, int *point, float *px, 
     float x, y, z, ang, lx, ly, side = 0.0f;
     if (gt4_course_at(con, lane, d, &id, &x, &y, &z, &ang, &lx, &ly))
         side = (bx - x) * lx + (by - y) * ly;
+    /* A standing start the player chose (race_options.h) puts this grid on courses GT4 only rolls on, where the
+       road behind the six slots can narrow or the line leave its middle (Tsukuba: the outer column stood in the
+       pit entry). Those rows stand on the course's own line, which is always road, half a row apart. GT4's own
+       standing starts keep the full columns: saved replays replay them. */
+    if (gt4port_start_used == 2)
+        side = 0.0f;
     d -= (int)((float)(r - 2) * gap + 0.5f);
     if (!gt4_course_at(con, lane, d, &id, &x, &y, &z, &ang, &lx, &ly)) {
         if (func_0034C5E0(con, &id, &x, &y, &z, &ang, d, lane) == 0) return;
@@ -186,6 +193,19 @@ static int gt4_roll_distance(Con *con, Race *race, int slot, int distance) {
     }
     if (have != 3 || d0 - d1 <= 0) return distance;
     return d0 - slot * (d0 - d1) / 2;
+}
+
+/* GT4 port: a standing start the player chose, on a course without places for GT4's six cars (Capri, Assisi and
+   the Paris rally course only ever roll, and what their files hold for a grid is off the road): the whole field
+   stands in one file on the course's line, 9 m apart from 12 m before the start. 0: the course has its grid. */
+extern "C" char *CourseData__getRunway(int);
+static int gt4_line_grid(Con *con, Race *race, int slot) {
+    if (gt4port_start_used != 2 || *(int *)(race->m80 + 0xB0) >= 0)
+        return 0;
+    const int places = *(unsigned short *)(CourseData__getRunway(*(int *)(race->m80 + 4)) + 0x3A);
+    if (slot == 0)
+        gt4_dbg("race start: the course has %d grid places", places);
+    return places < GT4_GRID_GAME ? -12 - 9 * slot : 0;
 }
 
 extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int arg4, int arg5, int index, int mode,
@@ -293,6 +313,10 @@ extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int ar
         int slot = race->m60->e[index]->m3444;
         distance = gt4_roll_distance(con, race, slot, distance);
         rollLane = 1 + (slot & 1);
+    }
+    if (mode == 0 && gt4_line_grid(con, race, race->m60->e[index]->m3444) != 0) { /* GT4 port: above */
+        mode = 1;
+        distance = gt4_line_grid(con, race, race->m60->e[index]->m3444);
     }
     int length = (int)DynamicsConductor__GetCourseLength(self->con);
     if (distance > 0) {

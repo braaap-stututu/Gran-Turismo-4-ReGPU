@@ -547,6 +547,18 @@ extern "C" int gt4_lap_percent_host(void)
     return int(std::clamp(m, 1.0f, 10.0f) * 100.0f + 0.5f);
 }
 
+// The race options (src/game/include/race_options.h): gt4.ini or the game's own Options screen, read as each race is
+// set up; the variables are for test runs.
+static int RaceOption(const char* variable, uint32_t setting)
+{
+    char num[16];
+    DWORD n = GetEnvironmentVariableA(variable, num, sizeof num);
+    return n > 0 && n < sizeof num ? atoi(num) : int(setting);
+}
+extern "C" int gt4_start_type(void) { return RaceOption("GT4_START_TYPE", GetSettings().startType); }
+extern "C" int gt4_skip_mission_wait(void) { return RaceOption("GT4_SKIP_MISSION_WAIT", GetSettings().skipMissionWait); }
+extern "C" int gt4_driving_aids(void) { return RaceOption("GT4_DRIVING_AIDS", GetSettings().drivingAids); }
+
 // How far race cars keep their detailed models (runtime/car_detail.c): gt4.ini car_detail or the game's own Options
 // screen, from the next picture; GT4_CAR_DETAIL for test runs.
 extern "C" int gt4_car_detail_host(void)

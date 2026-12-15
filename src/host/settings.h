@@ -77,6 +77,13 @@ struct Settings
     // lap_multiplier = 1..10 (Extended Grid): GT Mode events and championships run this many times their laps, to the
     // nearest lap (gt4_career_laps, src/game/include/grid_ext.h); GT4_LAP_MULTIPLIER overrides it. 1 is GT4's own.
     float lapMultiplier = 1.0f;
+    // The race options (src/game/include/race_options.h), each GT4's own way unless chosen:
+    // start_type = original | rolling | standing: how ordinary races against other cars start
+    uint32_t startType = 0;
+    // skip_mission_wait: the missions that hold the player's car while the others drive off run that wait at speed
+    bool skipMissionWait = false;
+    // driving_aids = original | tcs | off: ASM and TCS in GT Mode, whatever each car is set to
+    uint32_t drivingAids = 0;
     // race_gauge = original | console | sweep | heritage: the chase view's revs, gear and speed, the game's own digital
     // readout or one of the analogue gauges (src/game/runtime/dial_hud.c); GT4_RACE_GAUGE overrides it
     uint32_t raceGauge = 0;

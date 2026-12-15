@@ -354,6 +354,8 @@ public sealed class Bridge
                 physicsHz = Options.PhysicsHz,
                 gridCars = Options.GridCars,
                 lapMultipliers = Options.LapMultipliers,
+                startTypes = Options.StartTypes.Select(x => new { value = x.Value, name = x.Name }),
+                drivingAids = Options.DrivingAids.Select(x => new { value = x.Value, name = x.Name }),
                 raceGauges = Options.RaceGauges.Select(x => new { value = x.Value, name = x.Name, about = x.About }),
                 renderScale = scales,
                 carDetails = Options.CarDetails.Select(x => new { value = x.Value, name = x.Name }),
