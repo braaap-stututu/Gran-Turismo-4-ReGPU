@@ -1582,7 +1582,9 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
     // read again (the sun's test, every frame) keep the copy from a few frames back: waiting for
     // the renderer every frame halved the race's frame rate.
     // (a car's picture is always a new one, the rectangle's place in memory or not)
-    if ((fresh || rect.Car()) && bytes != 1 && SyncReadback(lock, rect))
+    // (photo mode: a photo is 128 whole 640x480 pictures read from one place, summed: the copy from a few
+    // frames back put other tiles of the photo, or the one before, into it: ghosts, two pictures in one)
+    if ((fresh || rect.Car() || rect.Photo()) && bytes != 1 && SyncReadback(lock, rect))
         if (static int told = 0; told < 20) // (every frame in a race: the sun's test)
             told++, Log("gs readback: drawn this frame, waited for the renderer");
     const RbDrawn* drawn = nullptr;

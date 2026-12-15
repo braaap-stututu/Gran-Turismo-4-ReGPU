@@ -8,7 +8,7 @@ extern "C" float func_0042C490(Motion *, int, int, float, float) throw(); /* MIP
 static inline float mn(float a,float b) { float c; (c) = ((a) < (b) ? (a) : (b)); return c; }
 static inline float mx(float a,float b) { float c; (c) = ((a) > (b) ? (a) : (b)); return c; }
 static inline void adjust(Interval *r,Element *e) { r->start=r->start-e->start+e->offset; r->end=r->end-e->start+e->offset; }
-extern "C" float func_0042C4B8(Motion *m,int index,float from,float to,float span,int arg) {
+extern "C" float func_0042C4B8(Motion *m,int index,int arg,float from,float to,float span) /* GT4 port: the order its caller has */ {
  float total=0.0f;
  List *list=&m->lists[index];
  Element *a=GT4_Motion__PlayList__getElement(list,from);
