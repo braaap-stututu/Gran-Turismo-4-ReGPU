@@ -6,7 +6,9 @@
  * beta in a few code words (crt0's call of the start-up hook) and adds the hook module, which
  * rewrites more code words when it runs. Here:
  *   - the disc's code below hal::kRamFirst (not mapped: the host exe lives there) is kept in a shadow
- *     buffer; code from there on is in guest memory as loaded;
+ *     buffer; code from there on is in guest memory as loaded. The buffer starts lower, at the PS2's
+ *     free RAM below the executable (0x80000-0xFFFFF): Spec II leaves it alone, but a mod can keep
+ *     data and GIF packets there, and Windows has its own memory at those addresses;
  *   - every translated function carries the hash of the beta words it was translated from
  *     (gt4s_fnrange, functable.c); a function whose words on the disc, or after a store into code,
  *     hash differently is dirty, and its translation hands over to the interpreter on entry;
@@ -19,11 +21,12 @@ extern void gt4_dbg(const char *fmt, ...);
 extern void gt4s_fatal(const char *what, uint32_t a, uint32_t b);
 extern int gt4s_rt_callback(EeCtx *c, uint32_t target); /* rt/sdk.c */
 
+#define LOW_RAM   0x00080000u /* the PS2's free RAM below the executable: data only, no code */
 #define SHADOW_LO 0x00100000u
 #define SHADOW_HI 0x00600000u /* hal::kRamFirst */
 #define RAM_END 0x02000000u
 
-static uint32_t g_shadow[(SHADOW_HI - SHADOW_LO) / 4];
+static _Alignas(16) uint32_t g_shadow[(SHADOW_HI - LOW_RAM) / 4];
 static volatile long g_code_lock;
 static volatile uint32_t g_dirty_n;
 static uint64_t g_icount; /* instructions interpreted */
@@ -66,16 +69,25 @@ static void prof_add(uint32_t entry, uint64_t n)
 GT4S_INLINE uint8_t *ip_mem(uint32_t ea)
 {
     const uint32_t pa = ea & 0x1FFFFFFFu;
-    if (__builtin_expect(pa - SHADOW_LO < SHADOW_HI - SHADOW_LO, 0))
-        return (uint8_t *)g_shadow + (pa - SHADOW_LO);
+    if (__builtin_expect(pa - LOW_RAM < SHADOW_HI - LOW_RAM, 0))
+        return (uint8_t *)g_shadow + (pa - LOW_RAM);
     return (uint8_t *)E_PTR(ea);
+}
+
+/* The low RAM for the DMAC (hal/dmac.cpp), by physical address; 0 when pa is not in it. A transfer that
+   runs on past 0x100000 reads the disc's code, as on the PS2: the longest (0xFFFF quadwords) still ends
+   inside the buffer. */
+_Static_assert(SHADOW_LO + 0xFFFFu * 16 <= SHADOW_HI, "a DMA transfer from the low RAM must end inside the shadow");
+uint8_t *gt4s_low_ram(uint32_t pa)
+{
+    return pa - LOW_RAM < SHADOW_LO - LOW_RAM ? (uint8_t *)g_shadow + (pa - LOW_RAM) : 0;
 }
 
 GT4S_INLINE uint32_t ip_fetch(uint32_t pc)
 {
     const uint32_t pa = pc & 0x1FFFFFFFu;
     if (pa - SHADOW_LO < SHADOW_HI - SHADOW_LO)
-        return g_shadow[(pa - SHADOW_LO) >> 2];
+        return g_shadow[(pa - LOW_RAM) >> 2];
     return *(volatile uint32_t *)E_PTR(pa);
 }
 
@@ -116,8 +128,8 @@ void gt4s_code_put(uint32_t addr, const void *src, uint32_t bytes)
     const uint8_t *s = (const uint8_t *)src;
     for (uint32_t i = 0; i < bytes; i++) {
         const uint32_t a = addr + i;
-        if (a >= SHADOW_LO && a < SHADOW_HI)
-            ((uint8_t *)g_shadow)[a - SHADOW_LO] = s[i];
+        if (a >= LOW_RAM && a < SHADOW_HI)
+            ((uint8_t *)g_shadow)[a - LOW_RAM] = s[i];
     }
 }
 

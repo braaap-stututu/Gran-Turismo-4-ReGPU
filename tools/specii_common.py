@@ -2,9 +2,9 @@
 import struct, os
 import rabbitizer
 
-SPECII = "D:/GT4_specii"
+SPECII = os.environ.get("GT4_SPECII_DIR", "D:/GT4_specii")
 ELF = SPECII + "/specii/SCUS_974.36"
-BUILD = "D:/GT4/build/specii"
+BUILD = os.environ.get("GT4_SPECII_BUILD", "D:/GT4/build/specii")
 CODE_LO, CODE_HI = 0x100000, 0x65FBBC     # game code
 HOOK_LO, HOOK_HI = 0x68A480, 0x68D14C     # hook module code
 DATA_LO, DATA_HI = 0x65FC00, 0x7341FC

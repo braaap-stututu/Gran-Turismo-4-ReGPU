@@ -585,7 +585,7 @@ bool FpeEffectiveAddress(const CONTEXT* c, const BYTE* ip, DWORD* ea, bool* push
     else
         a = r[rm];
     if (mod == 1)
-        a += DWORD(int(signed char(ip[k])));
+        a += DWORD(int((signed char)(ip[k])));
     else if (mod == 2)
         a += *reinterpret_cast<const DWORD*>(ip + k);
     *ea = a;
@@ -685,7 +685,7 @@ bool FpeHandle(EXCEPTION_POINTERS* info)
         const int cap = int(sizeof(g_fpeRec[0]));
         const BYTE* ip = reinterpret_cast<const BYTE*>(uintptr_t(c->Eip));
         int n = snprintf(o, cap, "fpe: %s(%s) eip %08lX thread %lu t=%lu.%03lu code %08lX mxcsr %08lX x87sw %04lX bytes %02X %02X %02X %02X %02X %02X %02X %02X\n",
-                         kind, unit, c->Eip, GetCurrentThreadId(), unsigned long(ms / 1000), unsigned long(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
+                         kind, unit, c->Eip, GetCurrentThreadId(), (unsigned long)(ms / 1000), (unsigned long)(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
                          ip[3], ip[4], ip[5], ip[6], ip[7]);
         n += snprintf(o + n, cap - n, "fpe:   regs");
         for (int i = 0; i < 8; i++)
