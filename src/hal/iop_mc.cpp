@@ -126,16 +126,17 @@ bool Match(const char* pat, const char* s)
     return *s && (*pat == '?' || *pat == *s) && Match(pat + 1, s + 1);
 }
 
-// sceMcStDateTime: resv, sec, min, hour, day, month, year (u16), in JST as the card keeps it
+// sceMcStDateTime: resv, sec, min, hour, day, month, year (u16), in the PC's local time: the game shows it
+// as it is (its time zone setting adds nothing: see PdiClock)
 void PutTime(uint8_t* d, fs::file_time_type t)
 {
     // (MSVC's file_clock counts FILETIME's 100 ns ticks from 1601. clock_cast goes through
     // utc_clock, whose leap-second table comes from the time zone database: ICU, which Wine lacks,
     // so it threw there)
     static_assert(std::is_same_v<fs::file_time_type::duration, std::chrono::duration<long long, std::ratio<1, 10000000>>>);
-    std::time_t tt = std::time_t(t.time_since_epoch().count() / 10000000 - 11644473600ll) + 9 * 3600;
+    std::time_t tt = std::time_t(t.time_since_epoch().count() / 10000000 - 11644473600ll);
     std::tm tm{};
-    gmtime_s(&tm, &tt);
+    localtime_s(&tm, &tt);
     d[0] = 0;
     d[1] = uint8_t(tm.tm_sec);
     d[2] = uint8_t(tm.tm_min);
