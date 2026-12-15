@@ -6,7 +6,7 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.6.6 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.6.6-beta)**
+**Latest release: [0.7.0 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.7.0-beta)**
 (14 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
@@ -358,7 +358,7 @@ Wheel, pedal, shifter and handbrake bindings are in `wheel_bindings.ini`, beside
 ### Your own cameras
 
 Race cameras of your own go in `cameras.ini` beside `gt4pc.exe`: copy
-[cameras.ini.example](cameras.ini.example) (in `docs` in a release) and edit it. Change view goes through GT4's
+[cameras.ini.example](cameras.ini.example) (beside `gt4pc.exe` in a release) and edit it. Change view goes through GT4's
 views as before; after GT4's chase view (and the Ultracam) come your cameras in the file's order. Each one is a
 `[camera]` section: a mount (`follow`: behind the car, level, eased after its heading; `body`: fixed to the car,
 pitching and rolling with it), the eye's place from the car's middle in metres (`x` right, `y` up, `z` back), the
