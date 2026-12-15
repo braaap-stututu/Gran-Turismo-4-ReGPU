@@ -9,7 +9,9 @@ registers and a 64-bit integer through one instead of two. So inside the game ev
     define void @f(float %x, i64 %y)  ->  define void @f(i32, i32, i32)   put back together at the top
     call void @f(float %a, i64 %b)    ->  call void @f(i32, i32, i32)     taken apart before the call
 
-which makes the n-th argument register (then stack entry) hold exactly the 32-bit build's n-th stack slot, for
+and a bool, char or short as a whole i32 that the callee cuts down itself, as the 32-bit build's did when it
+loaded the byte from the stack (a caller that thinks it passes an int leaves the upper bits set). Together this
+makes the n-th argument register (then stack entry) hold exactly the 32-bit build's n-th stack slot, for
 direct and indirect calls alike. Results are left alone. Calls to host functions (GT4_GAME_ABI) keep their
 types; host code that calls into the game with floats has to pass their bits (gt4_fcall, src/hal/game.cpp).
 """
@@ -23,7 +25,9 @@ DEFINE = re.compile(rf'^(define|declare) [^@]*@({NAME})\(')
 CALLEE = re.compile(rf'(?:([@%])({NAME})|inttoptr \([^()]*\))\(')
 TYPE = re.compile(r'^%("[^"]*"|[\w.$:-]+) = type (.*)$', re.M)
 ATTRIBUTE = re.compile(r'^(?:noundef|signext|zeroext|inreg|nonnull|noalias|nocapture|returned|readonly|readnone|writeonly|nofree|immarg|noext|'
+                       r'writable|dead_on_unwind|dead_on_return|nest|sret\((?:[^()]*)\)|initializes\((?:\([^()]*\),? ?)*\)|elementtype\([^()]*\)|'
                        r'align \d+|align\(\d+\)|dereferenceable(?:_or_null)?\(\d+\)|captures\([^()]*\)|nofpclass\([^()]*\)|range\([^()]*\)|byval\((?:[^()]*)\)) ?')
+NARROW = ("i1", "i8", "i16")
 SIMPLE = {"i1": 1, "i8": 1, "i16": 2, "i32": 4, "float": 4, "ptr": 4, "i64": 8, "double": 8, "i128": 16}
 
 
@@ -92,6 +96,19 @@ def apply(text, natural):
                 if a == "...":  # nothing reads them: tools/x64_varargs.py has been here
                     continue
                 typ, byval, value = parts(a)
+                if typ in NARROW and byval is None:
+                    if m.group(1) == "declare":
+                        new.append("i32")
+                        continue
+                    if not value:
+                        raise ValueError("unnamed parameter: " + line[:200])
+                    k, n = n, n + 1
+                    if re.match(r"^%\d+$", value):
+                        rename.append((re.compile(re.escape(value) + r"(?![\w.$-])"), f"%gt4.n{k}"))
+                        value = f"%gt4.n{k}"
+                    new.append(f"i32 %gt4.s{k}")
+                    top.append(f"  {value} = trunc i32 %gt4.s{k} to {typ}")
+                    continue
                 if typ not in ("float", "double", "i64", "i128") and byval is None:
                     if typ not in SIMPLE and not typ.startswith("<"):
                         raise ValueError("parameter: " + a)
@@ -148,6 +165,11 @@ def apply(text, natural):
             new, pre = [], []
             for a in split(line[c.end():end]):
                 typ, byval, value = parts(a)
+                if typ in NARROW and byval is None:
+                    n += 1
+                    pre.append(f"  %gt4.c{n} = {'sext' if 'signext' in a else 'zext'} {typ} {value} to i32")
+                    new.append(f"i32 %gt4.c{n}")
+                    continue
                 if typ not in ("float", "double", "i64", "i128") and byval is None:
                     if typ not in SIMPLE and not typ.startswith("<"):
                         raise ValueError("argument: " + a)
