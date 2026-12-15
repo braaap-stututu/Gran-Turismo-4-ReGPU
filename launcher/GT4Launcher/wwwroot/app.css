@@ -64,12 +64,12 @@ button:disabled { opacity: .45; cursor: default; }
 
 /* a smaller window: the tabs closer together, so all of them stay in view */
 .tabs button { white-space: nowrap; }
-@media (max-width: 1160px) {
+@media (max-width: 1300px) {
   .tabs { gap: 2px; }
   .tabs button { padding: 8px 11px; }
   .tabs button.on::after { left: 11px; right: 11px; }
 }
-@media (max-width: 960px) {
+@media (max-width: 1060px) {
   .top { padding: 12px 12px 4px; gap: 8px; }
   .tag, .top .mark { display: none; }
   .tabs button { padding: 8px 6px; font-size: 13px; }
@@ -250,6 +250,16 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); }
 .list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; min-height: 0; }
 #page-saves .panel > .list:first-of-type { flex: 1; }
 #card-backups { flex: 1; }
+/* mods: the list scrolls, the buttons under it stay in view */
+#page-mods { display: flex; flex-direction: column; }
+#page-mods .panel { max-height: 100%; }
+#page-mods .panel > :not(.list) { flex: none; }
+#page-mods .panel-head { gap: 8px; }
+#page-mods .panel-head h2 { margin-right: auto; }
+#mod-list .meta { white-space: normal; }
+#mod-list .item.off .title, #mod-list .item.off .meta { opacity: .6; }
+#mods-loose { margin: 10px 0 0; }
+#mods-status:not(:empty) { margin-top: 8px; }
 .item { display: flex; align-items: center; gap: 8px; background: var(--panel-2); border: 1px solid transparent; border-radius: 8px; padding: 9px 10px; transition: border-color .12s; }
 .item:hover { border-color: var(--line-2); }
 .item .main { flex: 1; min-width: 0; }

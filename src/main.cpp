@@ -1395,6 +1395,46 @@ int wmain(int argc, wchar_t** argv)
             TerminateProcess(GetCurrentProcess(), UINT(rc));
             return rc;
         }
+#ifndef GT4_SPECII
+        // The disc's files, for mods (docs/MODS.md; the launcher asks for the list to know where a mod's files go):
+        // --list-files <image> <out.txt> writes every path in GT4.VOL, --get-files <image> <path> <folder> copies a
+        // file or a folder of them out, unpacked.
+        const bool list = wcscmp(argv[i], L"--list-files") == 0;
+        if (list || wcscmp(argv[i], L"--get-files") == 0)
+        {
+            if (i + (list ? 2 : 3) >= argc)
+            {
+                Log("usage: gt4pc --list-files <disc image> <out.txt>  or  gt4pc --get-files <disc image> <path in GT4.VOL> <folder>");
+                return 1;
+            }
+            hal::DiscModsFolder({});
+            hal::CdvdInit(argv[i + 1]);
+            int rc = 1;
+            if (list)
+            {
+                std::string text;
+                for (const std::string& path : hal::DiscVolumeList())
+                    text += path + "\n";
+                const HANDLE h = text.empty() ? INVALID_HANDLE_VALUE : CreateFileW(argv[i + 2], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+                DWORD put = 0;
+                if (h != INVALID_HANDLE_VALUE)
+                {
+                    rc = WriteFile(h, text.data(), DWORD(text.size()), &put, nullptr) && put == text.size() ? 0 : 1;
+                    CloseHandle(h);
+                }
+                Log(rc ? "disc: no GT4.VOL files listed" : "disc: files listed");
+            }
+            else
+            {
+                const int made = hal::DiscVolumeCopyOut(std::filesystem::path(argv[i + 2]).string(), argv[i + 3]);
+                Log(made > 0 ? "disc: %d file(s) copied out" : "disc: nothing copied out (%d)", made);
+                rc = made > 0 ? 0 : 1;
+            }
+            LogFlush();
+            TerminateProcess(GetCurrentProcess(), UINT(rc)); // (as the wheel questions above)
+            return rc;
+        }
+#endif
         if (wcscmp(argv[i], L"--check-disc") == 0)
         {
             std::filesystem::path disc = i + 1 < argc ? std::filesystem::path(argv[i + 1]) : GetSettings().disc;

@@ -105,6 +105,28 @@ public sealed class Bridge
             case "gt2.remove":
                 await Task.Run(Gt2Music.Remove);
                 return Gt2Music.State();
+            // ---- mods (Mods.cs)
+            case "mods.state": return await Task.Run(Mods.State);
+            case "mods.add": // null: cancelled
+                {
+                    bool folder = a?["folder"]?.GetValue<bool>() == true;
+                    var picked = folder
+                        ? await _window.ShowOpenFolderAsync("Choose a mod's folder", null, false)
+                        : await _window.ShowOpenFileAsync("Choose mods: zips, or a mod's files", null, true, [("Mods and their files", ["*.*"]), ("Zips", ["*.zip"])]);
+                    if (picked is not { Length: > 0 }) return null;
+                    return await Task.Run(async () => { Mods.Begin(picked, folder); return await Mods.Continue(); });
+                }
+            case "mods.answer":
+                return await Task.Run(async () => { Mods.Answer(Str(a, "kind"), Str(a, "file"), Str(a, "value")); return await Mods.Continue(); });
+            case "mods.cancel":
+                Mods.Cancel();
+                return null;
+            case "mods.set":
+                await Task.Run(() => Mods.Set(Str(a, "name"), a?["on"]?.GetValue<bool>() == true));
+                return await Task.Run(Mods.State);
+            case "mods.remove":
+                await Task.Run(() => Mods.Remove(Str(a, "name")));
+                return await Task.Run(Mods.State);
             case "wheel.probe": // the wheels; with seconds, the axis moved in them
                 return await Wheels.Probe(Math.Clamp(a?["seconds"]?.GetValue<double>() ?? 0, 0, 10));
             case "wheel.watch": // the Wheel tab shown (live inputs as "wheel" events) or left

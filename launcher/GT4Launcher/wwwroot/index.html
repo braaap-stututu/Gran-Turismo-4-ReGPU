@@ -20,6 +20,7 @@
       <button data-tab="saves">Saves</button>
       <button data-tab="graphics">Graphics</button>
       <button data-tab="enhancements">Enhancements</button>
+      <button data-tab="mods">Mods</button>
       <button data-tab="wheel">Wheel</button>
       <button data-tab="settings">Settings</button>
       <button data-tab="report">Report</button>
@@ -155,7 +156,6 @@
         <button class="switch" id="texturePacks" role="switch"></button>
       </div>
       <button class="ghost" data-open="textures">Open the textures folder</button>
-      <button class="ghost" data-open="mods" data-tip="Files in the mods folder take the place of the files of the same path in the disc's GT4.VOL (mods/projects/slide/US/rtext.rt2), at any size. Your disc image is never changed: take a file out and the game's own comes back. Read when the game starts. Not in Spec II.">Open the mods folder</button>
     </section>
 
     <section class="panel">
@@ -284,6 +284,22 @@
         </label>
       </section>
     </div>
+  </main>
+
+  <!-- MODS: files in place of the disc's (Mods.cs) -->
+  <main class="page" id="page-mods" hidden>
+    <section class="panel">
+      <div class="panel-head"><h2>Mods</h2><button class="ghost small" id="mods-guide" data-url="https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/blob/main/docs/MODS.md" data-tip="Opens the mod guide on GitHub: installing mods, making one, and packing it for others.">Mod guide</button><button class="primary small" id="mods-make" data-url="https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/blob/main/docs/MODS.md#making-a-mod" data-tip="Opens the guide on GitHub at making your own: getting the game's files, changing them, and packing a mod for others.">How to make mods</button></div>
+      <p class="hint lead">Mods change GT4's own files: cars, courses, sounds, menus. Your disc image is never touched. They work in GT4, not in Spec II.</p>
+      <div class="list" id="mod-list"></div>
+      <div class="warn-note" id="mods-loose" hidden></div>
+      <div class="buttons-row">
+        <button class="primary small" id="mods-files" data-tip="Pick one or more zips, each a mod, or a mod's own files. The launcher finds where each file goes from your disc's list of files, and asks when it can't tell.">Add zip or files…</button>
+        <button class="ghost small" id="mods-folder" data-tip="Pick a mod that is already unpacked: the folder that holds its files.">Add a folder…</button>
+        <button class="ghost small push" data-open="mods" data-tip="Opens the mods folder beside gt4pc.exe. Each mod has a folder of its own in it.">Open folder</button>
+      </div>
+      <div class="status" id="mods-status"></div>
+    </section>
   </main>
 
   <!-- WHEEL -->
