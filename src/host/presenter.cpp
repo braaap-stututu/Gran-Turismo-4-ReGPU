@@ -12,6 +12,7 @@
 #include <windowsx.h>
 #include <wrl/client.h>
 
+#include "events.h"
 #include "log.h"
 #include "precise_sleep.h"
 #include "settings.h"
@@ -319,6 +320,7 @@ void Resize(UINT w, UINT h)
         b.Reset();
     Check(g_p.swapChain->ResizeBuffers(kBuffers, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, g_p.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0),
         "ResizeBuffers");
+    Event("window", "%ux%u%s", w, h, g_p.fullscreen ? ", fullscreen" : "");
     g_p.width = w, g_p.height = h;
     CreateTargets();
     Log("presenter: output %ux%u (%.3f:1)", w, h, double(w) / double(h));

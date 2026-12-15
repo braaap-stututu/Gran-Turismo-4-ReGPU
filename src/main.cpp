@@ -34,6 +34,7 @@
 #if GT4_HAVE_GAME
 #include "hal/game.h"
 #endif
+#include "host/events.h"
 #include "host/log.h"
 #include "host/audio.h"
 #include "host/presenter.h"
@@ -1099,6 +1100,7 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
             DWORD(info->ExceptionRecord->ExceptionInformation[1]));
     Log("crash: eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX", c->Eax, c->Ebx, c->Ecx, c->Edx,
         c->Esi, c->Edi, c->Ebp, c->Esp);
+    EventsDump();
     // the dumps below read through the registers and the stack and can fault again: keep these lines
     LogFlush();
     // Game memory around each register that points into EE RAM.
@@ -1222,6 +1224,7 @@ void AbortHandler(int)
             len += snprintf(line + len, sizeof line - len, " %08lX", DWORD(uintptr_t(t_throwFrames[k])));
         Log("%s", line);
     }
+    EventsDump();
     LogFlush();
 }
 
@@ -1336,14 +1339,26 @@ int wmain(int argc, wchar_t** argv)
                     if (quiet == 2)
                     {
                         Log("boot: the game has drawn almost nothing for 10 s (stuck?): its threads follow");
+                        EventsDump();
                         std::thread([] { gt4_heap_summary(); hal::KernelDescribe(); LogFlush(); }).detach();
                     }
                     gt4_heap_dump("5 s report");
+                }
+                // GT4_CRASH_TEST=segv|abort|fatal (test runs): stop that way at GT4_CRASH_AT game seconds
+                static const char* const crashTest = getenv("GT4_CRASH_TEST");
+                if (crashTest && hal::GameSeconds() >= (getenv("GT4_CRASH_AT") ? atof(getenv("GT4_CRASH_AT")) : 30))
+                {
+                    if (!strcmp(crashTest, "abort"))
+                        abort();
+                    if (!strcmp(crashTest, "fatal"))
+                        Fatal("GT4_CRASH_TEST");
+                    *reinterpret_cast<volatile int*>(uintptr_t(0x10)) = 1;
                 }
                 if (hal::GameSeconds() >= stopAt)
                 {
                     gt4_heap_summary();
                     hal::KernelDescribe();
+                    EventsDump();
                     Log("boot: stopping after GT4_RUN_SECONDS");
                     AudioStop(); // closes GT4_AUDIO_WAV
                     hal::PadStop();

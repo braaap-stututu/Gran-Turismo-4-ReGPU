@@ -2409,6 +2409,12 @@ extern "C" int gt4_race_free_wait(unsigned vs)
 // a race step with no high frame rate loop of ours (the Spec II build's race runs the game's own
 // loop): the renderer keeps its menu in-between pictures out of the race, as for retail's loop
 extern "C" void gt4_race_step_mark(void) { g_hfrRaceAt.store(SteadyNs(), std::memory_order_relaxed); }
+// seconds since the last race step or picture, -1 before the first (the crash log's recent events)
+extern "C" double gt4_race_step_ago(void)
+{
+    const int64_t at = g_hfrRaceAt.load(std::memory_order_relaxed);
+    return at ? double(SteadyNs() - at) / 1e9 : -1;
+}
 // a picture done: the step's first after its flip, the others as soon as they are drawn
 extern "C" void gt4_race_free_shown(int first)
 {

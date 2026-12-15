@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "host/events.h"
 #include "host/log.h"
 #include "host/presenter.h"
 #include "host/settings.h"
@@ -336,6 +337,9 @@ extern "C" int gt4_regpu_file(const void* io, const char* path, int start)
 {
     if (!start)
         return g_reading && io == g_reading;
+    // a menu project's file opened ("/projects/us/arcade/arcade.mproject"): its name, for the crash log's recent events
+    if (const char* name = path ? strrchr(path, '/') : nullptr; name && strstr(name, ".mproject") && strcmp(name, "/cursor.mproject"))
+        Event("project", "%.*s", int(strlen(name) - sizeof "/.mproject" + 1), name + 1);
     static const char want[] = "/option/option.mproject";
     const size_t n = path ? strlen(path) : 0, w = sizeof want - 1;
     if (n >= w && !strcmp(path + n - w, want))
@@ -418,7 +422,7 @@ extern "C" void gt4_regpu_apply(int p, const int* index, int n)
         else
             (strcmp(row->key, "grid_cars") ? g_scale : g_grid) = c.value;
         want.emplace_back(row->key, c.ini);
-        Log("regpu options: %s = %s%s", row->key, c.ini, row->set ? "" : " (from the next start)");
+        Event("option", "%s = %s%s", row->key, c.ini, row->set ? "" : " (from the next start)");
     }
     if (want.empty())
         return;

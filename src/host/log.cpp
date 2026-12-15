@@ -1,4 +1,5 @@
 #include "log.h"
+#include "events.h"
 
 #include <windows.h>
 
@@ -123,6 +124,7 @@ void Fatal(const char* fmt, ...)
     va_start(args, fmt);
     Write("FATAL: ", fmt, args);
     va_end(args);
+    EventsDump();
     LogFlush();
     std::_Exit(1);
 }
