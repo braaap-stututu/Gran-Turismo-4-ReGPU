@@ -1797,6 +1797,53 @@ Target* ShownTarget(uint32_t fbp)
     return Find(g_r.targets, g_r.targetAt, fbp, true);
 }
 
+// A GS local -> local transfer out of a frame buffer drawn here (hal::GsPrim::IsLocalCopy, made by
+// gs.cpp LocalCopy), in draw order: the source rectangle of its target, colours and alpha bytes at
+// the render scale, into the target at the destination (made or grown to hold it), which later
+// draws read as frame buffer feedback. (The Rygar Edition's headlights light the road from copies
+// of the race picture made this way: without them the beams drew nothing.)
+void RunLocalCopy(const hal::GsPrim& p, ID3D12GraphicsCommandList* list)
+{
+    const uint64_t bb = p.tex0, pos = p.clamp, reg = p.texa;
+    const uint32_t sbp = uint32_t(bb & 0x3FFF), dbp = uint32_t((bb >> 32) & 0x3FFF);
+    const UINT ssax = UINT(pos & 0x7FF), ssay = UINT((pos >> 16) & 0x7FF), dsax = UINT((pos >> 32) & 0x7FF), dsay = UINT((pos >> 48) & 0x7FF);
+    UINT w = UINT(reg & 0xFFF), h = UINT((reg >> 32) & 0xFFF);
+    if (sbp == dbp || !w || !h)
+        return; // (a copy within one buffer: LocalCopy makes none)
+    Target& from = TargetFor(sbp, list);
+    if (ssax >= from.w || ssay >= from.h)
+        return;
+    w = std::min(w, from.w - ssax), h = std::min(h, from.h - ssay);
+    Target& to = TargetFor(dbp, list, dsax + w, dsay + h); // (std::map: from stays valid)
+    GrowTarget(list, to, dsax + w, dsay + h);
+    if (dsax >= to.w || dsay >= to.h)
+        return;
+    w = std::min(w, to.w - dsax), h = std::min(h, to.h - dsay);
+    const UINT s = Scale(), sy = ScaleY();
+    const D3D12_BOX box{ ssax * s, ssay * sy, 0, (ssax + w) * s, (ssay + h) * sy, 1 };
+    Transition(list, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Transition(list, to, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.Type = src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dst.pResource = to.tex.Get(), src.pResource = from.tex.Get();
+    list->CopyTextureRegion(&dst, dsax * s, dsay * sy, 0, &src, &box);
+    AbTransition(list, from, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    AbTransition(list, to, D3D12_RESOURCE_STATE_COPY_DEST);
+    dst.pResource = to.ab.Get(), src.pResource = from.ab.Get();
+    list->CopyTextureRegion(&dst, dsax * s, dsay * sy, 0, &src, &box);
+    Transition(list, from, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    AbTransition(list, from, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Transition(list, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    AbTransition(list, to, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    g_cnt.worked = true, g_cnt.copies += 2;
+    from.lastUse = to.lastUse = g_r.number;
+    if (std::find(g_r.drawn.begin(), g_r.drawn.end(), dbp) == g_r.drawn.end())
+        g_r.drawn.push_back(dbp);
+    static int told = 0;
+    if (told < 4)
+        told++, Log("gs renderer: local -> local copy %ux%u from FBP %u (%u,%u) to %u (%u,%u), targets %ux%u -> %ux%u", w, h, sbp, ssax, ssay, dbp, dsax, dsay, from.w, from.h, to.w, to.h);
+}
+
 // A frame buffer target of w x h GS pixels, cleared (black, alpha bytes 0)
 Target MakeTarget(ID3D12GraphicsCommandList* list, UINT w, UINT h)
 {
@@ -4356,6 +4403,12 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         while (i < f.prims.size())
         {
             const hal::GsPrim& p0 = f.prims[i];
+            if (p0.IsLocalCopy())
+            {
+                RunLocalCopy(p0, list);
+                segEnd = ++i; // (the next draws' extent from them)
+                continue;
+            }
             const uint32_t fbp = uint32_t(p0.frame & 0x1FF) * 32; // FBP in 2048-word units -> blocks of 64 words... kept as an id
             // What the target must hold: what the primitives drawn into it from here (in a row) can
             // draw, each up to its scissor's far corner. The game leaves the scissor at 1024 x 1024
