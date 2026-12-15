@@ -86,13 +86,13 @@ std::optional<Volume> Open()
 }
 }
 
-std::vector<uint8_t> hal::DiscVolumeFile(const char* path)
+bool hal::DiscVolumeWhere(const char* path, uint64_t& at, uint32_t& bytes)
 {
     static std::mutex lock;
     static std::optional<Volume> volume;
     std::lock_guard guard(lock);
     if (!volume && !(volume = Open()))
-        return {};
+        return false;
 
     uint32_t parent = 1; // the root folder
     for (const char* name = path; *name;)
@@ -113,17 +113,26 @@ std::vector<uint8_t> hal::DiscVolumeFile(const char* path)
             }
         }
         if (!node || node[0] != (end ? 0 : 1))
-            return {};
+            return false;
         if (!end)
         {
-            const uint32_t size = U32(node + 9);
-            std::vector<uint8_t> d(size <= 16u << 20 ? size : 0);
-            if (d.empty() || !hal::DiscRead(volume->files + uint64_t(U32(node + 1)) * kPage, d.data(), size))
-                return {};
-            return d;
+            at = volume->files + uint64_t(U32(node + 1)) * kPage, bytes = U32(node + 9);
+            return true;
         }
         parent = U32(node + 1);
         name = end + 1;
     }
-    return {};
+    return false;
+}
+
+std::vector<uint8_t> hal::DiscVolumeFile(const char* path)
+{
+    uint64_t at = 0;
+    uint32_t size = 0;
+    if (!DiscVolumeWhere(path, at, size))
+        return {};
+    std::vector<uint8_t> d(size <= 16u << 20 ? size : 0);
+    if (d.empty() || !hal::DiscRead(at, d.data(), size))
+        return {};
+    return d;
 }

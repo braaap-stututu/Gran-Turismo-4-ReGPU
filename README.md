@@ -131,6 +131,10 @@ What works:
 - **Your own MIDI songs:** put `.mid` files in a folder named `midi` beside `gt4pc.exe` and GT4 plays them on the World
   Map, GT Mode's main menu, every other time you open it. The other menus keep their own music. GT4's own music player
   plays them, with GT4's own instruments, off your disc. Not in races, and not in Spec II.
+- **Your own mp3 songs:** put `.mp3` files in a folder named `mp3` beside `gt4pc.exe` and they join the Jukebox Library
+  (the music icon at the top right of the World Map), with the title, artist and genre from their tags, or from a file
+  name like `Artist - Title.mp3`. Play them there, and add them to the Race or Slideshow playlist like GT4's own songs.
+  Up to 63 songs, read when the game starts; a song whose file goes leaves the playlists. Not in Spec II.
 - **Updates** (Updates tab) and **bug reports** (Report tab).
 
 ## Gran Turismo 4 Spec II
