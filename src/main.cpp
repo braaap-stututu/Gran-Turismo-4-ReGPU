@@ -20,6 +20,7 @@
 #include "disc/core_gt4.h"
 #include "disc/iso9660.h"
 #include "host/gs_renderer.h"
+#include "hal/disc_volume.h"
 #include "hal/dmac.h"
 #include "hal/gs.h"
 #include "hal/mp3_music.h"
@@ -1268,6 +1269,12 @@ int wmain(int argc, wchar_t** argv)
         const char* e = getenv("GT4_PACK_DIR"); // test runs: another folder of texture packs
         hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
     }
+#ifndef GT4_SPECII // the folder beside the exe holds GT4's files, not Spec II's
+    {
+        const char* e = getenv("GT4_MODS_DIR"); // test runs: another folder of mods
+        hal::DiscModsFolder(e && *e ? std::filesystem::path(e) : ExeDir() / "mods");
+    }
+#endif
     {
         const char* e = getenv("GT4_MUSIC_DIR"); // test runs: another folder of extra menu songs
         hal::MusicPackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "music");

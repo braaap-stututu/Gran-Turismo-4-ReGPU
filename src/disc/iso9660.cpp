@@ -46,8 +46,19 @@ static bool ReadAt(void* file, uint64_t offset, void* out, size_t size)
     }
     return file != nullptr;
 }
+bool IsoImage::ReadOverlaid(void* file, uint64_t offset, void* out, size_t size)
+{
+    const size_t inside = offset >= size_ ? 0 : size_t(std::min<uint64_t>(size, size_ - offset));
+    if (inside && !ReadAt(file, offset, out, inside))
+        return false;
+    memset(static_cast<uint8_t*>(out) + inside, 0, size - inside);
+    overlay_(offset, out, size);
+    return true;
+}
 bool IsoImage::Read(uint64_t offset, void* out, size_t size)
 {
+    if (overlay_)
+        return ReadOverlaid(file_, offset, out, size);
     // GT4_DISC_LOG=ms (test runs): reads that take that long, which hold the game's threads up
     static const double ms = getenv("GT4_DISC_LOG") ? atof(getenv("GT4_DISC_LOG")) : 0.0;
     if (ms <= 0.0)
@@ -60,7 +71,11 @@ bool IsoImage::Read(uint64_t offset, void* out, size_t size)
         Log("disc: %zu KB at sector %llu took %.1f ms", size / 1024, (unsigned long long)(offset / 2048), took);
     return ok;
 }
-bool IsoImage::ReadBehind(uint64_t offset, void* out, size_t size) { return ReadAt(behind_ ? behind_ : file_, offset, out, size); }
+bool IsoImage::ReadBehind(uint64_t offset, void* out, size_t size)
+{
+    void* file = behind_ ? behind_ : file_;
+    return overlay_ ? ReadOverlaid(file, offset, out, size) : ReadAt(file, offset, out, size);
+}
 
 bool IsoImage::Open(const std::filesystem::path& path)
 {
@@ -75,6 +90,9 @@ bool IsoImage::Open(const std::filesystem::path& path)
         return false;
     }
     behind_ = open(FILE_FLAG_SEQUENTIAL_SCAN);
+    LARGE_INTEGER length{};
+    GetFileSizeEx(static_cast<HANDLE>(file_), &length);
+    size_ = uint64_t(length.QuadPart);
     uint8_t pvd[kSector];
     if (!Read(16ull * kSector, pvd, kSector) || pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5) != 0)
     {

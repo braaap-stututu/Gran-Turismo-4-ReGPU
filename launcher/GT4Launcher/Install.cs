@@ -29,6 +29,8 @@ public static class Paths
     public static string Midi => Path.Combine(GameDir, "midi");
     /// <summary>The player's own mp3 songs for the Jukebox (src/hal/mp3_music.h).</summary>
     public static string Mp3 => Path.Combine(GameDir, "mp3");
+    /// <summary>Files in place of the disc's GT4.VOL files, by the same paths (src/hal/disc_volume.h).</summary>
+    public static string Mods => Path.Combine(GameDir, "mods");
     public static string Log => Path.Combine(GameDir, "gt4.log");
 
     static string FindExe()

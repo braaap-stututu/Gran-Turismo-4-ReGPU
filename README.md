@@ -70,6 +70,11 @@ What works:
 - **Texture packs made for PCSX2:** put a pack's folder (`SCUS-97328`, or its `replacements` folder) in a folder named
   `textures` beside `gt4pc.exe`. PNG, JPG and DDS pictures are read. **Texture packs** on the in-game ReGPU Graphics
   screen or in the launcher turns them off.
+- **Mods:** files in a folder named `mods` beside `gt4pc.exe` take the place of the files of the same path in the
+  disc's `GT4.VOL` archive (for example `mods/projects/slide/US/rtext.rt2`, the Jukebox's text), at any size. Give
+  files as they are unpacked; the port packs those the disc keeps packed. Your disc image is never changed: take a
+  file out and the game's own comes back. The log (`gt4.log`) lists each mod used, or why one was left out. Read
+  when the game starts. Not in Spec II.
 - **Sharp UI:** the race HUD and the menus' lettering redrawn by hand to match GT4's, so they're sharp at any
   resolution. It's a remake, not an upscale. On by default; the launcher's Enhancements tab turns it off.
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.

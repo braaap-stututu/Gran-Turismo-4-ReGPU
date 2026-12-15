@@ -29,10 +29,19 @@ public:
     // the same through a file handle of its own, for a thread loading much at once: one handle's reads wait for each other
     bool ReadBehind(uint64_t offset, void* out, size_t size);
     std::vector<uint8_t> ReadFile(const Entry& file);
+    uint64_t Size() const { return size_; } // the image's length in bytes
+
+    // Mods (src/hal/disc_mods.cpp): every read passes through this once it is set, to have replaced bytes put in;
+    // bytes past the image's end read as zeros first, where the mods keep their files. Set before the game reads.
+    using Overlay = void (*)(uint64_t offset, void* out, size_t size);
+    void SetOverlay(Overlay overlay) { overlay_ = overlay; }
 
 private:
     void* file_ = nullptr;   // HANDLEs
     void* behind_ = nullptr;
     std::string volumeId_;
     Entry root_;
+    uint64_t size_ = 0;
+    Overlay overlay_ = nullptr;
+    bool ReadOverlaid(void* file, uint64_t offset, void* out, size_t size);
 };
