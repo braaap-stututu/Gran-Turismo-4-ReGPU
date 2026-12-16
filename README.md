@@ -202,9 +202,10 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   ([third_party/regpu](third_party/regpu)).
 - **[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)** (MIT), the engine of
   [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design,
-  how PCSX2 names the pictures of a texture pack, what the DualSense's triggers do, and the idea and settings of
+  how PCSX2 names the pictures of a texture pack, what the DualSense's triggers do, the idea and settings of
   your own race cameras
-  ([third_party/gt3-revisited](third_party/gt3-revisited)).
+  ([third_party/gt3-revisited](third_party/gt3-revisited)), and the form of mods that add cars, with GT4 Revisited's
+  code that reads them ([src/hal/gt4r](src/hal/gt4r)).
 - **[Console Cheat Codes](https://github.com/CookiePLMonster/Console-Cheat-Codes)** by Silent (Adrian Zdanowicz, MIT):
   the GT3 camera's values ([third_party/silent-cheats](third_party/silent-cheats)).
 - [PCSX2](https://pcsx2.net/): the reference the picture and sound were checked against. No PCSX2 code is

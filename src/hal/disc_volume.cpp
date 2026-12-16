@@ -22,6 +22,7 @@
 #include <zlib.h>
 
 #include "hal/iop.h"
+#include "hal/mod_cars.h"
 #include "host/log.h"
 
 namespace
@@ -352,17 +353,109 @@ std::vector<uint8_t> Deflate(const std::vector<uint8_t>& plain)
 
 void hal::DiscModsFolder(const std::filesystem::path& dir) { g_modsDir = dir; }
 
+namespace
+{
+// Files the game asks for that are made here, or are a mod's and not on the disc at all: where each one is, in the
+// volume's pages. The game's own lookup asks here first (gt4_mod_file), so the disc's contents need no room for them.
+struct Place
+{
+    uint32_t page, size;
+};
+std::map<std::string, Place> g_added; // by path in lower case; set before the game reads, then only read
+uint32_t g_nextPage = 0;              // the first page past the image, and past what was put there
+
+void AddFile(const Volume& volume, const std::string& path, Patch p)
+{
+    p.at = volume.files + uint64_t(g_nextPage) * kPage;
+    g_added[Lower(path)] = { g_nextPage, uint32_t(p.size) };
+    g_nextPage += uint32_t((p.size + kPage - 1) / kPage) + 1;
+    g_patches.push_back(std::move(p));
+}
+
+std::vector<uint8_t> Unpacked(std::vector<uint8_t> d)
+{
+    static const uint8_t kPacked[4] = { 0xC5, 0xEE, 0xF7, 0xFF }; // then minus the unpacked size, raw deflate
+    if (d.size() < 8 || memcmp(d.data(), kPacked, 4) || 0u - U32(&d[4]) > 64u << 20)
+        return d;
+    std::vector<uint8_t> out(0u - U32(&d[4]));
+    z_stream z{};
+    if (inflateInit2(&z, -15) != Z_OK)
+        return {};
+    z.next_in = d.data() + 8, z.avail_in = uInt(d.size() - 8);
+    z.next_out = out.data(), z.avail_out = uInt(out.size());
+    const int rc = inflate(&z, Z_FINISH);
+    const bool good = z.avail_out == 0 && (rc == Z_STREAM_END || rc == Z_OK || rc == Z_BUF_ERROR);
+    inflateEnd(&z);
+    return good ? out : std::vector<uint8_t>{};
+}
+
+void PlaceFiles();
+}
+
+// Is path (as the game asks for it) a file of the mods'? Where it is, from the volume's first file page, and its size.
+extern "C" int gt4_mod_file(const char* path, unsigned* page, unsigned* size)
+{
+    if (g_added.empty())
+        return 0;
+    while (*path == '/') path++;
+    const auto it = g_added.find(Lower(path));
+    if (it == g_added.end())
+        return 0;
+    *page = it->second.page, *size = it->second.size;
+    return 1;
+}
+
 void hal::DiscModsStart()
 {
     std::error_code ec;
-    if (g_modsDir.empty() || !std::filesystem::is_directory(g_modsDir, ec))
+    if (g_modsDir.empty())
         return;
+    if (std::filesystem::is_directory(g_modsDir, ec))
+        PlaceFiles();
+#ifndef GT4_SPECII
+    const std::map<std::string, std::vector<uint8_t>> made =
+        mods::BuildCars(g_modsDir, [](const std::string& path) { return Unpacked(DiscVolumeFile(path.c_str())); }, g_modsDir.parent_path() / "mod_cache");
+    if (made.empty())
+        return;
+    std::lock_guard guard(g_volumeLock);
+    const Volume* volume = TheVolume();
+    if (!volume)
+        return;
+    for (const auto& [path, bytes] : made)
+        AddFile(*volume, path, { 0, bytes, nullptr, bytes.size() });
+    DiscSetOverlay(Overlay);
+#endif
+}
+
+std::vector<std::string> hal::DiscModsCopyOut(const std::filesystem::path& outDir)
+{
+    std::vector<std::string> made;
+    for (const auto& [path, place] : g_added)
+    {
+        std::vector<uint8_t> b(place.size);
+        const std::filesystem::path file = outDir / std::filesystem::path(path);
+        std::error_code ec;
+        std::filesystem::create_directories(file.parent_path(), ec);
+        const HANDLE h = CreateFileW(file.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD put = 0;
+        if (h == INVALID_HANDLE_VALUE)
+            continue;
+        if (b.empty() || (DiscRead(g_volume->files + uint64_t(place.page) * kPage, b.data(), uint32_t(b.size())) && WriteFile(h, b.data(), DWORD(b.size()), &put, nullptr)))
+            made.push_back(path);
+        CloseHandle(h);
+    }
+    return made;
+}
+
+namespace
+{
+void PlaceFiles()
+{
+    std::error_code ec;
     std::vector<std::filesystem::path> files;
     for (auto it = std::filesystem::recursive_directory_iterator(g_modsDir, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
         if (it->is_regular_file(ec))
             files.push_back(it->path());
-    if (files.empty())
-        return;
 
     std::lock_guard guard(g_volumeLock);
     Volume* volume = TheVolume();
@@ -371,8 +464,11 @@ void hal::DiscModsStart()
         Log("mods: the disc has no GT4.VOL to put mods in");
         return;
     }
-    const uint64_t end = DiscSize();
-    uint32_t next = uint32_t((std::max(end, volume->files) - volume->files + kPage - 1) / kPage) + 1; // the first page past the image
+    const uint64_t end = hal::DiscSize();
+    uint32_t& next = g_nextPage;
+    next = uint32_t((std::max(end, volume->files) - volume->files + kPage - 1) / kPage) + 1;
+    if (files.empty())
+        return;
     std::vector<std::vector<uint8_t>> before = volume->pages;
     std::vector<Patch> data;
     std::vector<std::string> names;
@@ -387,8 +483,11 @@ void hal::DiscModsStart()
     {
         std::filesystem::path file;
         std::string mod, rel; // the mod's folder (empty: straight in mods), and the path in mods for the log
+        int priority = 0;     // its mod.ini's
+        bool operator>(const Wanted& o) const { return mod.empty() != o.mod.empty() ? mod.empty() : priority != o.priority ? priority > o.priority : mod > o.mod; }
     };
-    std::map<std::string, Wanted> wanted;
+    std::map<std::string, Wanted> wanted, added; // in place of the volume's, and beside them
+    std::map<std::string, mods::ModInfo> infos;
     for (const std::filesystem::path& file : files)
     {
         const std::u8string u8 = file.lexically_relative(g_modsDir).generic_u8string();
@@ -397,8 +496,29 @@ void hal::DiscModsStart()
         for (size_t at = lower.find('/'); it == known.end() && at != std::string::npos; at = lower.find('/', at + 1))
             it = known.find(lower.substr(at + 1));
         const size_t first = lower.find('/');
+        mods::ModInfo info;
+        if (first != std::string::npos)
+        {
+            const auto [at, fresh] = infos.try_emplace(lower.substr(0, first));
+            if (fresh)
+                at->second = mods::ReadModInfo(g_modsDir / std::filesystem::path(u8.substr(0, first)));
+            info = at->second;
+        }
+        if (!info.ours)
+            continue;
         if (it == known.end())
         {
+            // a mod's files folder (GT4 Revisited's): what the volume doesn't have is one more file
+            if (const size_t in = lower.find("/files/"); in != std::string::npos && in + 7 < lower.size())
+            {
+                const Wanted w{ file, lower.substr(0, first), rel, info.priority };
+                const auto [have, fresh] = added.emplace(lower.substr(in + 7), w);
+                if (!fresh && w > have->second)
+                    have->second = w;
+                continue;
+            }
+            if (info.any) // its cars, rims, pictures and the rest: mod_cars.cpp
+                continue;
             // a mod's own mod.ini and read-me
             const std::u8string e8 = file.extension().generic_u8string();
             const std::string ext = Lower(std::string(e8.begin(), e8.end()));
@@ -406,15 +526,32 @@ void hal::DiscModsStart()
                 Log("mods: %s is not a file in GT4.VOL: left out", rel.c_str());
             continue;
         }
-        Wanted w{ file, it->first.size() == lower.size() ? std::string() : lower.substr(0, first), rel };
+        Wanted w{ file, it->first.size() == lower.size() ? std::string() : lower.substr(0, first), rel, info.priority };
         const auto [have, fresh] = wanted.emplace(it->second, w);
         if (fresh)
             continue;
-        const bool wins = have->second.mod.empty() ? false : w.mod.empty() || w.mod > have->second.mod;
+        const bool wins = w > have->second;
         Log("mods: %s is left out: %s is used for the same file", (wins ? have->second.rel : rel).c_str(), (wins ? rel : have->second.rel).c_str());
         if (wins)
             have->second = w;
     }
+    for (const auto& [path, w] : added)
+    {
+        const uintmax_t size = std::filesystem::file_size(w.file, ec);
+        const HANDLE h = ec || size >= 0xFFFFFFFFu ? INVALID_HANDLE_VALUE : CreateFileW(w.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            Log("mods: %s cannot be read, or is 4 GB or more: left out", w.rel.c_str());
+            continue;
+        }
+        AddFile(*volume, path, { 0, {}, h, uint64_t(size) });
+        Log("mods: %s, a new file (%llu bytes)", w.rel.c_str(), (unsigned long long)size);
+    }
+    if (!g_patches.empty())
+        hal::DiscSetOverlay(Overlay);
+    const size_t before_ = g_patches.size();
+    if (wanted.empty())
+        return;
     for (const auto& [path, w] : wanted)
     {
         const std::filesystem::path& file = w.file;
@@ -478,14 +615,14 @@ void hal::DiscModsStart()
     std::vector<Patch> contents;
     std::vector<bool> fits(volume->pages.size(), true);
     uint8_t head[0x40] = {};
-    DiscRead(volume->at, head, sizeof head);
+    hal::DiscRead(volume->at, head, sizeof head);
     const uint32_t count = U32(head + 0x10) >> 16;
     std::vector<uint8_t> table((count + 1) * 4);
-    DiscRead(volume->at + 0x40, table.data(), uint32_t(table.size()));
+    hal::DiscRead(volume->at + 0x40, table.data(), uint32_t(table.size()));
     const auto start = [&](uint32_t i) { return U32(&table[i * 4]) ^ (i + 1) * kKey; };
     const uint32_t first = start(0), room = start(count) - first;
     std::vector<uint8_t> disc(room);
-    DiscRead(volume->at + first, disc.data(), room);
+    hal::DiscRead(volume->at + first, disc.data(), room);
     const auto pack = [](const std::vector<uint8_t>& page) {
         std::vector<uint8_t> plain = page;
         for (uint8_t& b : plain)
@@ -542,10 +679,12 @@ void hal::DiscModsStart()
         Log("mods: %s", names[k].c_str());
         g_patches.push_back(std::move(data[k]));
     }
-    if (g_patches.empty())
+    if (g_patches.size() == before_)
         return;
+    const size_t placed = g_patches.size() - before_;
     for (Patch& p : contents)
         g_patches.push_back(std::move(p));
-    DiscSetOverlay(Overlay);
-    Log("mods: %zu file(s) in place of the disc's", g_patches.size() - contents.size());
+    hal::DiscSetOverlay(Overlay);
+    Log("mods: %zu file(s) in place of the disc's", placed);
+}
 }

@@ -26,6 +26,7 @@ Copy-Item "$root\third_party\openxr\bin\openxr_loader.dll" $payload # VR: the ga
 Copy-Item "$root\assets\fonts\*" "$payload\fonts" -Recurse
 Copy-Item "$root\README.md", "$root\LICENSE", "$root\gt4.ini.example", "$root\cameras.ini.example", "$root\docs\MODS.md" "$payload\docs"
 Copy-Item "$root\third_party\silent-cheats\LICENSE" "$payload\docs\LICENSE-silent-cheats.txt" # the GT3 camera (MIT: the notice goes along)
+Copy-Item "$root\src\hal\gt4r\LICENSE" "$payload\docs\LICENSE-gt4-revisited.txt" # mods that add cars (MIT: the notice goes along)
 Copy-Item "$root\third_party\libchdr\NOTICE.txt" "$payload\docs\LICENSE-libchdr.txt" # CHD images (BSD: the notice goes along)
 Copy-Item "$root\third_party\openxr\LICENSE" "$payload\docs\LICENSE-openxr.txt" # the OpenXR loader (Apache 2.0: the licence goes along)
 
