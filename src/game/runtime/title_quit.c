@@ -108,11 +108,14 @@ static void set_int(char *obj, const char *name, int v)
 static char *g_title; /* the title page while one is up, as last initialised */
 
 /* A page is about to run its onInitialize. */
+void gt4_event(const char *tag, const char *a, const char *b); /* the crash log's recent events (src/host/events.cpp) */
 void gt4_title_quit_init(char *root)
 {
+    int id = root ? *(int *)(root + 0x10) : 0; /* the page's name, as named() reads it */
     char *list, *credit, *label, *s;
     int copy[4], ret[4], n;
     VEntry *e;
+    if (id && !named(root, "CursorRoot")) gt4_event("page", g_tq_GetName(id), 0);
     if (!named(root, "TopRoot")) return;
     list = member(root, "button_list");
     credit = member(member(root, "hidden"), "Credit");

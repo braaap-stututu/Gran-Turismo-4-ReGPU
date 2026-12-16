@@ -22,6 +22,7 @@ void func_005A48D8(int dst, int v, int n); /* memset */
 int func_004A5DA0(float x);
 int func_005ADB90(void);  /* GetThreadId */
 void func_005ADBC0(void); /* SleepThread */
+void gt4_dma_nudge(void); /* src/hal/dmac.cpp: the DMA thread looks for started transfers now */
 int func_005ADBF0(int tid);
 signed char func_004AA858(unsigned char *st, int pages);
 void func_004AAAF0(unsigned char *st);
@@ -86,6 +87,7 @@ int game_4A0F68(int ch)
     node[1] = (unsigned)func_005ADB90();
     node[0] = (unsigned)*list;
     *list = node;
+    gt4_dma_nudge();
     for (int tries = 0x77; *busy; tries--)
     {
         if (tries < 0)

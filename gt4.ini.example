@@ -47,6 +47,12 @@ race_gauge = original
 # championships run, to the nearest lap (1 to 10; 1 is GT4's own)
 grid_cars = 6
 lap_multiplier = 1
+# how ordinary races start: original (as the course has it), rolling or standing
+start_type = original
+# run through the waits in missions 25 to 34, which hold your car while the others drive off
+skip_mission_wait = false
+# ASM and TCS in GT Mode: original (each car's own settings), tcs (TCS only) or off
+driving_aids = original
 # GT4's own chase view follows the car's heading as loosely as GT3's did: the car turns further in front of the camera
 gt3_camera = false
 # the chase camera (an extra race view after GT4's chase view; its page: the race pause menu, Tab / View)
@@ -63,6 +69,8 @@ chase_look_ahead = 3.25
 chase_speed_fov = 12
 chase_speed_distance = 0.9
 chase_shake = 65
+# the camera moved as chase_fov is changed, so the car keeps its size (%; 0: off)
+chase_fov_distance = 100
 # a steering wheel, any make, seen by the game as a Logitech Driving Force Pro (the launcher's Wheel tab)
 wheel = auto
 # the rotation the wheel's own driver is set to (degrees)
@@ -83,3 +91,73 @@ ffb_invert = false
 disc = C:\Games\GT4\SCUS-97328 (1.01).iso
 # The memory card played: a folder in memcard beside gt4pc.exe (the launcher's Saves tab picks it).
 memory_card = port0
+# GT7 tone mapping (src/host/tonemap.h; Polyphony Digital's Gran Turismo 7 tone mapper): tonemap = true, GT7's
+# contrast and highlight roll-off on an SDR screen; hdr = true, HDR10 out on a display in Windows' HDR mode (GT4's
+# brightest parts pushed up into highlights, hdr_highlights times paper white, fitted to the display's peak: hdr_peak
+# in nits, 0 as Windows reports it)
+tonemap = false
+hdr = false
+hdr_peak = 0
+hdr_highlights = 4
+# Colour, with tonemap or hdr on (these defaults: the GT7 look): vibrance, muted colours made richer (0..1; grey
+# and already strong colours left alone); wide_gamut, HDR only: strong colours spread out towards Display P3 so
+# they reach past ordinary sRGB on a wide-gamut display (0..1; skin, tarmac and grey stay as authored)
+vibrance = 0.3
+wide_gamut = 0.6
+# The older renderer, a fallback: races drawn as up to version 0.7.3, for a PC the new one has trouble on (crashes,
+# flicker, wrong pictures). Usually slower; ss_lighting, rt_shadows, paint_coat and sharp_textures are off with it.
+old_renderer = false
+# Screen-space lighting (src/host/sslight.h): a path-traced look without ray tracing. In races, from the world's
+# depth each frame: ambient occlusion (soft shading where surfaces meet: around and under the cars, the foot of
+# walls, barriers and trees; ss_lighting_strength 0..2, ss_lighting_radius in metres) and contact shadows under
+# what overhangs (ss_shadows). The HUD and menus are left alone.
+ss_lighting = false
+ss_lighting_strength = 1.5
+ss_lighting_radius = 1.5
+ss_shadows = true
+# GT7-like car paint: each car's reflection drawn as a clear coat (Fresnel: faint face on, strong where the body
+# curves away; a lacquer's contrast). 0..1, 0 GT4's own even reflections.
+paint_coat = 0
+# Ray-traced car shadows (DirectX Raytracing tier 1.1, else GT4's own): the cars' sun shadows traced each frame
+# against their own triangles, from the course's sun (on the road, other cars, themselves). Needs ss_lighting.
+rt_shadows = false
+# telemetry for SimHub, dashboards and motion rigs: the player's car over UDP in Forza's "Data Out" layout
+# (telemetry_format fm7: Forza Motorsport 7, or horizon: Forza Horizon 4/5); the port must be SimHub's for that game
+telemetry = false
+telemetry_target = 127.0.0.1:5300
+telemetry_format = fm7
+# True triple screen (src/hal/triple.h): three 16:9 screens side by side, each drawn from its own angle
+# (not one picture stretched). Make the window span them: an Eyefinity/Surround group, or fullscreen
+# (Alt+Enter) spans the row of monitors. The HUD and mirror are on the centre screen.
+triple = false
+# auto: every screen alike (triple_fov: vertical field of view, 0 = the camera's own; triple_angle:
+# the turn to a side screen, 0 = one screen's width; triple_bezel: degrees added)
+# physical: your rig (triple_diag inches, triple_dist eye to centre screen in cm, triple_bezel_mm,
+# triple_gap_mm, triple_angle_left / _right degrees turned in, 0 = facing your eye)
+triple_mode = auto
+triple_fov = 0
+triple_angle = 0
+triple_bezel = 0
+triple_diag = 27
+triple_dist = 60
+triple_bezel_mm = 0
+triple_gap_mm = 0
+triple_angle_left = 0
+triple_angle_right = 0
+# the chase views moved back or in so the car keeps its size when the screens show a narrower or wider view (%; 0: off)
+triple_car_size = 100
+# VR through OpenXR (src/host/xr.h; needs a 32-bit OpenXR runtime, e.g. Virtual Desktop's or SteamVR):
+# off, screen (the game on a virtual screen), or stereo (head-tracked stereo races; menus on the
+# virtual screen). F8 recentres. Turns triple screen off.
+vr = off
+vr_screen_width = 2.2
+vr_screen_distance = 2.5
+# eye distance in mm (0: the headset's), and each eye's image size over the headset's recommendation
+vr_ipd = 0
+vr_eye_scale = 1.0
+; the race HUD in stereo: a panel locked to your head, this far in front (m) and this wide (degrees)
+vr_hud_distance = 1.5
+vr_hud_size = 50
+
+# sharper textures in the 3D world: mipmaps, 16x anisotropic filtering, crisper up close (F6 in the game)
+sharp_textures = false

@@ -201,6 +201,7 @@ def compile_x64(clang, src, obj, args, ee=False):
 
 # what the host takes from the game side by name (src/hal/game.cpp)
 HOST_USES = ("gt4_functable", "gt4_functable_count", "gt4_fsig_table", "gt4_fsig_count", "gt4_rcx_table", "gt4_rcx_count",
+             "gt4_ee_add", "func_004AB548", "func_004AB6D8",
              "gt4_grid_slot", "func_003069F8", "func_00309378", "HSymID__GetID", "HSymID__GetName")
 
 
@@ -481,7 +482,9 @@ def main():
             # long long: eax and edx both zero, whatever width the caller expects
             f.write(f'long long {name}(void) __asm__("{sym}");\nlong long {name}(void) {{ gt4_unimplemented(0x{addr:08X}u, "{name}"); return 0; }}\n')
         for i, sym in enumerate(sorted(unknown_stubs)):
-            f.write(f'long long gt4_unknown_{i}(void) __asm__("{sym}");\nlong long gt4_unknown_{i}(void) {{ gt4_unimplemented(0u, "{sym}"); return 0; }}\n')
+            # weak: a definition anywhere else (the host's own gt4_* hooks, the C runtime) wins with any linker. lld-link
+            # took the host's first under /FORCE:MULTIPLE; MSVC's link.exe with /LTCG (GT4_PGO) took these stubs.
+            f.write(f'__attribute__((weak)) long long gt4_unknown_{i}(void) __asm__("{sym}");\n__attribute__((weak)) long long gt4_unknown_{i}(void) {{ gt4_unimplemented(0u, "{sym}"); return 0; }}\n')
     with open(GEN / "link.rsp", "w", newline="\n") as f:
         for sym, target in sorted(alternates.items()):
             for _ in range(8):  # the linker does not follow a chain of alternate names

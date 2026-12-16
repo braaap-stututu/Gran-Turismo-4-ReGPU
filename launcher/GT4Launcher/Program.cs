@@ -7,6 +7,8 @@ internal static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // mods <command>: the mods, for scripts and AI agents (ModsCli.cs)
+        if (args.Length > 0 && args[0] == "mods") return ModsCli.Run(args[1..]);
         // --apply <patch.zip>: install a downloaded patch (as the Updates tab does) and report how it went
         int apply = Array.IndexOf(args, "--apply");
         if (apply >= 0 && apply + 1 < args.Length)

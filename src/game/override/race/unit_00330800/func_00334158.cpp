@@ -53,8 +53,9 @@ typedef vector<Elem, PlainAlloc40<Elem> > Vec;
 
 extern "C" unsigned int func_00575D00(...);
 extern "C" void func_005CD968(Vec *);
-/* The original constructor's setup reads the fields before anything sets them. GT4 port: they start
-   at 0; the compiler took the uninitialised read as "never happens" and dropped the whole function. */
+/* The original constructor's setup reads the fields before setting them, so its old size is whatever
+   the stack held. GT4 port: they start at zero; clang took the uninitialised read as proof that the
+   rest of func_00334158 can't be reached and left it out, and every photo crashed. */
 struct Image { ~Image() {} /* GT4 port: a memory return, as g++ 2.96 makes any class with a constructor */
     Vec pixels;
     int width, height, depth, layers, bytesPerPixel;

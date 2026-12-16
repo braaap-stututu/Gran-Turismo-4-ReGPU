@@ -173,6 +173,49 @@ static inline VEntry *ventry(Conductor *self, int off) {
     return (VEntry *)(self->vtbl + off);
 }
 
+/* GT4 port: the start type option. A race against other cars starts as its course has it (a rolling start when
+   the course's start code says so) or as the player chose. Only GT4's ordinary races: the single player's own
+   conductor (not licences, missions, free runs, two players), an event that stands on the grid when it doesn't
+   roll (start type 2), no car with a place, speed or count of its own, and a course with a lap (a drag strip
+   has no run-up). A replay starts as its race did: gt4port_start_used is what the race ran with, kept in the
+   replay's header beside its physics rate (func_0034DB30.cpp). */
+#include "race_options.h"
+extern char DynamicsConductorSinglePlayer__vtable[];
+extern "C" { int gt4port_start_used = GT4_START_GAME; }
+static void gt4_choose_start(Conductor *self) {
+    char *base = *(char **)((char *)self->owner + 0x84); /* RaceBase */
+    const int replay = base && *(unsigned *)(base + 0xCC8) >= 2;
+    const char *info = *(const char **)((char *)self->owner + 0x70);
+    const int want = replay ? gt4port_start_used : gt4_start_type();
+    const int rolls = self->code[0] != 0 && self->xF886 != 0;
+    int i;
+    if (!replay)
+        gt4port_start_used = GT4_START_GAME;
+    gt4_dbg("race start: %s, wanted %d, the course %s, start type %d, %d cars, course kind %d, replay %d",
+            self->vtbl == DynamicsConductorSinglePlayer__vtable ? "single player" : "other", want, rolls ? "rolls" : "stands",
+            info[0x40], self->count, ((u8 *)self)[0xCBDE], replay);
+    if (want == GT4_START_GAME || (want == GT4_START_ROLLING) == rolls)
+        return;
+    if (self->vtbl != DynamicsConductorSinglePlayer__vtable || info[0x40] != 2 || self->count < 2 || ((u8 *)self)[0xCBDE] == 1)
+        return;
+    for (i = 0; i < self->xF858 + 1; i++)
+        if (GRID_DELAY(self, i) || GRID_F86C(self, i) || GRID_F866(self, i))
+            return;
+    if (want == GT4_START_STANDING) {
+        self->xF886 = 0;
+    } else {
+        /* the course's own values where it has them, else the game's defaults (as above), or on dirt and snow a
+           shorter, slower run-up that takes the same time. (GT4 stands on those and on High-Speed Ring, Midfield
+           and Apricot Hill.) */
+        const int loose = DynamicsConductor__getCourseType(self) == 2 || DynamicsConductor__getCourseType(self) == 3;
+        ADPSource *src = GetADPsource(self, DynamicsConductor__getCourseType(self), 0);
+        self->xF884 = src->x23 ? -(src->x23 * 10) : loose ? -300 : -400;
+        self->xF886 = src->x24 ? src->x24 : loose ? 60 : 80;
+        self->xF887 = src->x25 ? src->x25 : 20;
+    }
+    gt4port_start_used = want;
+}
+
 extern "C" void DynamicsConductor__initialize(Conductor *self, int mode) {
     int m = (u8)mode;
     Owner *owner = self->owner;
@@ -209,6 +252,7 @@ extern "C" void DynamicsConductor__initialize(Conductor *self, int mode) {
                 self->xF886 = 0;
         }
     }
+    gt4_choose_start(self); /* GT4 port */
     self->xCBE4 = 0;
     self->xCBE3 = 0;
     self->xCBF4 = 0;

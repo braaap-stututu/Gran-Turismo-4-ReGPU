@@ -5,6 +5,7 @@
 // gathered per frame and handed to the D3D12 renderer at each VBLANK; uploads (BITBLTBUF/TRXPOS/
 // TRXREG/TRXDIR + HWREG) go into a host copy of the GS's 4 MB local memory in its own block
 // layout, from which the renderer decodes textures.
+#include "hal/game_abi.h"
 #include "hal/low_memory.h"
 #include "hal/packed_args.h"
 #include <iterator>
@@ -12,6 +13,8 @@
 #include "hal/dial_art.h"
 #include "hal/texpack.h"
 #include "hal/gs.h"
+#include "hal/triple.h"
+#include "host/xr.h"
 #include "hal/gs_mem.h"
 #include "hal/gs_upload.h"
 
@@ -24,11 +27,14 @@
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <map>
+#include <set>
 #include <mutex>
 #include <thread>
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <thread>
 #include <unordered_map>
 
 #include <windows.h>
@@ -85,6 +91,12 @@ hal::GsVertex g_queue[3];
 int g_queued = 0;
 hal::GsFrame g_building, g_done;
 bool g_haveDone = false;
+// GT4_VIEWS_AHEAD=n (default 3, 0: none): a triple screen's finished view frames (never merged) queue here, oldest
+// first, ahead of g_done, instead of the GS waiting for the renderer to take each. Under a frame cap the renderer sleeps to its next slot: with one frame held the GS, VIF1 and the game
+// stopped one view into the next set, and Hong Kong's sets did not always come in time (presents 11-13 ms apart; with 3:
+// 95% within 7 ms). Uncapped it stays empty. Capped it can add up to two views' time before a picture shows.
+std::deque<hal::GsFrame> g_ready;
+const size_t g_readyMost = [] { const char* e = getenv("GT4_VIEWS_AHEAD"); return e ? size_t(std::max(0, atoi(e))) : size_t(3); }();
 alignas(64) std::atomic<unsigned> g_doneBehind{0}; // g_doneFrames while the renderer has not taken g_done, else 0 (gt4_hfr_render_behind)
 unsigned g_doneFrames = 0; // frames g_done holds: more than one when the renderer fell behind
 alignas(64) std::atomic<int> g_rendering{0}; // the renderer has taken a frame and not finished it (GsTakeFrame to GsRecycle)
@@ -163,6 +175,36 @@ uint64_t g_pageTouched[512]; // g_uploadCount of the last upload into each page,
 alignas(64) uint64_t g_buildSerial = 0; // identifies the frame being built
 uint64_t g_clutVersion = 0, g_fbDrawnVersion = 0; // bumped on every CLUT load / g_fbDrawn change (Kick's memo)
 alignas(64) uint8_t g_mem[4u << 20];
+// Nearly all a race uploads is whole pages of 32-bit words in order, bundles of textures streamed through the same
+// pages again and again: what a page holds is then known by a hash of the data as it came (g_pageId), and the textures
+// in it are found by that. The words wait as they came (g_lazyMem) and go into their GS places only when something
+// reads the page itself: a texture decoded for the first time, a CLUT, another kind of upload (Settle).
+uint64_t g_pageId[512], g_pageIdAt[512]; // a page's content, and its g_pageStamp + 1 then (0: not known)
+uint8_t g_lazy[512];
+alignas(64) uint8_t g_lazyMem[4u << 20];
+void SettlePage(uint32_t pg)
+{
+    g_lazy[pg] = 0;
+    const uint8_t* from = g_lazyMem + size_t(pg) * 8192;
+    uint8_t* to = g_mem + size_t(pg) * 8192;
+    for (uint32_t y = 0; y < 32; y++)
+    {
+        const uint8_t* blk = hal::gsmem::kBlock32[(y / 8) & 3];
+        const uint32_t col = hal::gsmem::kColumn32[y & 7][0];
+        for (uint32_t b = 0; b < 8; b++, from += 32)
+        {
+            // (a block row: four pairs of words 16 bytes apart, as Upload's)
+            uint8_t* d = to + (blk[b] * 64 + col) * 4;
+            const __m128i s0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from)), s1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from + 16));
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(d), s0);
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(d + 16), _mm_srli_si128(s0, 8));
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(d + 32), s1);
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(d + 48), _mm_srli_si128(s1, 8));
+        }
+    }
+}
+inline void Settle(uint32_t pg) { if (g_lazy[pg & 511]) SettlePage(pg & 511); }
+void SettleAll() { for (uint32_t pg = 0; pg < 512; pg++) Settle(pg); }
 
 // page of local memory holding pixel (x, y) of a buffer in format psm
 uint32_t PageOf(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y) { return hal::gsmem::PageOf(psm, bp, bw, x, y); }
@@ -182,6 +224,7 @@ uint64_t ClutPagesVersion(uint64_t tex0)
     const uint32_t cbp = uint32_t((tex0 >> 37) & 0x3FFF), cpsm = uint32_t((tex0 >> 51) & 0xF);
     const uint32_t fmt = cpsm == 0 ? 0 : cpsm == 0xA ? 0x0A : 0x02;
     const uint32_t a = PageOf(fmt, cbp, 1, 0, 0) & 511, b = PageOf(fmt, cbp, 1, 15, 15) & 511;
+    Settle(a), Settle(b); // (ClutLoad reads them next)
     uint64_t v = g_pageStamp[a] * 0x9E3779B1u ^ g_pageDraws[a] ^ uint64_t(a) << 48;
     if (b != a)
         v = (v ^ g_pageStamp[b] * 0x85EBCA77u ^ uint64_t(g_pageDraws[b]) << 20 ^ uint64_t(b) << 56) + 1;
@@ -298,6 +341,12 @@ void MarkDrawnPages(const hal::GsPrim& p)
         if (!((p.zbuf >> 32) & 1) && !zInFrame)
             g_baseFbw[zp] = uint8_t(fbw);
     }
+    // (run after run of shapes covers the same pages of one buffer: marked since the last upload or other buffer's draw,
+    // they stay as they are)
+    static struct { uint64_t stamp = ~0ull, frame = 0, version = 0; float x0 = 0, y0 = 0, x1 = -1, y1 = -1; } done;
+    const bool same = done.stamp == stamp && done.frame == p.frame && done.version == g_fbDrawnVersion;
+    if (same && x0 >= done.x0 && x1 <= done.x1 && y0 >= done.y0 && y1 <= done.y1)
+        return;
     // (all >= 0 here, within the scissor: through int, as float to unsigned is a library call)
     const uint32_t py0 = uint32_t(int32_t(y0)) / 32, py1 = uint32_t(int32_t(y1)) / 32, px0 = uint32_t(int32_t(x0)) / 64, px1 = uint32_t(int32_t(x1)) / 64;
     for (uint32_t py = py0; py <= py1; py++)
@@ -316,6 +365,10 @@ void MarkDrawnPages(const hal::GsPrim& p)
             }
 #endif
         }
+    if (same && (x1 - x0) * (y1 - y0) <= (done.x1 - done.x0) * (done.y1 - done.y0))
+        done.version = g_fbDrawnVersion; // (the larger box stays the one remembered)
+    else
+        done.stamp = stamp, done.frame = p.frame, done.version = g_fbDrawnVersion, done.x0 = x0, done.y0 = y0, done.x1 = x1, done.y1 = y1;
 }
 
 // An 8-bit indexed texture (PSMT8 or PSMT8H, CPSM 32-bit) whose indices or CLUT lie in pages a draw
@@ -394,6 +447,7 @@ bool MemTexture(hal::GsPrim& p)
             auto t = std::make_shared<hal::GsTexture>();
             t->w = tw, t->h = th;
             t->pixels.resize(size_t(tw) * th);
+            SettleAll();
             for (uint32_t y = 0; y < th; y++)
                 for (uint32_t x = 0; x < tw; x++)
                     t->pixels[size_t(y) * tw + x] = g_mem[psm == 0x1B ? hal::gsmem::Addr32(tbp, tbw, x, y) + 3 : hal::gsmem::Addr8(tbp, tbw, x, y)] | 0xFF000000u;
@@ -437,9 +491,10 @@ bool MemTexture(hal::GsPrim& p)
 // carry. The back thread takes what reads or writes local memory and the frame being built, in the
 // front's order: each primitive's texture (the lookups, decodes and page bookkeeping), CLUT loads,
 // uploads, and the frames' close. They go over as records in chunks (GsFlushFront).
-enum : uint32_t { kBkPrim, kBkClut, kBkTrx, kBkImage, kBkClose, kBkLamp };
+enum : uint32_t { kBkPrim, kBkClut, kBkTrx, kBkImage, kBkClose, kBkShape, kBkTiles, kBkLamp };
+bool g_quiet = false; // the front: kicks draw nothing (GsTilesQuiet)
 struct ImageRec { uint64_t bitbltbuf, trxpos, trxreg; uint32_t qwc, pad; };
-struct CloseRec { uint64_t priv[4]; int64_t presentAt; uint32_t why, pad; };
+struct CloseRec { uint64_t priv[4]; int64_t presentAt; uint32_t why, pad, pose, pad2; };
 struct BackQueue
 {
     std::mutex m;
@@ -447,6 +502,7 @@ struct BackQueue
     std::deque<hal::Bytes> chunks;
     std::vector<hal::Bytes> spare;
     size_t bytes = 0;
+    std::atomic<uint32_t> queued{ 0 }; // bytes, to look at without the lock (WatchFor)
     bool busy = false, started = false;
 } g_bq;
 constexpr size_t kChunk = 512u << 10, kBackLimit = 32u << 20;
@@ -521,6 +577,12 @@ void Kick(uint32_t xyz_x, uint32_t xyz_y, uint32_t z, uint8_t fog, bool drawing)
     }
     if (!drawing || g_queued < need)
         return;
+    if (g_quiet)
+    {
+        if (type == 0 || type == 1 || type == 3 || type == 6)
+            g_queued = 0;
+        return;
+    }
     hal::GsPrim& p = *::new (OutRecord(kBkPrim, sizeof(hal::GsPrim))) hal::GsPrim(hal::GsPrim::Fill{}); // unzeroed (it showed in profiles)
     p.type = type;
     p.prim = uint32_t(Attr());
@@ -544,6 +606,39 @@ void Kick(uint32_t xyz_x, uint32_t xyz_y, uint32_t z, uint8_t fog, bool drawing)
         g_queued = 0; // lists start over
 }
 
+// A native shape (src/native): one primitive of its own type with the registers of now, its box for vertices
+void KickShape(const uint8_t* data)
+{
+    native::ShapeDraw s;
+    memcpy(&s, data, sizeof s);
+    hal::GsWrite(0x00, s.prim); // (as its packet's GIF tag: PRIM, the vertex queue empty)
+    g_batchVtx += s.verts;
+    const int ctx = (Attr() >> 9) & 1; // CTXT
+    uint8_t* at = OutRecord(kBkShape, sizeof(hal::GsPrim) + sizeof s);
+    hal::GsPrim& p = *::new (at) hal::GsPrim();
+    p.type = native::kPrimShape;
+    p.prim = uint32_t(Attr());
+    p.tex0 = g_regs[0x06 + ctx];
+    p.tex1 = g_regs[0x14 + ctx];
+    p.clamp = g_regs[0x08 + ctx];
+    p.alpha = g_regs[0x42 + ctx];
+    p.test = g_regs[0x47 + ctx];
+    p.frame = g_regs[0x4C + ctx];
+    p.zbuf = g_regs[0x4E + ctx];
+    p.scissor = g_regs[0x40 + ctx];
+    p.xyoffset = g_regs[0x18 + ctx];
+    p.texa = g_regs[0x3B];
+    p.fogcol = g_regs[0x3D];
+    p.regBits = uint32_t(g_regs[0x46] & 1) | uint32_t(g_regs[0x49] & 1) << 1 | uint32_t(g_regs[0x4A + ctx] & 1) << 2 | uint32_t(g_regs[0x45] & 1) << 3;
+    p.count = 2;
+    p.batch = g_batch;
+    p.vtx = g_batchVtx;
+    const float ox = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
+    for (int n = 0; n < 2; n++)
+        p.v[n] = { s.box[n * 2] - ox, s.box[n * 2 + 1] - oy, s.z > 0.0f ? uint32_t(int64_t(s.z)) : 0u, 0x80808080u, 0.0f, 0.0f, s.q, 255 };
+    p.v[2] = {};
+    memcpy(at + sizeof p, &s, sizeof s);
+}
 // Texture decodes on other threads. A picture on a new stretch of road can need 300-470 textures it never
 // had (the Nurburgring, Hong Kong: 11 ms of decoding, a 17-20 ms gap on the screen at the same spot of
 // every lap). Past the first kDecodeHere of a picture a decode is handed over with copies of the local
@@ -680,6 +775,9 @@ struct DecodePool
 // The back thread's part of a drawing kick: the primitive into the frame being built, its texture
 // as local memory holds it now, the pages it draws into
 void BackPrim(const hal::GsPrim& src);
+// A local -> local transfer (TRXDIR 2): from a frame buffer the renderer drew, a copy primitive
+// (hal::GsPrim::LocalCopy) between its targets in draw order; from local memory, here
+void LocalCopy(uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg);
 #if GT4_SPECII
 // FrameIntoDepth's depth sprites wait here while the game's colour sprites into the Z buffer's pages go on:
 // Spec II clears Z buffer 2240 (and 7232) in 64x32 strips, and each strip's depth sprite on the scene's
@@ -900,7 +998,10 @@ void BackPrim(const hal::GsPrim& src)
                 for (uint32_t m = w & 1 ? uint32_t(e.pages[w >> 1] >> 32) : uint32_t(e.pages[w >> 1]); m; m &= m - 1)
                 {
                     const uint32_t pg = w * 32 + uint32_t(std::countr_zero(m));
-                    h = PageHash(h ^ uint64_t(pg), g_mem + size_t(pg) * 8192);
+                    // (each page's own hash, kept until an upload changes it: several textures lie in one page)
+                    if (g_pageIdAt[pg] != g_pageStamp[pg] + 1)
+                        Settle(pg), g_pageIdAt[pg] = g_pageStamp[pg] + 1, g_pageId[pg] = PageHash(uint64_t(pg), g_mem + size_t(pg) * 8192);
+                    h = (h ^ g_pageId[pg]) * 0x9E3779B97F4A7C15ull, h ^= h >> 31;
                 }
             // GT4_NO_TEXCONTENT: decode every time (to rule the content cache out)
             static const bool noContent = getenv("GT4_NO_TEXCONTENT") != nullptr;
@@ -912,6 +1013,9 @@ void BackPrim(const hal::GsPrim& src)
             if (!known.second)
             {
                 auto t = std::make_shared<hal::GsTexture>();
+                for (uint32_t w = 0; w < 16; w++)
+                    for (uint32_t m = w & 1 ? uint32_t(e.pages[w >> 1] >> 32) : uint32_t(e.pages[w >> 1]); m; m &= m - 1)
+                        Settle(w * 32 + uint32_t(std::countr_zero(m)));
                 // (a texture pack's name is looked up by the content hash at once: decoded here)
                 if (!noContent && !hal::PackOn() && g_decode.Hand(g_mem, e.pages, p.tex0, p.texa, npal ? pal : nullptr, hal::PsmIndexed(uint32_t((p.tex0 >> 20) & 0x3F)), t))
                     known.first = std::move(t);
@@ -981,6 +1085,17 @@ uint32_t Address32(uint32_t bp, uint32_t bw, uint32_t x, uint32_t y)
 
 void Upload(const uint8_t* data, uint32_t qwc, uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg)
 {
+    if (static const bool stats = getenv("GT4_UPLOAD_STATS") != nullptr; stats)
+    {
+        static std::map<uint64_t, std::pair<unsigned, uint64_t>> kinds;
+        static unsigned n = 0;
+        auto& k = kinds[uint64_t(uint32_t(bitbltbuf >> 56) & 0x3F) << 40 | uint64_t((bitbltbuf >> 48) & 0x3F) << 32 | (trxreg & 0xFFF) << 16 | ((trxreg >> 32) & 0xFFF)];
+        k.first++, k.second += qwc * 16;
+        if (++n % 100000 == 0)
+            for (const auto& [a, b] : kinds)
+                if (b.second > 40000000)
+                    Log("upload: psm %02X bw %u %ux%u: %.1f%% of uploads, %.1f%% of bytes (%u bytes each)", unsigned(a >> 40), unsigned(a >> 32) & 0x3F, unsigned(a >> 16) & 0xFFFF, unsigned(a) & 0xFFFF, 100.0 * b.first / n, 0.0, unsigned(b.second / b.first));
+    }
     const uint32_t dbp = uint32_t((bitbltbuf >> 32) & 0x3FFF);
     const uint32_t dbw = uint32_t((bitbltbuf >> 48) & 0x3F);
     const uint32_t dpsm = uint32_t((bitbltbuf >> 56) & 0x3F);
@@ -1005,6 +1120,26 @@ void Upload(const uint8_t* data, uint32_t qwc, uint64_t bitbltbuf, uint64_t trxp
     // any upload, changed or not, makes the pages local-memory textures again (not frame buffer feedback)
     hal::gsmem::ForEachPage(dpsm, dbp, dbw, dsax, firstRow, dsax + rrw, firstRow + rows, [](uint32_t pg) { g_pageTouched[pg] = g_uploadCount; });
     uint32_t changed = 0;
+    static const int lazyMode = getenv("GT4_LAZY_UPLOADS") ? atoi(getenv("GT4_LAZY_UPLOADS")) : 1; // (0: never, 2: every other second)
+    const bool lazy = lazyMode && (lazyMode != 2 || (int(hal::GameSeconds()) & 1));
+    if (lazy && dpsm == 0 && dbw == 1 && rrw == 64 && dsax == 0 && (dbp & 31) == 0 && g_trxX == 0 && (firstRow & 31) == 0 && (qwc & 511) == 0 && uint64_t(qwc) * 4 <= g_trxLeft)
+    {
+        // whole pages: known by their hash, kept as they came (SettlePage)
+        for (uint32_t k = 0; k < qwc / 512; k++)
+        {
+            const uint32_t pg = (dbp / 32 + firstRow / 32 + k) & 511;
+            const uint8_t* from = data + size_t(k) * 8192;
+            const uint64_t id = PageHash(uint64_t(pg) ^ 0x5851F42D4C957F2Dull, from);
+            if (g_pageIdAt[pg] == g_pageStamp[pg] + 1 && g_pageId[pg] == id)
+                continue;
+            memcpy(g_lazyMem + size_t(pg) * 8192, from, 8192);
+            g_lazy[pg] = 1;
+            g_pageStamp[pg] = g_uploadCount, g_pageId[pg] = id, g_pageIdAt[pg] = g_uploadCount + 1;
+        }
+        g_trxLeft -= qwc * 4, g_trxY += qwc / 16;
+        return;
+    }
+    hal::gsmem::ForEachPage(dpsm, dbp, dbw, dsax, firstRow, dsax + rrw, firstRow + rows, [](uint32_t pg) { Settle(pg); });
     if (dpsm == 0) // 32-bit: whole words, no per-pixel format switch
     {
         uint32_t n = uint32_t(std::min<uint64_t>(uint64_t(qwc) * 4, g_trxLeft));
@@ -1110,6 +1245,99 @@ void Upload(const uint8_t* data, uint32_t qwc, uint64_t bitbltbuf, uint64_t trxp
 }
 }
 
+namespace
+{
+// GS local -> local transfer (TRXDIR 2). Retail GT4 and Spec II never make one, but a mod can: the
+// Rygar Edition's headlights copy strips of the race picture into spare local memory and draw the
+// lit road from that copy. A rectangle of a frame buffer the renderer drew is not in local memory:
+// it becomes a copy primitive the renderer runs in draw order (its target's pixels into a target at
+// the destination), and the destination pages are marked drawn by that target, so a texture read
+// there is frame buffer feedback (GsPrim::fbTex). From local memory, the copy is made here as an
+// upload of the source pixels.
+void LocalCopy(uint64_t bitbltbuf, uint64_t trxpos, uint64_t trxreg)
+{
+    const uint32_t sbp = uint32_t(bitbltbuf & 0x3FFF), sbw = uint32_t((bitbltbuf >> 16) & 0x3F), spsm = uint32_t((bitbltbuf >> 24) & 0x3F);
+    const uint32_t dbp = uint32_t((bitbltbuf >> 32) & 0x3FFF), dbw = uint32_t((bitbltbuf >> 48) & 0x3F), dpsm = uint32_t((bitbltbuf >> 56) & 0x3F);
+    const uint32_t ssax = uint32_t(trxpos & 0x7FF), ssay = uint32_t((trxpos >> 16) & 0x7FF);
+    const uint32_t dsax = uint32_t((trxpos >> 32) & 0x7FF), dsay = uint32_t((trxpos >> 48) & 0x7FF);
+    const uint32_t w = uint32_t(trxreg & 0xFFF), h = uint32_t((trxreg >> 32) & 0xFFF);
+    g_trxLeft = 0; // (no IMAGE data follows)
+    if (!w || !h || spsm != dpsm || (spsm != 0 && spsm != 1))
+    {
+        static int told = 0;
+        if (told < 8)
+            told++, Log("gs: local -> local transfer %ux%u psm %X -> %X not made (32/24-bit only)", w, h, spsm, dpsm);
+        return;
+    }
+    uint32_t fbp = 0, fbw = 0;
+    const bool drawn = GpuPage(PageOf(spsm, sbp, sbw, ssax, ssay), fbp, fbw);
+    const bool gpu = drawn && fbp == sbp && fbw == sbw && (dbp & 31) == 0;
+    if (drawn && !gpu)
+    {
+        static int told = 0;
+        if (told < 8)
+            told++, Log("gs: local -> local transfer %ux%u from %u (width %u) to %u: the source is drawn as part of buffer %u (width %u); "
+                        "copied from local memory, which holds older data", w, h, sbp, sbw, dbp, fbp, fbw);
+    }
+    if (gpu && sbp == dbp)
+    {
+        static int told = 0;
+        if (told < 8)
+            told++, Log("gs: local -> local transfer %ux%u within the drawn buffer %u, (%u,%u) to (%u,%u): not made", w, h, sbp, ssax, ssay, dsax, dsay);
+        return;
+    }
+    if (gpu)
+    {
+        hal::GsPrim& p = g_building.prims.emplace_back();
+        p.type = hal::GsPrim::kLocalCopy;
+        p.count = 0;
+        p.prim = 0;
+        // FRAME: the destination as a frame buffer, every bit masked (draws nothing; the marker
+        // bits keep it out of any run of real draws)
+        p.frame = uint64_t(dbp / 32) | uint64_t(hal::GsPrim::kLocalCopyMark) << 9 | uint64_t(dbw) << 16 | uint64_t(dpsm) << 24 | 0xFFFFFFFFull << 32;
+        p.tex0 = bitbltbuf, p.clamp = trxpos, p.texa = trxreg;
+        p.tex = p.fbTex = -1;
+        const uint64_t stamp = g_uploadCount + 1;
+        if (g_fbDrawn[(dbp >> 5) & 511] != stamp)
+            g_fbDrawn[(dbp >> 5) & 511] = stamp, g_fbDrawnVersion++;
+        if (dbw >= 2)
+            g_baseFbw[(dbp >> 5) & 511] = uint8_t(dbw);
+        hal::gsmem::ForEachPage(dpsm, dbp, dbw, dsax, dsay, dsax + w, dsay + h, [&](uint32_t pg) {
+            PageDraw& pd = g_pageDrawn[pg & 511];
+            g_pageDraws[pg & 511]++;
+            if (pd.stamp != stamp || pd.fbp != dbp || pd.fbw != dbw)
+                pd = { stamp, dbp, dbw }, g_fbDrawnVersion++;
+#if GT4_SPECII
+            if (dpsm == 0)
+                g_pageAlphaDrawn[pg & 511] = { stamp, dbp, dbw };
+#endif
+        });
+        g_primCount++;
+        return;
+    }
+    // from local memory: the source rectangle read out and uploaded at the destination
+    std::vector<uint32_t> px(size_t(w) * h);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+            px[size_t(y) * w + x] = hal::gsmem::ReadPixel(g_mem, 0, sbp, sbw, ssax + x, ssay + y);
+    if (spsm == 1) // 24-bit transfers pack 3 bytes a pixel
+    {
+        std::vector<uint8_t> b(px.size() * 3 + 16);
+        for (size_t i = 0; i < px.size(); i++)
+            memcpy(&b[i * 3], &px[i], 3);
+        g_trxX = g_trxY = 0, g_trxLeft = w * h;
+        Upload(b.data(), uint32_t((px.size() * 3 + 15) / 16), bitbltbuf, trxpos, trxreg);
+    }
+    else
+    {
+        px.resize((px.size() + 3) & ~size_t(3));
+        g_trxX = g_trxY = 0, g_trxLeft = w * h;
+        Upload(reinterpret_cast<const uint8_t*>(px.data()), uint32_t(px.size() / 4), bitbltbuf, trxpos, trxreg);
+    }
+    g_trxLeft = 0;
+}
+}
+
 namespace hal
 {
 // GsWrite/GsPacked/GsRegisterList/GsImage run on the GS thread only (src/hal/gif.cpp queues the
@@ -1157,14 +1385,22 @@ void GsWrite(int address, uint64_t value)
             raise = address == 0x60 || LampFinishAtGs();
         break;
     }
-    case 0x53: // TRXDIR: start of a transfer (the back thread's)
-        memcpy(OutRecord(kBkTrx, 8), &g_regs[0x52], 8);
+    case 0x53: // TRXDIR: start of a transfer (the back thread's): BITBLTBUF, TRXPOS, TRXREG, TRXDIR
+        memcpy(OutRecord(kBkTrx, 32), &g_regs[0x50], 32);
         break;
     default: break;
     }
     if (raise)
         hal::RaiseIntc(hal::kIntcGs);
 }
+
+void GsTiles(uint64_t hash, uint32_t count, bool first)
+{
+    GsTileSet t;
+    t.hash = hash, t.count = count, t.first = first;
+    memcpy(OutRecord(kBkTiles, sizeof t), &t, sizeof t);
+}
+void GsTilesQuiet(bool on) { g_quiet = on; }
 
 void GsPacked(int reg, uint64_t lo, uint64_t hi)
 {
@@ -1222,14 +1458,22 @@ bool SyncReadback(std::unique_lock<std::mutex>& lock, const hal::GsReadbackRect&
 // What is read is some pictures old, and the lamps are numbered anew in each: as one came into view the
 // rest had their neighbours' light for those pictures, and the sun a car's (a flash). So a lamp takes
 // the pixel of the nearest one there was when that was drawn; one that was not there yet stays dark.
+//
+// The sun (the one patch at Z 0, the far end) is followed however far it went: a camera turned fast moves
+// it further between two pictures than lamps are apart. The game scales its 1 x 1 sprite by how much of the
+// patch is inside the picture, which needs no reading back: what was read gives the share that was not
+// behind something, that share is eased towards (kSunEase seconds; it came and went from one picture to the
+// next) and is taken of this picture's full light.
+constexpr float kSunEase = 0.07f;
 constexpr float kFlareStep = 32.0f;
 constexpr float kFlareNear = 48.0f; // GS pixels
-struct FlarePair { uint32_t bp; int x, y; float mx, my; }; // a test patch's centre and its 1 x 1 sprite
+struct FlarePair { uint32_t bp; int x, y; float mx, my, full; bool sun; }; // a test patch's centre and its 1 x 1 sprite
 struct FlareScan
 {
     bool on = false;                  // a flare readback held lately: frame closes keep their pairs
     uint64_t at = 0;                  // g_frameNumber of the last flare readback
     float mx = -1e9f, my = -1e9f;     // the last patch not yet followed by its sprite
+    bool sun = false;                 // ... at Z 0
     std::vector<FlarePair> carry;     // pairs of frames closed since the last readback
     void Scan(const std::vector<hal::GsPrim>& prims, std::vector<FlarePair>& out)
     {
@@ -1239,9 +1483,9 @@ struct FlareScan
                 continue;
             const float dx = std::fabs(p.v[1].x - p.v[0].x), dy = std::fabs(p.v[1].y - p.v[0].y);
             if (!((p.prim >> 4) & 1) && ((p.test >> 16) & 1) && ((p.test >> 17) & 3) == 2 && uint32_t(p.frame >> 32) == 0x00FFFFFFu && dx <= 64 && dy <= 64)
-                mx = (p.v[0].x + p.v[1].x) * 0.5f, my = (p.v[0].y + p.v[1].y) * 0.5f;
+                mx = (p.v[0].x + p.v[1].x) * 0.5f, my = (p.v[0].y + p.v[1].y) * 0.5f, sun = p.v[1].z == 0;
             else if (dx <= 1.01f && dy <= 1.01f && mx > -1e8f) // (the reductions' last step is one too: FlareHold keeps the result target's)
-                out.push_back({ uint32_t(p.frame & 0x1FF) * 32, int(std::floor((p.v[0].x + p.v[1].x) * 0.5f)), int(std::floor((p.v[0].y + p.v[1].y) * 0.5f)), mx, my });
+                out.push_back({ uint32_t(p.frame & 0x1FF) * 32, int(std::floor((p.v[0].x + p.v[1].x) * 0.5f)), int(std::floor((p.v[0].y + p.v[1].y) * 0.5f)), mx, my, std::min(float(p.v[1].rgba & 0xFF) * (253.0f / 64.0f), 253.0f), sun });
         }
     }
 } g_flare;
@@ -1259,16 +1503,18 @@ void FlareKeep(const std::vector<hal::GsPrim>& prims)
         g_flare.Scan(prims, g_flare.carry);
 }
 int64_t LampNs();
-// The lamp of at (x, y a pixel, -1e9 none) nearest to x, y, within kFlareNear: its pixel, or -1. Where
+// The lamp of at (kLampAt numbers a pixel: GsFrame::lampAt) nearest to x, y, within kFlareNear: its pixel, or -1. Where
 // two are as near (a car's two lights far off, one lamp in two halves) the one numbered k goes first.
-int NearestLamp(const std::vector<float>& at, float x, float y, size_t k)
+constexpr size_t kLampAt = 4;
+int NearestLamp(const std::vector<float>& at, const float* lamp, size_t k)
 {
+    const float x = lamp[0], y = lamp[1], sun = lamp[3];
     int best = -1;
-    float bd = kFlareNear * kFlareNear;
-    for (size_t j = 0; j * 2 + 1 < at.size(); j++)
+    float bd = sun != 0.0f ? 1e9f : kFlareNear * kFlareNear;
+    for (size_t j = 0; (j + 1) * kLampAt <= at.size(); j++)
     {
-        const float ox = at[j * 2], oy = at[j * 2 + 1];
-        if (ox < -1e8f)
+        const float ox = at[j * kLampAt], oy = at[j * kLampAt + 1];
+        if (ox < -1e8f || at[j * kLampAt + 3] != sun)
             continue;
         const float d = (ox - x) * (ox - x) + (oy - y) * (oy - y);
         if (d < bd || (d == bd && j == k))
@@ -1276,18 +1522,18 @@ int NearestLamp(const std::vector<float>& at, float x, float y, size_t k)
     }
     return best;
 }
-void FlareHold(uint8_t* out, const uint8_t* end, uint32_t sbp, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t spsm, bool drawn)
+void FlareHold(uint8_t* out, const uint8_t* end, uint32_t sbp, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, uint32_t spsm, bool lamp, bool drawn)
 {
     static const bool on = !getenv("GT4_FLARE_HOLD") || atoi(getenv("GT4_FLARE_HOLD")) != 0;
     if (!on || spsm != 0 || w * h > 64 * 8 || size_t(end - out) < size_t(w) * h * 4)
         return;
-    static std::vector<float> prevXY, xy; // x, y of each pixel's lamp (-1e9: none)
-    static std::vector<float> prevV, v;
+    static std::vector<float> prevXY, xy; // each pixel's lamp (GsFrame::lampAt)
+    static std::vector<float> prevV, v;   // and its light (the sun's: the share of its full light)
     static int64_t prevAt = 0;
     if (g_frameNumber - g_flare.at > 8) // a new scene: nothing held from the last one
         prevXY.clear(), prevV.clear();
     const size_t n = size_t(w) * h;
-    xy.assign(n * 2, -1e9f);
+    xy.assign(n * kLampAt, -1e9f);
     std::vector<FlarePair> pairs = std::move(g_flare.carry);
     g_flare.carry.clear();
     g_flare.Scan(g_building.prims, pairs);
@@ -1296,34 +1542,53 @@ void FlareHold(uint8_t* out, const uint8_t* end, uint32_t sbp, uint32_t sx, uint
     {
         const int px = f.x - int(sx), py = f.y - int(sy);
         if (f.bp == sbp && px >= 0 && py >= 0 && uint32_t(px) < w && uint32_t(py) < h)
-            xy[(size_t(py) * w + px) * 2] = f.mx, xy[(size_t(py) * w + px) * 2 + 1] = f.my, any = true;
+        {
+            float* l = &xy[(size_t(py) * w + px) * kLampAt];
+            l[0] = f.mx, l[1] = f.my, l[2] = f.full, l[3] = f.sun ? 1.0f : 0.0f, any = true;
+        }
     }
-    if (!any) // (not the flares' test: nothing kept)
+    if (any || lamp)
+        g_flare.on = true, g_flare.at = g_frameNumber;
+    // The game reads the target with no lamp in view too, and draws a flare that comes into view by what it
+    // read there before its first test: the pixels without a lamp held whatever texture lay there last (the
+    // sun's rays at full strength for a few pictures, through a bridge). They read dark.
+    if (lamp)
+        for (size_t k = 0; k < n; k++)
+            if (xy[k * kLampAt] < -1e8f)
+                memset(out + k * 4, 0, 4);
+    if (!any) // (nothing kept)
     {
         prevXY.clear(), prevV.clear();
         return;
     }
-    g_flare.on = true, g_flare.at = g_frameNumber;
     g_building.lampAt = xy;
     const int64_t now = LampNs();
-    const float step = kFlareStep * std::clamp(float(now - prevAt) * 60e-9f, 0.0f, 4.0f);
+    const float dt = std::clamp(float(now - prevAt) * 1e-9f, 0.0f, 0.066f);
+    const float step = kFlareStep * 60.0f * dt, ease = 1.0f - std::exp(-dt / kSunEase);
     prevAt = now;
     static const std::vector<float> none;
-    const std::vector<float>& drawnXY = drawn && g_lampDrawnXY.size() == n * 2 ? g_lampDrawnXY : none; // (none: not drawn yet, the pixels are what lay there)
+    const std::vector<float>& drawnXY = drawn && g_lampDrawnXY.size() == n * kLampAt ? g_lampDrawnXY : none; // (none: not drawn yet, the pixels are what lay there)
     uint8_t red[64 * 8]; // (the result is in red)
     for (size_t k = 0; k < n; k++)
         red[k] = out[k * 4];
     v.assign(n, 0.0f);
     for (size_t k = 0; k < n; k++)
     {
-        const float x = xy[k * 2], y = xy[k * 2 + 1];
-        if (x < -1e8f)
+        const float* l = &xy[k * kLampAt];
+        if (l[0] < -1e8f)
             continue;
-        const int at = NearestLamp(drawnXY, x, y, k);
+        const int at = NearestLamp(drawnXY, l, k), was = NearestLamp(prevXY, l, k);
+        const float before = was >= 0 && size_t(was) < prevV.size() ? prevV[was] : 0.0f;
         float r = at >= 0 ? float(red[at]) : 0.0f;
-        if (const int j = NearestLamp(prevXY, x, y, k); j >= 0 && size_t(j) < prevV.size())
-            r = std::max(r, prevV[j] - step);
-        v[k] = r;
+        if (l[3] != 0.0f)
+        {
+            const float full = at >= 0 ? drawnXY[at * kLampAt + 2] : 0.0f;
+            const float share = full >= 4.0f ? std::min(r / full, 1.0f) : before; // (nearly all of it outside the picture: no telling)
+            v[k] = before + (share - before) * ease;
+            r = v[k] * l[2];
+        }
+        else
+            v[k] = r = std::max(r, before - step);
         out[k * 4] = uint8_t(r);
     }
     prevXY.swap(xy), prevV.swap(v);
@@ -1439,7 +1704,10 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
     const uint32_t w = uint32_t(reg & 0xFFF), h = uint32_t((reg >> 32) & 0xFFF);
     const GsReadbackRect rect{ sbp, sbw, spsm, sx, sy, w, h };
     const uint32_t bytes = spsm == 0 ? 4 : spsm == 1 ? 3 : (spsm == 2 || spsm == 0x0A) ? 2 : 1;
-    // the seeded ones and the latest 8 more (frame buffer formats only: PSMCT32, PSMCT24, PSMCT16, PSMCT16S)
+    // the seeded ones and the latest 64 more (frame buffer formats only: PSMCT32, PSMCT24, PSMCT16, PSMCT16S). Hong Kong reads
+    // back from some 55 places in turn (its lights' visibility): with 8 most were new each time, and each new one waited for
+    // the renderer, 15 to 20 a second. GT4_RB_KEEP=n: n more (8 before)
+    static const size_t keep = getenv("GT4_RB_KEEP") ? size_t(atoi(getenv("GT4_RB_KEEP"))) : 64;
     // The flares' test is in another place whenever the game's texture memory is laid out anew (several
     // times a second in Hong Kong): taken as a first readback each time, it waited 10-20 ms for the
     // renderer. Its place goes with the frame instead, and the last copy answers, from wherever it was.
@@ -1449,7 +1717,7 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
     const bool fresh = !lamp && std::find(g_rbRects.begin(), g_rbRects.end(), rect) == g_rbRects.end();
     if ((spsm == 0 || spsm == 1 || spsm == 2 || spsm == 0x0A) && fresh)
     {
-        if (g_rbRects.size() == 12)
+        if (g_rbRects.size() >= 4 + keep)
             g_rbRects.erase(g_rbRects.begin() + 4); // the seeded four stay
         g_rbRects.push_back(rect);
     }
@@ -1458,10 +1726,35 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
     // the frame so far goes to the renderer now, and this waits for what it drew there. Rectangles
     // read again (the sun's test, every frame) keep the copy from a few frames back: waiting for
     // the renderer every frame halved the race's frame rate.
+    if (static const bool log = getenv("GT4_RB_LOG") != nullptr; log) // (how often a readback is new, and waits)
+    {
+        static unsigned all = 0, news = 0;
+        static std::set<uint32_t> bps;
+        static ULONGLONG next = GetTickCount64() + 5000;
+        all++, news += fresh, bps.insert(sbp);
+        if (GetTickCount64() >= next)
+            next += 5000, Log("rblog: %u readbacks in 5 s, %u new, %zu places", all, news, bps.size()), all = news = 0, bps.clear();
+    }
+    // GT4_RB_FAMILY (default 1; 0: every new one waits): a new rectangle of a family read back every frame (32-bit, the same size and width as four or more
+    // kept ones: Hong Kong's lights, one more coming into view about six times a second) does not wait for the renderer
+    // (10-20 ms, the game held): it reads what local memory has, and the renderer's copy from its next frames on, as
+    // the kept ones do. Its light's glare then starts those frames later. Others (the car thumbnails: 16-bit) still wait.
+    static const bool family = !(getenv("GT4_RB_FAMILY") && atoi(getenv("GT4_RB_FAMILY")) == 0);
     // (a car's picture is always a new one, the rectangle's place in memory or not)
     // (photo mode: a photo is 128 whole 640x480 pictures read from one place, summed: the copy from a few
     // frames back put other tiles of the photo, or the one before, into it: ghosts, two pictures in one)
-    if ((fresh || rect.Car() || rect.Photo()) && bytes != 1 && SyncReadback(lock, rect))
+    bool waitFor = (fresh || rect.Car() || rect.Photo()) && bytes != 1;
+    if (waitFor && family && spsm == 0 && !rect.Car() && !rect.Photo())
+    {
+        int kin = 0;
+        for (const GsReadbackRect& r : g_rbRects)
+            kin += r.bw == sbw && r.psm == spsm && r.w == w && r.h == h && r.bp != sbp;
+        waitFor = kin < 4;
+    }
+    if (static const bool log = getenv("GT4_RB_LOG") != nullptr; log && waitFor)
+        if (static int told = 0; told++ < 200)
+            Log("rblog: a new rectangle waits: sbp %X sbw %u psm %X pos %u,%u size %ux%u", sbp, sbw, spsm, sx, sy, w, h);
+    if (waitFor && SyncReadback(lock, rect))
         if (static int told = 0; told < 20) // (every frame in a race: the sun's test)
             told++, Log("gs readback: drawn this frame, waited for the renderer");
     const RbDrawn* drawn = nullptr;
@@ -1477,6 +1770,7 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
         told++, Log("gs readback: sbp %X sbw %u spsm %X pos %u,%u size %ux%u qwc %u to %p", sbp, sbw, spsm, sx, sy, w, h, qwc, (void*)dst);
     uint8_t* end = dst + size_t(qwc) * 16;
     memset(dst, 0, size_t(qwc) * 16);
+    SettleAll();
     for (uint32_t y = 0; y < h; y++)
         for (uint32_t x = 0; x < w; x++)
         {
@@ -1488,7 +1782,41 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
             memcpy(dst, &px, bytes);
             dst += bytes;
         }
-    FlareHold(end - size_t(qwc) * 16, end, sbp, sx, sy, w, h, spsm, lamp && drawn);
+    FlareHold(end - size_t(qwc) * 16, end, sbp, sx, sy, w, h, spsm, lamp, lamp && drawn);
+}
+
+bool GsReadbackDrawnOnly(const uint64_t regs[3], uint8_t* dst, uint32_t qwc)
+{
+    std::unique_lock lock(g_mutex);
+    const uint64_t bb = regs[0], pos = regs[1], reg = regs[2];
+    const uint32_t sbp = uint32_t(bb & 0x3FFF), sbw = uint32_t((bb >> 16) & 0x3F), spsm = uint32_t((bb >> 24) & 0x3F);
+    const uint32_t sx = uint32_t(pos & 0x7FF), sy = uint32_t((pos >> 16) & 0x7FF);
+    const uint32_t w = uint32_t(reg & 0xFFF), h = uint32_t((reg >> 32) & 0xFFF);
+    const GsReadbackRect rect{ sbp, sbw, spsm, sx, sy, w, h };
+    // (not the light flares' test nor a car's picture: GsReadback's own ways answer those, LampTest)
+    if (rect.Lamp() || rect.Car() || !(spsm == 0 || spsm == 1 || spsm == 2 || spsm == 0x0A) || std::find(g_rbRects.begin(), g_rbRects.end(), rect) == g_rbRects.end())
+        return false;
+    const RbDrawn* drawn = nullptr; // (the last of its buffer, as GsReadback)
+    for (const RbDrawn& d : g_rbDrawn)
+        if (d.r.bp == sbp && d.r.bw == sbw && d.r.psm == spsm)
+            drawn = &d;
+    if (!drawn || sx < drawn->r.x || sy < drawn->r.y || sx + w > drawn->r.x + drawn->r.w || sy + h > drawn->r.y + drawn->r.h ||
+        drawn->px.size() < size_t(drawn->r.w) * drawn->r.h)
+        return false;
+    const uint32_t bytes = spsm == 0 ? 4 : spsm == 1 ? 3 : 2;
+    uint8_t* end = dst + size_t(qwc) * 16;
+    memset(dst, 0, size_t(qwc) * 16);
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+        {
+            if (dst + bytes > end)
+                return true;
+            uint32_t px = 0;
+            drawn->Pixel(sx + x, sy + y, px);
+            memcpy(dst, &px, bytes);
+            dst += bytes;
+        }
+    return true;
 }
 
 std::vector<GsReadbackRect> GsReadbackRects()
@@ -1504,6 +1832,14 @@ void GsReadbackDrawn(const GsReadbackRect& r, std::vector<uint32_t>& px, std::ve
     {
         g_lampDrawn.r = r, g_lampDrawn.px.swap(px), g_lampDrawnXY.swap(lampAt), g_lampDrawnAt = g_frameNumber;
         return;
+    }
+    if (static const bool log = getenv("GT4_RB_LOG") != nullptr; log)
+    {
+        static unsigned n = 0;
+        static ULONGLONG next = GetTickCount64() + 5000;
+        n++;
+        if (GetTickCount64() >= next)
+            next += 5000, Log("rblog: the renderer handed %u drawn rectangles over in 5 s", n), n = 0;
     }
     for (RbDrawn& d : g_rbDrawn)
         if (d.r == r)
@@ -1576,6 +1912,7 @@ double FrameSeconds() { return double(g_frameTicks) / 59.94; }
 
 // VBLANK, on the GS thread in order with the GIF data: PMODE, SMODE2, DISPFB2, DISPLAY2 as they
 // were at the VBLANK
+void GsShape(const uint8_t* shape) { KickShape(shape); }
 void GsBatch(uint64_t key)
 {
     g_batchVtx = 0;
@@ -1588,19 +1925,54 @@ void GsBatch(uint64_t key)
     g_batch = n ? (key ^ (uint64_t(n) * 0x9E3779B97F4A7C15ull)) | 1 : key;
 }
 
-void BackClose(const uint64_t priv[4], GsClose why, int64_t presentAt);
+void BackClose(const uint64_t priv[4], GsClose why, int64_t presentAt, int view, uint32_t pose);
+void ViewsClosed(int view); // a view's frame closed (gt4_views_free_t)
 extern "C" uint64_t gt4_free_closed(void); // a Tick/Mid picture closed (gt4_race_free_t): its number
-void GsCloseFrame(const uint64_t priv[4], GsClose why, int64_t presentAt)
+extern "C" int GT4_GAME_ABI gt4_race_free(void);
+void GsCloseFrame(const uint64_t priv[4], GsClose why, int64_t presentAt, int view, uint32_t pose)
 {
     g_batchSeen.clear();
     CloseRec c{};
     memcpy(c.priv, priv, sizeof c.priv);
     c.presentAt = presentAt;
     c.why = uint32_t(why);
+    c.pad = uint32_t(view + 1);
+    c.pose = pose;
     memcpy(OutRecord(kBkClose, sizeof c), &c, sizeof c);
     GsFlushFront();
 }
 
+// GT4_BACK_STATS=1: what the back thread's time goes to, by record (a line every 5 s)
+static const bool g_backStats = getenv("GT4_BACK_STATS") != nullptr;
+struct BackTimed
+{
+    static inline uint64_t sum[8]{}, count[8]{}, views = 0;
+    uint64_t t0 = 0;
+    int kind = 0;
+    BackTimed(int k) : kind(k) { if (g_backStats) t0 = __rdtsc(); }
+    ~BackTimed() { if (g_backStats) sum[kind] += __rdtsc() - t0, count[kind]++; }
+    static void Say()
+    {
+        static uint64_t was = __rdtsc();
+        static ULONGLONG at = GetTickCount64();
+        const ULONGLONG now = GetTickCount64();
+        views++;
+        if (!g_backStats || now - at < 5000)
+            return;
+        const double perMs = double(__rdtsc() - was) / double(now - at);
+        static const char* const names[8] = { "sprites", "8-bit sprites", "shapes", "CLUTs", "transfers", "images", "closes", "other" };
+        std::string t;
+        for (int k = 0; k < 8; k++)
+            if (count[k])
+            {
+                char b[96];
+                snprintf(b, sizeof b, " %s %.1f us (%.0f),", names[k], double(sum[k]) / perMs * 1000.0 / double(views), double(count[k]) / double(views));
+                t += b;
+            }
+        Log("back: a picture:%s", t.c_str());
+        memset(sum, 0, sizeof sum), memset(count, 0, sizeof count), views = 0, was = __rdtsc(), at = now;
+    }
+};
 void RunBack(const uint8_t* p, const uint8_t* end)
 {
     while (p < end)
@@ -1616,9 +1988,40 @@ void RunBack(const uint8_t* p, const uint8_t* end)
 #endif
         switch (type)
         {
-        case kBkPrim: BackPrim(*reinterpret_cast<const GsPrim*>(d)); break;
+        case kBkPrim:
+        {
+            const GsPrim& g = *reinterpret_cast<const GsPrim*>(d);
+            BackTimed timed(((g.tex0 >> 20) & 0x3F) == 0x13 && ((g.prim >> 4) & 1) ? 1 : 0);
+            BackPrim(g);
+            break;
+        }
+        case kBkShape: // a primitive whose v[2].rgba is its place in the frame's shapes
+        {
+            BackTimed timed(2);
+            GsPrim q;
+            CopyFixed<sizeof q>(&q, d);
+            q.v[2].rgba = uint32_t(g_building.shapes.size());
+            memcpy(&g_building.shapes.emplace_back(), d + sizeof q, sizeof(native::ShapeDraw));
+            BackPrim(q);
+            break;
+        }
+        case kBkTiles:
+        {
+            static uint32_t begin = 0;
+            GsTileSet t;
+            memcpy(&t, d, sizeof t);
+            if (!t.count)
+                begin = uint32_t(g_building.prims.size());
+            else if (begin <= g_building.prims.size())
+            {
+                t.begin = begin, t.end = uint32_t(g_building.prims.size());
+                g_building.tileSets.push_back(t);
+            }
+            break;
+        }
         case kBkClut:
         {
+            BackTimed timed(3);
             uint64_t t0;
             memcpy(&t0, d, 8);
             g_clutVersion += hal::ClutLoad(g_mem, t0, g_clut, ClutPagesVersion); // (a version only when it changed)
@@ -1626,10 +2029,13 @@ void RunBack(const uint8_t* p, const uint8_t* end)
         }
         case kBkTrx:
         {
-            uint64_t trxreg;
-            memcpy(&trxreg, d, 8);
+            BackTimed timed(4);
+            uint64_t r[4]; // BITBLTBUF, TRXPOS, TRXREG, TRXDIR
+            memcpy(r, d, sizeof r);
             g_trxX = g_trxY = 0;
-            g_trxLeft = uint32_t(trxreg & 0xFFF) * uint32_t((trxreg >> 32) & 0xFFF);
+            g_trxLeft = uint32_t(r[2] & 0xFFF) * uint32_t((r[2] >> 32) & 0xFFF);
+            if ((r[3] & 3) == 2)
+                LocalCopy(r[0], r[1], r[2]);
             break;
         }
         case kBkLamp:
@@ -1641,6 +2047,7 @@ void RunBack(const uint8_t* p, const uint8_t* end)
         }
         case kBkImage:
         {
+            BackTimed timed(5);
             ImageRec h;
             memcpy(&h, d, sizeof h);
             Upload(d + sizeof h, h.qwc, h.bitbltbuf, h.trxpos, h.trxreg);
@@ -1648,9 +2055,11 @@ void RunBack(const uint8_t* p, const uint8_t* end)
         }
         default:
         {
+            BackTimed timed(6);
+            BackTimed::Say();
             CloseRec c;
             memcpy(&c, d, sizeof c);
-            BackClose(c.priv, GsClose(c.why), c.presentAt);
+            BackClose(c.priv, GsClose(c.why), c.presentAt, int(c.pad) - 1, c.pose);
             break;
         }
         }
@@ -1666,6 +2075,18 @@ DWORD WINAPI GsBackThread(void*)
     Bytes chunk;
     for (;;)
     {
+        if (!g_bq.queued.load(std::memory_order_relaxed))
+        {
+            GsBusyPause();
+            {
+                std::lock_guard lock(g_bq.m); // (who waits for it to be done need not wait for the watch too)
+                g_bq.busy = false;
+                if (g_bq.chunks.empty())
+                    g_bq.idle.notify_all();
+            }
+            hal::WatchFor(g_bq.queued, 1);
+            GsBusyResume();
+        }
         {
             std::unique_lock lock(g_bq.m);
             if (chunk.capacity())
@@ -1684,6 +2105,7 @@ DWORD WINAPI GsBackThread(void*)
             chunk = std::move(g_bq.chunks.front());
             g_bq.chunks.pop_front();
             g_bq.bytes -= chunk.size();
+            g_bq.queued.store(uint32_t(g_bq.bytes), std::memory_order_relaxed);
             g_bq.busy = true;
             g_bq.space.notify_all();
         }
@@ -1708,6 +2130,7 @@ void GsFlushFront()
         GsBusyResume();
     }
     g_bq.bytes += g_out.size();
+    g_bq.queued.store(uint32_t(g_bq.bytes), std::memory_order_release);
     g_bq.chunks.push_back(std::move(g_out));
     g_out = Bytes();
     if (!g_bq.spare.empty())
@@ -1724,7 +2147,7 @@ void GsBackDrain()
     g_bq.idle.wait(lock, [] { return g_bq.chunks.empty() && !g_bq.busy; });
 }
 
-void BackClose(const uint64_t priv[4], GsClose why, int64_t presentAt)
+void BackClose(const uint64_t priv[4], GsClose why, int64_t presentAt, int view, uint32_t pose)
 {
     g_decode.Finish(); // (before the lock: the renderer takes its frame meanwhile)
     std::unique_lock lock(g_mutex);
@@ -1775,9 +2198,13 @@ void BackClose(const uint64_t priv[4], GsClose why, int64_t presentAt)
     g_building.presentAt = why == GsClose::Vblank ? 0 : presentAt;
     g_building.vblankAt = why == GsClose::Vblank ? presentAt : 0;
     g_building.why = uint8_t(why);
+    g_building.view = int8_t(view);
+    g_building.pose = pose;
     memcpy(g_lastPriv, priv, sizeof g_lastPriv);
-    if (why != GsClose::Vblank)
+    if (why != GsClose::Vblank && view < 0) // (triple/VR views are not the uncapped loop's pictures)
         g_building.racePic = gt4_free_closed();
+    if (view >= 0)
+        ViewsClosed(view);
     FinishBuilding(lock);
 }
 
@@ -1800,10 +2227,45 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     // A renderer still starting (GsRendererAlive: ~1.5 s with no shader cache) counts as drawing:
     // the boot's frames merged unheld until it took its first, 1.8M primitives in 80 frames, and
     // the doubled array ran out of the 32-bit address space (bad_alloc, 1 cold boot in 3).
-    if (g_haveDone && g_doneFrames >= 4)
+    // (GT4_D3D12_DEBUG=2, GPU-based validation: one picture can take longer than that)
+    static const std::chrono::seconds patience(getenv("GT4_D3D12_DEBUG") && atoi(getenv("GT4_D3D12_DEBUG")) == 2 ? 300 : 10);
+    // (triple screen / VR stereo: two views' frames are never merged, or a screen would miss its
+    // picture for a step: the GS waits for the renderer instead)
+    static const bool mergeViews = getenv("GT4_VIEWS_MERGE") != nullptr; // (A/B)
+    // (a readback's early frame merges as ever: waiting here held the readback's own wait to its 1 s
+    // timeout, the game stalled; the renderer leaves that view's slot as it was: a split frame)
+    const bool views = !mergeViews && g_haveDone && !g_building.sync && g_done.view != g_building.view && (g_done.view >= 0 || g_building.view >= 0);
+    // The uncapped loop's extra pictures (Mid, view -1) are never merged either. Merged, a frame holds the whole
+    // drawing of each, all drawn and the last one shown, and takes as many times as long to draw, so as many more
+    // pile up behind it meanwhile: a race sat at three pictures in one for good (115 a second drawn, 40 shown).
+    // Waiting here holds the pipeline, the loop then starts fewer (FreePipeRoom). Two steps' own pictures
+    // (Tick after Tick) still merge: a PC that can't draw 60 a second keeps the race at its speed.
+    static const bool mergeMids = getenv("GT4_FREE_MERGE") != nullptr; // (A/B)
+    const auto mid = [](const hal::GsFrame& q) { return q.why == uint8_t(GsClose::Mid); };
+    const bool mids = !mergeMids && g_haveDone && !g_building.sync && !g_done.sync && gt4_race_free() && (mid(g_done) || mid(g_building));
+    // (never merged: queued, once there is room)
+    // (not VR: there the headset paces the sets, and a picture's age is motion-to-photon latency)
+    // (nor the one-screen loop's Mid pictures: its wait here is how it starts fewer, FreePipeRoom; queued, 870 -> 825 fps)
+    if (g_readyMost && g_haveDone && views && g_doneFrames == 1 && !MultiviewVr())
+    {
+        if (g_ready.size() >= g_readyMost)
+        {
+            GsBusyPause();
+            while (g_haveDone && g_ready.size() >= g_readyMost && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < patience)
+                g_frameTaken.wait_for(lock, std::chrono::milliseconds(500), [] { return !g_haveDone || g_ready.size() < g_readyMost; });
+            GsBusyResume();
+        }
+        if (g_haveDone && g_ready.size() < g_readyMost)
+        {
+            g_ready.push_back(std::move(g_done));
+            g_haveDone = false;
+            g_doneBehind.store(unsigned(g_ready.size()), std::memory_order_relaxed);
+        }
+    }
+    if (g_haveDone && (g_doneFrames >= 4 || views || mids))
     {
         GsBusyPause();
-        while (g_haveDone && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < std::chrono::seconds(10))
+        while (g_haveDone && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < patience)
             g_frameTaken.wait_for(lock, std::chrono::milliseconds(500), [] { return !g_haveDone; });
         GsBusyResume();
     }
@@ -1840,7 +2302,11 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
                 q.memIdx += base;
             if (q.memPal >= 0)
                 q.memPal += base;
+            if (q.type == native::kPrimShape)
+                q.v[2].rgba += uint32_t(g_done.shapes.size());
         }
+        g_done.shapes.insert(g_done.shapes.end(), g_building.shapes.begin(), g_building.shapes.end());
+        g_building.shapes = std::move(g_done.shapes);
         g_done.textures.insert(g_done.textures.end(), std::make_move_iterator(g_building.textures.begin()),
                                std::make_move_iterator(g_building.textures.end()));
         g_building.textures = std::move(g_done.textures);
@@ -1851,6 +2317,9 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
         if (d.capacity() < nd + nb)
             d.reserve(std::max(nd + nb, d.capacity() * 2));
         d.insert(d.end(), g_building.prims.data(), g_building.prims.data() + nb);
+        for (hal::GsTileSet t : g_building.tileSets)
+            t.begin += uint32_t(nd), t.end += uint32_t(nd), g_done.tileSets.push_back(t);
+        g_building.tileSets = std::move(g_done.tileSets);
         g_building.prims.clear();
         if (g_primPool.size() < 3)
             g_primPool.push_back(std::move(g_building.prims));
@@ -1860,9 +2329,9 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     g_doneFrames = frames;
     g_done.merged = uint8_t(std::min(frames, 255u));
     g_haveDone = true;
-    g_doneBehind.store(g_doneFrames, std::memory_order_relaxed);
+    g_doneBehind.store(g_doneFrames + unsigned(g_ready.size()), std::memory_order_relaxed);
     g_frameReady.notify_one();
-    const size_t prims = g_done.prims.size(), textures = g_done.textures.size();
+    const size_t prims = g_done.prims.size(), textures = g_done.textures.size(), shapes = g_done.shapes.size();
     g_building = {};
     if (!g_primPool.empty())
     {
@@ -1877,6 +2346,7 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     if (g_building.prims.capacity() < prims + prims / 4)
         g_building.prims.reserve(prims + prims / 4); // the next frame is about as big
     g_building.textures.reserve(textures + textures / 4);
+    g_building.shapes.reserve(shapes + shapes / 4);
     g_buildSerial++;
     // Over their limits the caches lose what has gone unused longest, not everything: clearing
     // them made the next frame decode and hash every texture in use again. In a race some ~2 MB
@@ -1892,8 +2362,12 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
         if (g_texCache.size() > 1536) // (all in recent use: as before)
             g_texCache.clear();
     }
-    if (g_texByContentBytes > (96u << 20))
+    static const size_t contentMb = getenv("GT4_TEXCONTENT_MB") ? size_t(atoi(getenv("GT4_TEXCONTENT_MB"))) : 96; // (tests)
+    if (g_texByContentBytes > (contentMb << 20))
     {
+        const auto trimFrom = std::chrono::steady_clock::now();
+        static const bool freeApart = !(getenv("GT4_TRIM_APART") && atoi(getenv("GT4_TRIM_APART")) == 0);
+        std::vector<std::shared_ptr<hal::GsTexture>> gone;
         // held by nothing else (no key entry, no frame), oldest first, down to 64 MB; then the
         // oldest of the rest if that was not enough
         static std::vector<std::pair<uint64_t, uint64_t>> order; // (used, content hash)
@@ -1903,23 +2377,34 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
         std::sort(order.begin(), order.end());
         for (const auto& [used, h] : order)
         {
-            if (g_texByContentBytes <= (64u << 20))
+            if (g_texByContentBytes <= (contentMb << 20) / 3 * 2)
                 break;
             auto it = g_texByContent.find(h);
             if (it->second.first)
+            {
                 g_texByContentBytes -= it->second.first->pixels.size() * 4;
+                if (freeApart)
+                    gone.push_back(std::move(it->second.first));
+            }
             g_texByContent.erase(it);
         }
+        // GT4_TRIM_APART=0: freed here. The pixels (some 30 MB a trim) went back to the system under g_mutex, 2.4-3.7 ms of
+        // the GS thread a trim, every second or two in a race: let go on a thread of their own (held by frames in flight,
+        // they go with those instead).
+        if (!gone.empty())
+            std::thread([g = std::move(gone)]() mutable { g.clear(); }).detach();
         static unsigned n = 0;
-        if (++n <= 20)
-            Log("gs: texture content cache trimmed to %zu MB (%zu kept)", g_texByContentBytes >> 20, g_texByContent.size());
+        static const bool hitch = getenv("GT4_HITCH") != nullptr;
+        if (++n <= 20 || (hitch && n % 50 == 0))
+            Log("gs: texture content cache trimmed to %zu MB (%zu kept; %u trims, %.2f ms this one)", g_texByContentBytes >> 20, g_texByContent.size(), n,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - trimFrom).count());
     }
 }
 
 bool GsWaitFrame(unsigned ms)
 {
     std::unique_lock lock(g_mutex);
-    return g_frameReady.wait_for(lock, std::chrono::milliseconds(ms), [] { return g_haveDone; });
+    return g_frameReady.wait_for(lock, std::chrono::milliseconds(ms), [] { return g_haveDone || !g_ready.empty(); });
 }
 
 void GsRecycle(GsFrame& done)
@@ -1927,7 +2412,7 @@ void GsRecycle(GsFrame& done)
     g_rendering.store(0, std::memory_order_relaxed);
     if (done.prims.capacity() == 0)
         return;
-    done.prims.clear();
+    done.prims.clear(), done.tileSets.clear();
     std::lock_guard lock(g_mutex);
     if (g_primPool.size() < 3)
         g_primPool.push_back(std::move(done.prims));
@@ -1942,18 +2427,26 @@ void GsRendererAlive()
 bool GsTakeFrame(GsFrame& out)
 {
     std::lock_guard lock(g_mutex);
-    if (!g_haveDone)
+    if (!g_ready.empty()) // (older than g_done)
+    {
+        out = std::move(g_ready.front());
+        g_ready.pop_front();
+    }
+    else if (g_haveDone)
+    {
+        out = std::move(g_done);
+        g_haveDone = false;
+    }
+    else
         return false;
-    out = std::move(g_done);
-    g_haveDone = false;
-    g_doneBehind.store(0, std::memory_order_relaxed);
+    g_doneBehind.store(unsigned(g_ready.size()) + (g_haveDone ? g_doneFrames : 0u), std::memory_order_relaxed);
     g_rendering.store(1, std::memory_order_relaxed);
     g_lastTake = std::chrono::steady_clock::now();
     g_frameTaken.notify_all();
     return true;
 }
 
-uint8_t* GsLocalMemory() { return g_mem; }
+uint8_t* GsLocalMemory() { SettleAll(); return g_mem; }
 
 uint64_t GsStats(uint64_t* prims, uint64_t* uploads)
 {
@@ -2015,6 +2508,22 @@ extern "C" int GT4_GAME_ABI gt4_hfr_render_behind(void)
 // The render limits sit above a 16.7 ms step: the render threads overlap the step, and pictures the
 // renderer cannot take are dropped (gt4_hfr_render_behind); at 14.5/13/11 ms a race held 4 pictures a
 // step (240 shown a second), at 18/16/14 it holds 5 (300) with no VBLANK missed.
+extern "C" int GT4_GAME_ABI gt4_hfr_render_behind(void);
+// before picture k of n: waits for the renderer to take the last one, up to the time k itself goes up (k/n of a
+// frame past the VBLANK). 0: still not, the rest of the step's pictures are left out. (They were at once: with the
+// shapes drawn natively the pictures come so fast one after another that the step ended early, 4 of 5)
+extern "C" int GT4_GAME_ABI gt4_hfr_render_wait(int k, int n)
+{
+    const auto until = hal::LastVblankTime() + std::chrono::nanoseconds(int64_t(16683350.0 * k / (n > 0 ? n : 1)));
+    while (gt4_hfr_render_behind())
+    {
+        if (std::chrono::steady_clock::now() >= until)
+            return 0;
+        YieldProcessor();
+        SwitchToThread();
+    }
+    return 1;
+}
 extern "C" int GT4_GAME_ABI gt4_hfr_limit(int which)
 {
     static const char* const names[6] = { "GT4_HFR_DOWN", "GT4_HFR_UP", "GT4_HFR_UP_STALE", "GT4_HFR_EE_DOWN", "GT4_HFR_EE_UP", "GT4_HFR_EE_UP_STALE" };
@@ -2088,6 +2597,171 @@ extern "C" void GT4_GAME_ABI gt4_hfr_shown(int k, int n)
         hal::GsEndFrame(hal::GsClose::Tick);
     else
         hal::GsEndFrame(hal::GsClose::Mid, int64_t(16683350) * k / n);
+}
+unsigned PresenterGpuPending(); // (src/host/presenter.cpp)
+extern "C" unsigned GT4_GAME_ABI gt4_hfr_display_cap(void);
+// Triple screen and VR, uncapped (gt4_race_free): sets of views between the steps, as the one-screen loop's
+// pictures. A set shows when its last view's frame is in: that frame closes with the next set's first pass (the
+// pipeline carries a pass's world to the frame after it): when it shows is told from when the next one will start.
+namespace
+{
+std::atomic<uint64_t> g_viewsQueued{ 0 }, g_viewsClosed{ 0 };  // views' frames
+std::atomic<uint64_t> g_setsQueued{ 0 }, g_setsClosed{ 0 };    // and the ones a set is shown with
+std::atomic<int64_t> g_setStarts[16];                          // when set n began (ns)
+std::atomic<int64_t> g_setLate{ 4000000 };                     // set n shown after set n + 1 began, smoothed
+int64_t g_setGap = 9000000, g_setFirst = 3000000;              // (the EE thread) a set's start after the one before it in the step; the first's after the VBLANK
+bool g_setLast = false;                                        // this set was timed as its step's last: no other follows in it
+int64_t g_setStart = 0;                                        // (the EE thread) this set's start
+double g_setCost = 8e6, g_setDev = 2e6;                        // a set's EE time, smoothed, and its spread
+double g_setPeak = 0;
+int64_t g_setPeakVb = 0, g_setStepMax = 0;
+int64_t ViewsNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+}
+// GT4_VIEWS_LOG=1: each set's start, the moment its world is drawn at, and when it closed
+static bool ViewsLog() { static const bool on = getenv("GT4_VIEWS_LOG") != nullptr; return on; }
+static void ViewsQueued(int slot)
+{
+    g_viewsQueued.fetch_add(slot >= 0, std::memory_order_relaxed);
+    g_setsQueued.fetch_add(slot >= 0 && slot == MultiviewCount() - 1, std::memory_order_relaxed);
+}
+void hal::ViewsClosed(int view)
+{
+    g_viewsClosed.fetch_add(1, std::memory_order_relaxed);
+    if (view != MultiviewCount() - 1)
+        return;
+    const uint64_t n = g_setsClosed.fetch_add(1, std::memory_order_relaxed) + 1;
+    const int64_t now = ViewsNs(), late = now - g_setStarts[(n + 1) & 15].load(std::memory_order_relaxed);
+    if (ViewsLog())
+        Log("viewslog: close %llu at %.3f", (unsigned long long)n, double(now) * 1e-6);
+    if (late > 0 && late < 40000000)
+    {
+        const int64_t v = g_setLate.load(std::memory_order_relaxed);
+        g_setLate.store(v + (late - v) / 16, std::memory_order_relaxed);
+    }
+}
+extern "C" int GT4_GAME_ABI gt4_views_free(void)
+{
+    static const bool off = getenv("GT4_VIEWS_FREE") && atoi(getenv("GT4_VIEWS_FREE")) == 0;
+    return !off && gt4_race_free() && gt4_hfr_display_cap() != 1u;
+}
+// a set starting now: how far back (0..1 of a step) its world is drawn (gt4_race_free_t, for sets)
+extern "C" float GT4_GAME_ABI gt4_views_free_t(void)
+{
+    const int64_t now = ViewsNs();
+    const int64_t vb = std::chrono::duration_cast<std::chrono::nanoseconds>(hal::LastVblankTime().time_since_epoch()).count();
+    const int64_t next = vb + 16683350;
+    const uint64_t q = g_setsQueued.load(std::memory_order_relaxed);
+    if (vb != g_setPeakVb) // (the step's first)
+        g_setFirst += (std::clamp<int64_t>(now - vb, 0, 12000000) - g_setFirst) / 16;
+    else if (now - g_setStart < 16000000)
+        g_setGap += (now - g_setStart - g_setGap) / 16;
+    g_setStart = now;
+    g_setStarts[(q + 2) & 15].store(now, std::memory_order_relaxed);
+    // the next set's start: after this one, or where that leaves it no time before the VBLANK, after that one
+    const int64_t after = now + g_setGap;
+    g_setLast = after + int64_t(g_setCost + 2.0 * g_setDev) > next;
+    const int64_t past = (g_setLast ? next + g_setFirst : after) + g_setLate.load(std::memory_order_relaxed) - vb;
+    if (vb != g_setPeakVb)
+    {
+        g_setPeak = g_setStepMax > g_setPeak ? double(g_setStepMax) : g_setPeak + (double(g_setStepMax) - g_setPeak) * 0.02;
+        g_setPeakVb = vb, g_setStepMax = 0;
+    }
+    g_setStepMax = std::max(g_setStepMax, past);
+    const double shift = std::clamp(g_setPeak - 16683350.0 + 500000.0, 0.0, 33366700.0);
+    const double phase = std::clamp((double(past) - shift) / 16683350.0, 0.0, 1.0);
+    if (ViewsLog())
+        Log("viewslog: start %llu at %.3f vb %.3f world %.3f shift %.2f gap %.2f cost %.2f dev %.2f", (unsigned long long)(q + 2), double(now) * 1e-6, double(vb) * 1e-6, (double(vb) + (phase - 1) * 16683350.0) * 1e-6,
+            shift * 1e-6, double(g_setLate.load()) * 1e-6, g_setCost * 1e-6, g_setDev * 1e-6);
+    return float(1.0 - phase);
+}
+extern "C" void GT4_GAME_ABI gt4_views_free_done(void)
+{
+    const double c = double(ViewsNs() - g_setStart);
+    if (g_setStart && c < 5e7)
+    {
+        g_setDev += (std::fabs(c - g_setCost) - g_setDev) * 0.1;
+        g_setCost += (c - g_setCost) * 0.1;
+    }
+}
+// before another set: 1 when the pipeline has room for it, 0 at the next VBLANK (also when the set would not be
+// done by then). VR: no more sets than the headset shows.
+// (GT4_CURVE_CACHE=2, recomp_gen_7.c func_004A8CB8)
+extern "C" void GT4_GAME_ABI gt4_curve_cache_said(int same) { Log("curve cache: a kept table %s", same ? "is the same" : "DIFFERS"); }
+// GT4_STEP_LOG=1: how long the game's update list takes, with a race step and without (every 5 s)
+extern "C" void GT4_GAME_ABI gt4_step_time(int steps, unsigned us)
+{
+    static const bool on = getenv("GT4_STEP_LOG") != nullptr;
+    if (!on)
+        return;
+    static uint64_t sum[2], n[2], over[2], top[2];
+    static ULONGLONG next = GetTickCount64() + 5000;
+    const int k = steps != 0;
+    sum[k] += us, n[k]++, over[k] += us > 3000, top[k] = std::max<uint64_t>(top[k], us);
+    if (GetTickCount64() >= next)
+    {
+        next += 5000;
+        Log("steplog: update list with a step %.2f ms on average (%llu, %llu over 3 ms, longest %.2f), without %.3f ms (%llu)", n[1] ? sum[1] / 1000.0 / n[1] : 0.0, (unsigned long long)n[1], (unsigned long long)over[1], top[1] / 1000.0,
+            n[0] ? sum[0] / 1000.0 / n[0] : 0.0, (unsigned long long)n[0]);
+        sum[0] = sum[1] = n[0] = n[1] = over[0] = over[1] = top[0] = top[1] = 0;
+    }
+}
+
+extern "C" int GT4_GAME_ABI gt4_views_free_wait(unsigned vs)
+{
+    // (views on their way: two kept the old VU1 thread busy; with the shapes drawn natively it waited for work)
+    static const int64_t room = getenv("GT4_VIEWS_PIPE") ? atoi(getenv("GT4_VIEWS_PIPE")) : MultiviewVr() ? 3 : 4;
+    const int64_t next = std::chrono::duration_cast<std::chrono::nanoseconds>(hal::LastVblankTime().time_since_epoch()).count() + 16683350;
+    const int64_t cost = int64_t(g_setCost + 2.0 * g_setDev), period = MultiviewVr() ? XrDisplayPeriodNs() * 9 / 10 : 0;
+    for (;;)
+    {
+        if (unsigned(hal::VsyncCount()) != vs)
+            return 0;
+        const int64_t now = ViewsNs();
+        if (g_setLast || now + cost > next)
+        {
+            // a set timed as followed by another, and the pipeline had no room for it in time (the GPU the limit):
+            // the next ones count on that, and on a little less each step, to try again
+            if (!g_setLast)
+                g_setGap += (std::max(g_setGap, next - cost - g_setStart + 500000) - g_setGap) / 2;
+            else
+                g_setGap -= g_setGap / 64;
+            while (unsigned(hal::VsyncCount()) == vs)
+            {
+                if (next - ViewsNs() > 2000000)
+                    Sleep(1);
+                else
+                    SwitchToThread();
+            }
+            return 0;
+        }
+        const uint64_t q = g_viewsQueued.load(std::memory_order_relaxed), c = g_viewsClosed.load(std::memory_order_relaxed);
+        const int64_t way = int64_t(q > c ? q - c : 0) + int64_t(g_doneBehind.load(std::memory_order_relaxed)) + g_rendering.load(std::memory_order_relaxed);
+        // (pictures, a fence value each: a set is one a view. Less than two, as for single pictures, had the next set wait
+        // until the GPU was nearly through the last: GT4_VIEWS_GPU)
+        static const unsigned ahead = getenv("GT4_VIEWS_GPU") ? unsigned(atoi(getenv("GT4_VIEWS_GPU"))) : 3;
+        if (way < room && PresenterGpuPending() < ahead && now - g_setStart >= period)
+            return 1;
+        YieldProcessor();
+        SwitchToThread();
+    }
+}
+// triple screen (src/hal/triple.h): screen `view`'s pass of the step is done. The first (after the
+// VBLANK flip) closes as the step's Tick, the others as Mid pictures due at once; each frame carries
+// its screen, and the renderer presents when the right screen's is in.
+extern "C" void GT4_GAME_ABI gt4_triple_shown(int view, int first)
+{
+    g_hfrRaceAt.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
+    // The 3D world a pass builds reaches the GS with the next pass (its DMA lists go out a pass
+    // later), its 2D (the HUD) at once: the frame closed after pass k shows pass k - 1's world. So
+    // the step's passes L, C, R close as the frames of R (the step before's, presented at the
+    // VBLANK), L and C (with the HUD, drawn by the pass after the centre one). GT4_TRIPLE_LAG=0
+    // tags each frame with its own pass.
+    // (VR stereo likewise with two eyes; the frame carries the pose its world was drawn with)
+    int slot = view;
+    uint32_t pose = 0;
+    MultiviewClose(view, slot, pose);
+    ViewsQueued(slot);
+    hal::GsEndFrame(first ? hal::GsClose::Tick : hal::GsClose::Mid, 0, slot, pose);
 }
 // how many pictures a step the screen can show (0: no limit, vsync off)
 extern "C" unsigned GT4_GAME_ABI gt4_hfr_display_cap(void) { return PresenterPicturesPerFrame(); }
@@ -2277,7 +2951,29 @@ extern "C" int GT4_GAME_ABI gt4_race_free_wait(unsigned vs)
             }
             return 0;
         }
-        if (!capped && !gt4_hfr_render_behind() && (kFreeAheadMax <= 0 || FreeAhead() < kFreeAheadMax) && FreePipeRoom())
+        const int why = gt4_hfr_render_behind() ? 0 : kFreeAheadMax > 0 && FreeAhead() >= kFreeAheadMax ? 1 : !FreePipeRoom() ? 2 : 3;
+        static const bool prof = getenv("GT4_PROF") != nullptr;
+        if (prof) // where the EE's time between pictures goes, every 5 s
+        {
+            static double wait[4] = {}, cost5 = 0;
+            static int64_t from = 0;
+            static unsigned n = 0;
+            static double next = 5;
+            const int64_t t = SteadyNs();
+            static int lastWhy = 3;
+            if (from && lastWhy != 3)
+                wait[lastWhy] += double(t - from) * 1e-6;
+            from = t, lastWhy = why;
+            if (why == 3)
+                n++, cost5 += g_freeCost * 1e-6;
+            if (hal::GameSeconds() >= next)
+            {
+                next = hal::GameSeconds() + 5;
+                Log("freewait: %u later pictures, EE %.2f ms each; waited for the renderer to take one %.0f ms, for the pipeline %.0f, for the GPU and screen %.0f; VIF1 stood still %.0f ms in %u stalls (over 5 s)", n, n ? cost5 / n : 0.0, wait[0], wait[1], wait[2], double(hal::g_vifStall.exchange(0)) * 1e-4, hal::g_vifStalls.exchange(0));
+                n = 0, cost5 = wait[0] = wait[1] = wait[2] = 0;
+            }
+        }
+        if (!capped && why == 3)
             return 1;
         YieldProcessor();
         SwitchToThread();
@@ -2286,6 +2982,12 @@ extern "C" int GT4_GAME_ABI gt4_race_free_wait(unsigned vs)
 // a race step with no high frame rate loop of ours (the Spec II build's race runs the game's own
 // loop): the renderer keeps its menu in-between pictures out of the race, as for retail's loop
 extern "C" void GT4_GAME_ABI gt4_race_step_mark(void) { g_hfrRaceAt.store(SteadyNs(), std::memory_order_relaxed); }
+// seconds since the last race step or picture, -1 before the first (the crash log's recent events)
+extern "C" double GT4_GAME_ABI gt4_race_step_ago(void)
+{
+    const int64_t at = g_hfrRaceAt.load(std::memory_order_relaxed);
+    return at ? double(SteadyNs() - at) / 1e9 : -1;
+}
 // a picture done: the step's first after its flip, the others as soon as they are drawn
 extern "C" void GT4_GAME_ABI gt4_race_free_shown(int first)
 {

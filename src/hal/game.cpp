@@ -9,6 +9,7 @@
 //    (gt4-decomp knowledge/architecture.md, section 1), run on a thread with a 16 MB stack.
 extern "C" void gt4_fpe_thread_init();
 extern "C" void gt4_watch_enter(const char* name); // main.cpp: GT4_WATCH=abs:<addr>@@start arms on the game thread at start-up
+#include "hal/game_abi.h"
 #include "hal/low_memory.h"
 #include "hal/packed_args.h"
 #include "hal/iop.h"
@@ -560,6 +561,18 @@ extern "C" int GT4_GAME_ABI gt4_lap_percent_host(void)
     const float m = n > 0 && n < sizeof num ? float(atof(num)) : GetSettings().lapMultiplier;
     return int(std::clamp(m, 1.0f, 10.0f) * 100.0f + 0.5f);
 }
+
+// The race options (src/game/include/race_options.h): gt4.ini or the game's own Options screen, read as each race is
+// set up; the variables are for test runs.
+static int RaceOption(const char* variable, uint32_t setting)
+{
+    char num[16];
+    DWORD n = GetEnvironmentVariableA(variable, num, sizeof num);
+    return n > 0 && n < sizeof num ? atoi(num) : int(setting);
+}
+extern "C" int GT4_GAME_ABI gt4_start_type(void) { return RaceOption("GT4_START_TYPE", GetSettings().startType); }
+extern "C" int GT4_GAME_ABI gt4_skip_mission_wait(void) { return RaceOption("GT4_SKIP_MISSION_WAIT", GetSettings().skipMissionWait); }
+extern "C" int GT4_GAME_ABI gt4_driving_aids(void) { return RaceOption("GT4_DRIVING_AIDS", GetSettings().drivingAids); }
 
 // How far race cars keep their detailed models (runtime/car_detail.c): gt4.ini car_detail or the game's own Options
 // screen, from the next picture; GT4_CAR_DETAIL for test runs.

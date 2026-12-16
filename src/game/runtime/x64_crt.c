@@ -47,6 +47,9 @@ long strtol(const char *s, char **end, int base)
 }
 
 #include <emmintrin.h>
+int atoi(const char *s) { return (int)strtol(s, 0, 10); }
+const char *gt4_host_getenv(const char *name); /* src/hal/game_host.cpp */
+char *getenv(const char *name) { return (char *)gt4_host_getenv(name); }
 void *memcpy(void *d, const void *s, unsigned n)
 {
     char *a = d;

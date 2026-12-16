@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "host/events.h"
 #include "host/log.h"
 #include "host/presenter.h"
 #include "host/settings.h"
@@ -85,7 +86,7 @@ const std::vector<Page>& Pages()
               { "Max FPS", "A cap on pictures a second.", "max_fps", [] { return double(S().maxFps); }, [](double v) { S().maxFps = uint32_t(v); },
                 { { "No limit", 0, "0" }, { "60", 60, "60" }, { "120", 120, "120" }, { "144", 144, "144" }, { "165", 165, "165" }, { "240", 240, "240" } } },
           } },
-        { "RegpuEnhance", "Enhancements", "Sharp UI, race gauges, bigger grids, more laps and physics.", "Race",
+        { "RegpuEnhance", "Enhancements", "Sharp UI, race gauges, bigger grids, race starts and laps.", "Race",
           {
               { "Sharp UI", "The race HUD and text redrawn by hand, always sharp.", "sharp_ui", [] { return double(S().sharpHud); }, [](double v) { S().sharpHud = v != 0; }, kOnOff },
               { "Race gauge", "The chase view's revs, gear and speed.", "race_gauge", [] { return double(S().raceGauge); }, [](double v) { S().raceGauge = uint32_t(v); },
@@ -99,6 +100,12 @@ const std::vector<Page>& Pages()
                 [](double v) { S().lapMultiplier = float(v); },
                 { { "1x (PS2)", 1, "1" }, { "1.25x", 1.25, "1.25" }, { "1.5x", 1.5, "1.5" }, { "2x", 2, "2" }, { "2.5x", 2.5, "2.5" }, { "3x", 3, "3" }, { "4x", 4, "4" },
                   { "5x", 5, "5" }, { "10x", 10, "10" } } },
+              { "Race start", "How races start: as the course has it, rolling, or from the grid.", "start_type", [] { return double(S().startType); },
+                [](double v) { S().startType = uint32_t(v); }, { { "Original", 0, "original" }, { "Rolling", 1, "rolling" }, { "Standing", 2, "standing" } } },
+              { "Mission waits", "Missions that hold your car while the others drive off.", "skip_mission_wait", [] { return double(S().skipMissionWait); },
+                [](double v) { S().skipMissionWait = v != 0; }, { { "Original", 0, "false" }, { "Skip", 1, "true" } } },
+              { "Driving aids", "ASM and TCS in GT Mode. Original leaves it to each car's settings.", "driving_aids", [] { return double(S().drivingAids); },
+                [](double v) { S().drivingAids = uint32_t(v); }, { { "Original", 0, "original" }, { "TCS only", 1, "tcs" }, { "Off", 2, "off" } } },
               { "Physics rate", "How often a race steps its cars. 60 Hz is the PS2's own.", "physics_hz", [] { return double(S().physicsHz); }, [](double v) { S().physicsHz = uint32_t(v); },
                 { { "60 Hz", 60, "60" }, { "120 Hz", 120, "120" }, { "180 Hz", 180, "180" }, { "240 Hz", 240, "240" }, { "360 Hz", 360, "360" } } },
               { "Sound filter", "The PS2's own soft sound, or a clearer one.", "sound_filter", [] { return double(S().clearSound); }, [](double v) { S().clearSound = v != 0; },
@@ -331,6 +338,9 @@ extern "C" int GT4_GAME_ABI gt4_regpu_file(const void* io, const char* path, int
 {
     if (!start)
         return g_reading && io == g_reading;
+    // a menu project's file opened ("/projects/us/arcade/arcade.mproject"): its name, for the crash log's recent events
+    if (const char* name = path ? strrchr(path, '/') : nullptr; name && strstr(name, ".mproject") && strcmp(name, "/cursor.mproject"))
+        Event("project", "%.*s", int(strlen(name) - sizeof "/.mproject" + 1), name + 1);
     static const char want[] = "/option/option.mproject";
     const size_t n = path ? strlen(path) : 0, w = sizeof want - 1;
     if (n >= w && !strcmp(path + n - w, want))
@@ -413,7 +423,7 @@ extern "C" void GT4_GAME_ABI gt4_regpu_apply(int p, const int* index, int n)
         else
             (strcmp(row->key, "grid_cars") ? g_scale : g_grid) = c.value;
         want.emplace_back(row->key, c.ini);
-        Log("regpu options: %s = %s%s", row->key, c.ini, row->set ? "" : " (from the next start)");
+        Event("option", "%s = %s%s", row->key, c.ini, row->set ? "" : " (from the next start)");
     }
     if (want.empty())
         return;

@@ -6,12 +6,13 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.6.5 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.6.5-beta)**
-(14 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
+**Latest release: [0.7.3 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.7.3-beta)**
+(16 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
 
-> **No game data is included.** You need your own Gran Turismo 4 disc, as an `.iso` image. The port reads
+> **No game data is included.** You need your own Gran Turismo 4 disc, as an `.iso` image (or a `.chd` made
+> from it). The port reads
 > everything (code tables, cars, tracks, sound, music) from it while it runs.
 >
 > An independent project, not affiliated with or endorsed by Sony Interactive Entertainment, Polyphony Digital
@@ -70,6 +71,10 @@ What works:
 - **Texture packs made for PCSX2:** put a pack's folder (`SCUS-97328`, or its `replacements` folder) in a folder named
   `textures` beside `gt4pc.exe`. PNG, JPG and DDS pictures are read. **Texture packs** on the in-game ReGPU Graphics
   screen or in the launcher turns them off.
+- **Mods:** replace GT4's own files (cars, courses, sounds, menus) without touching your disc image. Install them in
+  the launcher's Mods tab from a zip, a folder or loose files, and switch them on and off there.
+  [docs/MODS.md](docs/MODS.md) covers installing them, making one and packing it for others,
+  and the commands scripts and AI agents can use. Not in Spec II.
 - **Sharp UI:** the race HUD and the menus' lettering redrawn by hand to match GT4's, so they're sharp at any
   resolution. It's a remake, not an upscale. On by default; the launcher's Enhancements tab turns it off.
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
@@ -89,6 +94,9 @@ What works:
 - **Career lap multiplier** (part of Extended Grid): GT Mode events and championships can run 1.25x to 10x their laps,
   for more time to work up from the back. Endurance races, licences and missions keep their length, and prize money
   doesn't change. Set it in the launcher or on the game's own Options screen.
+- **Race options,** each GT4's own way unless you choose otherwise: every race with a rolling or a standing start,
+  the long waits in missions 25 to 34 skipped (the other cars keep their head start), and ASM and TCS off in GT
+  Mode without changing every car. In the launcher's Racing panel and on the game's own Options screen.
 - **Steering wheels of any make,** with force feedback: Logitech, Thrustmaster, Fanatec, Simagic, Moza, Simucube
   and others. GT4 sees a Logitech Driving Force Pro, the wheel it was made for. Separate pedals, H-shifters,
   handbrakes and button boxes work alongside it, and every control can be bound in the launcher's Wheel tab.
@@ -101,6 +109,8 @@ What works:
 - **GT3 camera:** GT4's own chase view follows the car as loosely as Gran Turismo 3's did, so the car turns in front of
   the camera in corners. By [Silent](https://github.com/CookiePLMonster). Off by default; switch it on in the launcher
   (Enhancements, Racing) or on the game's own Options screen (ReGPU, Cameras).
+- **Your own race cameras:** views you place off the car in a `cameras.ini` (helicopter, wheel, bumper looking back,
+  whatever you like), added to the change-view cycle after the chase views. See [Your own cameras](#your-own-cameras).
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off
   by default, on the launcher's Enhancements tab. Not in Spec II yet.
 - **Look around** in races with the right stick.
@@ -128,6 +138,10 @@ What works:
 - **Your own MIDI songs:** put `.mid` files in a folder named `midi` beside `gt4pc.exe` and GT4 plays them on the World
   Map, GT Mode's main menu, every other time you open it. The other menus keep their own music. GT4's own music player
   plays them, with GT4's own instruments, off your disc. Not in races, and not in Spec II.
+- **Your own mp3 songs:** put `.mp3` files in a folder named `mp3` beside `gt4pc.exe` and they join the Jukebox Library
+  (the music icon at the top right of the World Map), with the title, artist and genre from their tags, or from a file
+  name like `Artist - Title.mp3`. Play them there, and add them to the Race or Slideshow playlist like GT4's own songs.
+  Up to 63 songs, read when the game starts; a song whose file goes leaves the playlists. Not in Spec II.
 - **Updates** (Updates tab) and **bug reports** (Report tab).
 
 ## Gran Turismo 4 Spec II
@@ -149,10 +163,11 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 
 ## Known issues
 
-- **Crashes at high internal resolutions:** on some cards (reported on RTX 2060, 3070 and 4070) the graphics driver
-  resets above 2x, usually as a race starts
-  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Lower the internal resolution, and
-  please send a report from the Report tab.
+- **Crashes at high internal resolutions:** on some NVIDIA cards (reported on GTX 1660 Ti, RTX 2060, 3050, 3070 and
+  4070) the graphics driver resets, usually above 2x as a race starts
+  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Every log so far is from a driver older
+  than 621.01, so update yours first if you can; a lower internal resolution may help too. If it still crashes, play
+  until it happens a second time and send a report from the Report tab: that log names the command the card stopped at.
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
@@ -187,13 +202,16 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   ([third_party/regpu](third_party/regpu)).
 - **[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)** (MIT), the engine of
   [GT4 Revisited](https://github.com/matt-pulsipher/GT4-revisited): the sound filters' table and design,
-  how PCSX2 names the pictures of a texture pack, and what the DualSense's triggers do
+  how PCSX2 names the pictures of a texture pack, what the DualSense's triggers do, and the idea and settings of
+  your own race cameras
   ([third_party/gt3-revisited](third_party/gt3-revisited)).
 - **[Console Cheat Codes](https://github.com/CookiePLMonster/Console-Cheat-Codes)** by Silent (Adrian Zdanowicz, MIT):
   the GT3 camera's values ([third_party/silent-cheats](third_party/silent-cheats)).
 - [PCSX2](https://pcsx2.net/): the reference the picture and sound were checked against. No PCSX2 code is
   used.
 - [xxHash](https://github.com/Cyan4973/xxHash) by Yann Collet (BSD 2-Clause, [third_party/xxhash](third_party/xxhash)).
+- [libchdr](https://github.com/rtissera/libchdr) by Romain Tisserand (BSD 3-Clause, with miniz, Zstandard and the
+  LZMA SDK; [third_party/libchdr/NOTICE.txt](third_party/libchdr/NOTICE.txt)) for CHD disc images.
 - [zlib](https://zlib.net/) (zlib licence), [Photino.NET](https://www.tryphotino.io/) (Apache 2.0) for
   the launcher.
 - [TeX Gyre Adventor](https://www.gust.org.pl/projects/e-foundry/tex-gyre) by the GUST e-foundry (GUST Font
@@ -237,6 +255,12 @@ exactly this one:
 
 The installer reads the whole image to check it (about a minute). Other versions and regions don't work:
 the port is compiled from this disc's code. Your image stays where it is; the port reads it while it runs.
+
+**CHD images** work too: MAME's compressed disc images, about 15% smaller here, made from the `.iso` with
+`chdman createdvd -i "SCUS-97328 (1.01).iso" -o gt4.chd` (chdman comes with
+[MAME](https://www.mamedev.org/release.html)). The installer checks one from the SHA-1 it records of the disc,
+which is the table's, so it needs no full read. The port reads it through
+[libchdr](https://github.com/rtissera/libchdr) (BSD-3-Clause). Spec II still needs `.iso` images.
 
 Needs 64-bit Windows 10 or 11 and a Direct3D 12 GPU. The launcher uses Microsoft Edge WebView2, which the
 installer downloads if it is missing.
@@ -293,6 +317,9 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `hud_map`, `hud_position`, `hud_lap`, `hud_clock`, `hud_lap_times`, `hud_speed`, `hud_revs`, `hud_gear`, `hud_g_meter`, `hud_tyres`, `hud_fuel`, `hud_aids`, `hud_pedals` | `true`, `false` | each part of the race HUD, shown or hidden |
 | `grid_cars` | 6 to 16 (default 6) | Extended Grid: cars in every race |
 | `lap_multiplier` | 1 to 10 (default 1) | Extended Grid: GT Mode events and championships run this many times their laps, to the nearest lap |
+| `start_type` | `original` (default), `rolling`, `standing` | how Arcade races, GT Mode events and championships start; licences, missions and drag strips keep theirs |
+| `skip_mission_wait` | `true`, `false` (default) | runs through the waits in missions 25 to 34 |
+| `driving_aids` | `original` (default), `tcs`, `off` | ASM and TCS in GT Mode for every car, without changing the cars' settings |
 | `gt3_camera` | `true`, `false` (default) | GT4's own chase view follows the car as loosely as GT3's did |
 | `showroom_rotate` | `true` (default), `false` | the right stick turns the car on show in the dealerships, the garage and Arcade's car selection; clicking it zooms |
 | `stick_deadzone_left`, `stick_deadzone_right` | `auto` (default), or 0 to 50 | a controller stick's deadzone, in % of its travel; `auto` is about 25 for Xbox-style controllers and 10 for PlayStation ones |
@@ -329,6 +356,16 @@ The steering wheel's keys (the launcher's Wheel tab writes them):
 
 Wheel, pedal, shifter and handbrake bindings are in `wheel_bindings.ini`, beside `gt4.ini`.
 
+### Your own cameras
+
+Race cameras of your own go in `cameras.ini` beside `gt4pc.exe`: copy
+[cameras.ini.example](cameras.ini.example) (beside `gt4pc.exe` in a release) and edit it. Change view goes through GT4's
+views as before; after GT4's chase view (and the Ultracam) come your cameras in the file's order. Each one is a
+`[camera]` section: a mount (`follow`: behind the car, level, eased after its heading; `body`: fixed to the car,
+pitching and rolling with it), the eye's place from the car's middle in metres (`x` right, `y` up, `z` back), the
+view's `yaw`, `pitch` and `roll` in degrees, and its `fov`. The game reads the file again when it changes, so you
+can edit a camera with a race running. The idea comes from GT3 Revisited's race cameras.
+
 ### Controls
 
 | | Keyboard and mouse | Controller |
@@ -354,6 +391,7 @@ and `tools/wine/run.sh` runs a build in it.
 
 The port's own code is MIT ([LICENSE](LICENSE)). Sources from gt4-decomp keep their MIT licence;
 ReGPU's files are MIT ([third_party/regpu/LICENSE](third_party/regpu/LICENSE)), and so are the GT3 camera's values
-([third_party/silent-cheats/LICENSE](third_party/silent-cheats/LICENSE)); zlib under the zlib licence;
+([third_party/silent-cheats/LICENSE](third_party/silent-cheats/LICENSE)); zlib under the zlib licence; libchdr and
+what it bundles under their own ([third_party/libchdr/NOTICE.txt](third_party/libchdr/NOTICE.txt));
 TeX Gyre Adventor under the GUST Font License ([assets/fonts/GUST-FONT-LICENSE.txt](assets/fonts/GUST-FONT-LICENSE.txt)).
 Gran Turismo is a trademark of Sony Interactive Entertainment.

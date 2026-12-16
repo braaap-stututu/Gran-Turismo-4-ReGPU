@@ -1,6 +1,9 @@
 // GT4 PC: entry point.
 //   gt4pc                     window + calibration frame (until the GS back end draws the game)
 //   gt4pc --check-disc <iso>  verifies the disc image and unpacks CORE.GT4
+#if GT4_PGO_GEN
+#include <pgobootrun.h> // (GT4_PGO=gen)
+#endif
 #include <algorithm>
 #include <set>
 #include <xmmintrin.h>
@@ -36,8 +39,11 @@
 #include "disc/core_gt4.h"
 #include "disc/iso9660.h"
 #include "host/gs_renderer.h"
+#include "hal/disc_volume.h"
+#include "hal/chase_camera.h"
 #include "hal/dmac.h"
 #include "hal/gs.h"
+#include "hal/mp3_music.h"
 #include "hal/music_pack.h"
 #include "hal/texpack.h"
 #include "hal/iop.h"
@@ -47,11 +53,13 @@
 #if GT4_HAVE_GAME
 #include "hal/game.h"
 #endif
+#include "host/events.h"
 #include "host/log.h"
 #include "host/audio.h"
 #include "host/presenter.h"
 #include "host/settings.h"
 #include "host/wheel.h"
+#include "host/xr.h"
 #include <thread>
 extern "C" void gt4_heap_dump(const char* why); // src/host/heap_trace.cpp
 extern "C" void gt4_heap_summary();
@@ -618,7 +626,7 @@ bool FpeEffectiveAddress(const CONTEXT* c, const BYTE* ip, DWORD* ea, bool* push
     else
         a = r[rm];
     if (mod == 1)
-        a += DWORD(int(int8_t(ip[k])));
+        a += DWORD(int((signed char)(ip[k])));
     else if (mod == 2)
         a += *reinterpret_cast<const DWORD*>(ip + k);
     *ea = a;
@@ -718,7 +726,7 @@ bool FpeHandle(EXCEPTION_POINTERS* info)
         const int cap = int(sizeof(g_fpeRec[0]));
         const BYTE* ip = reinterpret_cast<const BYTE*>(uintptr_t(c->Eip));
         int n = snprintf(o, cap, "fpe: %s(%s) eip %08lX thread %lu t=%lu.%03lu code %08lX mxcsr %08lX x87sw %04lX bytes %02X %02X %02X %02X %02X %02X %02X %02X\n",
-                         kind, unit, c->Eip, GetCurrentThreadId(), DWORD(ms / 1000), DWORD(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
+                         kind, unit, c->Eip, GetCurrentThreadId(), (unsigned long)(ms / 1000), (unsigned long)(ms % 1000), code, mx, sw, ip[0], ip[1], ip[2],
                          ip[3], ip[4], ip[5], ip[6], ip[7]);
         n += snprintf(o + n, cap - n, "fpe:   regs");
         for (int i = 0; i < 8; i++)
@@ -777,6 +785,11 @@ int g_x87ThreadN = 0;
 // GT4_PROF=<game seconds>: from then on the same sampler counts each game thread's eip (a thread
 // outside the exe, blocked in the OS, counts under the first exe return address on its stack, tagged
 // "w") and logs the 40 busiest every 10 wall seconds as "prof:" lines (symbolize with addr2func.py).
+#if GT4_SPECII
+static unsigned gt4_ee_add(unsigned, unsigned) { return 0; } // (not in the Spec II build)
+#else
+extern "C" unsigned GT4_GAME_ABI gt4_ee_add(unsigned, unsigned);
+#endif
 struct ProfSlot { DWORD eip; DWORD n; DWORD tid; };
 ProfSlot g_prof[1 << 16];
 DWORD g_profTotal = 0, g_profWait = 0;
@@ -785,8 +798,10 @@ DWORD g_profTotal = 0, g_profWait = 0;
 DWORD ProfCaller(const CONTEXT& c, DWORD eip)
 {
     static const bool on = getenv("GT4_PROF_CALLER") != nullptr;
-    const DWORD mc = DWORD(uintptr_t(&memcpy));
-    if (!on || eip < mc || eip >= mc + 0x400)
+    // (GT4_PROF_CALLER=2: a sample in the EE's divide, root or out-of-line add and multiply, ee_float.c)
+    static const bool ee = on && atoi(getenv("GT4_PROF_CALLER")) == 2;
+    const DWORD mc = ee ? DWORD(uintptr_t(&gt4_ee_add)) : DWORD(uintptr_t(&memcpy));
+    if (!on || eip < mc || eip >= mc + (ee ? 0x1000 : 0x400))
         return eip;
     const DWORD* sp = reinterpret_cast<const DWORD*>(uintptr_t(c.Esp));
     for (int j = 0; j < 24 && !IsBadReadPtr(sp + j, 4); j++)
@@ -801,37 +816,40 @@ DWORD ProfCaller(const CONTEXT& c, DWORD eip)
     return eip;
 }
 
+// (read before anything is sampled: read here, a thread stopped inside getenv of its own held the lock this one then waited for)
+const bool g_profWaits = getenv("GT4_PROF_WAITS") != nullptr, g_profGame = g_profWaits && atoi(getenv("GT4_PROF_WAITS")) == 2;
+const int g_profDepth = getenv("GT4_PROF_DEPTH") ? atoi(getenv("GT4_PROF_DEPTH")) : 1;
 void ProfCount(const CONTEXT& c, DWORD tid = 0)
 {
     DWORD eip = ProfCaller(c, c.Eip);
     if (eip < 0x60001000 || eip >= 0x64000000)
     {
         g_profWait++;
-        // GT4_PROF_WAIT=k: counted at the k-th exe return address up its stack (1: the first), tagged "w"
-        static const int up = getenv("GT4_PROF_WAIT") ? atoi(getenv("GT4_PROF_WAIT")) : 0;
-        eip = 0;
-        int left = up;
-        static DWORD stack[256];
+        g_profTotal++;
+        // GT4_PROF_WAITS=1: under the first address of ours on its stack that follows a call, tagged "w"
+        if (!g_profWaits)
+            return;
+        DWORD st[256];
         SIZE_T got = 0;
-        if (left > 0 && !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), stack, sizeof stack, &got))
-            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), stack, 4096 - (c.Esp & 4095) < sizeof stack ? 4096 - (c.Esp & 4095) : 64, &got);
-        for (size_t j = 0; left > 0 && j < got / 4; j++)
+        for (SIZE_T want = sizeof st; want >= 256 && !got; want /= 2) // (near the stack's top less is there)
+            if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), st, want, &got))
+                got = 0;
+        eip = 0;
+        // (GT4_PROF_DEPTH=n: the nth such address, past the CRT's own lock and wait functions)
+        const int depth = g_profDepth; // (read before sampling: a getenv here can deadlock, see g_profWaits)
+        int found = 0;
+        for (SIZE_T j = 0; j < got / 4 && !eip; j++)
         {
-            const DWORD r = stack[j];
-            uint8_t at[6];
-            SIZE_T n = 0;
-            if (r < 0x60001005 || r >= 0x64000000 || !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(r - 6)), at, 6, &n))
+            const DWORD r = st[j];
+            if (r < 0x60001008 || r >= (g_profGame ? 0x6076E000u : 0x60900000u)) // (the code; data above it. 2: the game's own only)
                 continue;
-            const uint8_t* b = at + 6;
-            if ((b[-5] == 0xE8 || b[-6] == 0xFF || b[-2] == 0xFF || b[-3] == 0xFF) && !--left)
+            const uint8_t* b = reinterpret_cast<const uint8_t*>(uintptr_t(r));
+            if ((b[-5] == 0xE8 || b[-6] == 0xFF || b[-2] == 0xFF || b[-3] == 0xFF) && ++found >= depth)
                 eip = r;
         }
         if (!eip)
-        {
-            g_profTotal++;
             return;
-        }
-        eip |= 0x80000000u;
+        eip |= 0x80000000u, g_profTotal--;
     }
     g_profTotal++;
     // per thread: the dump names the thread, so the game thread's share reads apart from the GS thread's
@@ -1138,6 +1156,7 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
             DWORD(info->ExceptionRecord->ExceptionInformation[1]));
     Log("crash: eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX", c->Eax, c->Ebx, c->Ecx, c->Edx,
         c->Esi, c->Edi, c->Ebp, c->Esp);
+    EventsDump();
     // the dumps below read through the registers and the stack and can fault again: keep these lines
     LogFlush();
     // Game memory around each register that points into EE RAM.
@@ -1268,6 +1287,7 @@ void AbortHandler(int)
             len += snprintf(line + len, sizeof line - len, " %08lX", DWORD(uintptr_t(t_throwFrames[k])));
         Log("%s", line);
     }
+    EventsDump();
     LogFlush();
 }
 
@@ -1317,11 +1337,27 @@ int wmain(int argc, wchar_t** argv)
         hal::PackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "textures");
     }
     {
+        const char* e = getenv("GT4_CAMERAS"); // test runs: another cameras file
+        ChaseCamerasFile(e && *e ? std::filesystem::path(e) : ExeDir() / "cameras.ini");
+    }
+#ifndef GT4_SPECII // the folder beside the exe holds GT4's files, not Spec II's
+    {
+        const char* e = getenv("GT4_MODS_DIR"); // test runs: another folder of mods
+        hal::DiscModsFolder(e && *e ? std::filesystem::path(e) : ExeDir() / "mods");
+    }
+#endif
+    {
         const char* e = getenv("GT4_MUSIC_DIR"); // test runs: another folder of extra menu songs
         hal::MusicPackStart(e && *e ? std::filesystem::path(e) : ExeDir() / "music");
     }
+#ifndef GT4_SPECII // its Jukebox doesn't ask here yet
+    {
+        const char* e = getenv("GT4_MP3_DIR"); // test runs: another folder of your own songs
+        hal::Mp3Start(e && *e ? std::filesystem::path(e) : ExeDir() / "mp3");
+    }
+#endif
     if (const char* e = getenv("GT4_RENDER_SCALE")) // test runs: a scale without editing gt4.ini
-        GetSettings().renderScale = std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
+        GetSettings().renderScale = atof(e) <= 0.0 ? 0.0f : std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
     if (const char* e = getenv("GT4_CLARITY")) // test runs: clarity and deflicker on or off (1/0)
         GetSettings().clarity = atoi(e) != 0, Log("settings: clarity %d (GT4_CLARITY)", int(GetSettings().clarity));
     if (const char* e = getenv("GT4_SOUND_FILTER")) // test runs: ps2 or clear
@@ -1338,7 +1374,7 @@ int wmain(int argc, wchar_t** argv)
                 return 1;
             const bool headless = getenv("GT4_HEADLESS") != nullptr;
             if (!headless)
-                PresenterInit();
+                PresenterInit(), XrStart(); // (VR: its headset thread, src/host/xr.h)
             AudioStart();
             // GT4_RUN_SECONDS: stop after that long and describe the kernel state (headless runs)
             const char* runFor = getenv("GT4_RUN_SECONDS");
@@ -1366,16 +1402,31 @@ int wmain(int argc, wchar_t** argv)
                     if (quiet == 2)
                     {
                         Log("boot: the game has drawn almost nothing for 10 s (stuck?): its threads follow");
+                        EventsDump();
                         std::thread([] { gt4_heap_summary(); hal::KernelDescribe(); LogFlush(); }).detach();
                     }
                     gt4_heap_dump("5 s report");
+                }
+                // GT4_CRASH_TEST=segv|abort|fatal (test runs): stop that way at GT4_CRASH_AT game seconds
+                static const char* const crashTest = getenv("GT4_CRASH_TEST");
+                if (crashTest && hal::GameSeconds() >= (getenv("GT4_CRASH_AT") ? atof(getenv("GT4_CRASH_AT")) : 30))
+                {
+                    if (!strcmp(crashTest, "abort"))
+                        abort();
+                    if (!strcmp(crashTest, "fatal"))
+                        Fatal("GT4_CRASH_TEST");
+                    *reinterpret_cast<volatile int*>(uintptr_t(0x10)) = 1;
                 }
                 if (hal::GameSeconds() >= stopAt)
                 {
                     gt4_heap_summary();
                     hal::KernelDescribe();
+                    EventsDump();
                     Log("boot: stopping after GT4_RUN_SECONDS");
                     AudioStop(); // closes GT4_AUDIO_WAV
+#if GT4_PGO_GEN
+                    PgoAutoSweep(L"gt4pc"); // (an instrumented build: its counts, before TerminateProcess skips the exit that writes them)
+#endif
                     hal::PadStop();
                     LogFlush();
                     TerminateProcess(GetCurrentProcess(), 0);
@@ -1425,6 +1476,46 @@ int wmain(int argc, wchar_t** argv)
             TerminateProcess(GetCurrentProcess(), UINT(rc));
             return rc;
         }
+#ifndef GT4_SPECII
+        // The disc's files, for mods (docs/MODS.md; the launcher asks for the list to know where a mod's files go):
+        // --list-files <image> <out.txt> writes every path in GT4.VOL, --get-files <image> <path> <folder> copies a
+        // file or a folder of them out, unpacked.
+        const bool list = wcscmp(argv[i], L"--list-files") == 0;
+        if (list || wcscmp(argv[i], L"--get-files") == 0)
+        {
+            if (i + (list ? 2 : 3) >= argc)
+            {
+                Log("usage: gt4pc --list-files <disc image> <out.txt>  or  gt4pc --get-files <disc image> <path in GT4.VOL> <folder>");
+                return 1;
+            }
+            hal::DiscModsFolder({});
+            hal::CdvdInit(argv[i + 1]);
+            int rc = 1;
+            if (list)
+            {
+                std::string text;
+                for (const std::string& path : hal::DiscVolumeList())
+                    text += path + "\n";
+                const HANDLE h = text.empty() ? INVALID_HANDLE_VALUE : CreateFileW(argv[i + 2], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+                DWORD put = 0;
+                if (h != INVALID_HANDLE_VALUE)
+                {
+                    rc = WriteFile(h, text.data(), DWORD(text.size()), &put, nullptr) && put == text.size() ? 0 : 1;
+                    CloseHandle(h);
+                }
+                Log(rc ? "disc: no GT4.VOL files listed" : "disc: files listed");
+            }
+            else
+            {
+                const int made = hal::DiscVolumeCopyOut(std::filesystem::path(argv[i + 2]).string(), argv[i + 3]);
+                Log(made > 0 ? "disc: %d file(s) copied out" : "disc: nothing copied out (%d)", made);
+                rc = made > 0 ? 0 : 1;
+            }
+            LogFlush();
+            TerminateProcess(GetCurrentProcess(), UINT(rc)); // (as the wheel questions above)
+            return rc;
+        }
+#endif
         if (wcscmp(argv[i], L"--check-disc") == 0)
         {
             std::filesystem::path disc = i + 1 < argc ? std::filesystem::path(argv[i + 1]) : GetSettings().disc;

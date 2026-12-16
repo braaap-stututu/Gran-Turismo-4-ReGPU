@@ -44,4 +44,6 @@ void BgmInit(); // src/hal/iop_bgm.cpp
 // empty path, the raw disc from that sector; `bytes` long. Byte offset and size into the image.
 bool DiscLocate(const char* rawPath, uint32_t sector, uint32_t bytes, uint64_t& base, uint64_t& size);
 bool DiscRead(uint64_t offset, void* dst, uint32_t bytes);
+uint64_t DiscSize(); // the image's length in bytes
+void DiscSetOverlay(void (*overlay)(uint64_t offset, void* out, size_t size)); // see IsoImage::SetOverlay
 }

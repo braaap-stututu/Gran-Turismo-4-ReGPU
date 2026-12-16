@@ -49,13 +49,14 @@ UninstallDisplayIcon={app}\launcher\GT4Launcher.exe
 CloseApplications=yes
 
 [Messages]
-WelcomeLabel2=This will install {#AppName} {#AppVersionName}, a native PC port of Gran Turismo 4.%n%nYou need your own Gran Turismo 4 disc image: the USA disc, version 1.01 (SCUS-97328), as an .iso. Nothing from the game is included in this installer.%n%nPlease close the game and its launcher before continuing.
+WelcomeLabel2=This will install {#AppName} {#AppVersionName}, a native PC port of Gran Turismo 4.%n%nYou need your own Gran Turismo 4 disc image: the USA disc, version 1.01 (SCUS-97328), as an .iso (or a .chd made from it). Nothing from the game is included in this installer.%n%nPlease close the game and its launcher before continuing.
 
 [Tasks]
 Name: "desktop"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Files]
 Source: "{#Payload}\gt4pc.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Payload}\openxr_loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Payload}\fonts\*"; DestDir: "{app}\fonts"; Flags: ignoreversion recursesubdirs
 Source: "{#Payload}\launcher\*"; DestDir: "{app}\launcher"; Flags: ignoreversion recursesubdirs
 Source: "{#Payload}\docs\*"; DestDir: "{app}"; Flags: ignoreversion
@@ -100,7 +101,7 @@ begin
     '  Gran Turismo 4, USA, version 1.01 (SCUS-97328)' + #13#10 +
     '  {#IsoBytes} bytes, SHA-1 {#IsoSha1}' + #13#10 +
     'Other versions and regions don''t work. The image stays where it is; checking it takes a minute.');
-  IsoPage.Add('Disc image (.iso):', 'Disc image (*.iso)|*.iso|All files|*.*', '.iso');
+  IsoPage.Add('Disc image (.iso or .chd):', 'Disc images (*.iso;*.chd)|*.iso;*.chd|All files|*.*', '.iso');
   // /ISO="path": the image filled in (silent installs: unchecked, as the wizard's pages aren't shown)
   IsoPage.Values[0] := ExpandConstant('{param:ISO|}');
   CheckPage := CreateOutputMarqueeProgressPage('Checking the disc image', 'Reading the whole image to make sure it is the right one...');
@@ -134,20 +135,74 @@ begin
     end;
 end;
 
+// A CHD image (MAME's compressed disc image, chdman createdvd): its version 5 header holds the image's size
+// (logical bytes, big endian, at 32) and the SHA-1 of its unpacked data (at 64), which for a DVD is the .iso's own.
+// Returns '' when it is no CHD; 'old' for another CHD version; else the size and hash as 'size:HASH'.
+function ChdHeader(Path: String): String;
+var
+  F: TFileStream;
+  H: AnsiString;
+  I: Integer;
+  Size: Int64;
+begin
+  Result := '';
+  try
+    F := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(H, 124);
+      if F.Read(H, 124) <> 124 then exit;
+    finally
+      F.Free;
+    end;
+  except
+    exit;
+  end;
+  if Copy(H, 1, 8) <> 'MComprHD' then exit;
+  if (Ord(H[13]) <> 0) or (Ord(H[14]) <> 0) or (Ord(H[15]) <> 0) or (Ord(H[16]) <> 5) then
+  begin
+    Result := 'old';
+    exit;
+  end;
+  Size := 0;
+  for I := 33 to 40 do
+    Size := Size * 256 + Ord(H[I]);
+  Result := IntToStr(Size) + ':';
+  for I := 65 to 84 do
+    Result := Result + Format('%.2X', [Ord(H[I])]);
+end;
+
+function CheckChd(Header: String): Boolean;
+begin
+  Result := False;
+  if Header = 'old' then
+    MsgBox('This CHD image is an older CHD version. Make it again with a current chdman (createdvd), or choose the .iso.', mbError, MB_OK)
+  else if Header <> '{#IsoBytes}:{#IsoSha1}' then
+    MsgBox('This CHD image isn''t the USA version 1.01 disc (SCUS-97328): its contents differ (' + Header + ').' + #13#10#13#10 +
+      'Make it from a fresh image of your disc with chdman createdvd, and choose it again.', mbError, MB_OK)
+  else
+    Result := True;
+end;
+
 function CheckIso(Path: String): Boolean;
 var
   Size: Int64;
-  Hash: String;
+  Hash, Header: String;
 begin
   Result := False;
   if not FileExists(Path) then
   begin
-    MsgBox('Choose your disc image (.iso).', mbError, MB_OK);
+    MsgBox('Choose your disc image (.iso or .chd).', mbError, MB_OK);
     exit;
   end;
   if Pos('#', Path) > 0 then
   begin
     MsgBox('The game can''t read a path with # in it. Move or rename the image, then choose it again.', mbError, MB_OK);
+    exit;
+  end;
+  Header := ChdHeader(Path);
+  if Header <> '' then
+  begin
+    Result := CheckChd(Header);
     exit;
   end;
   if not FileSize64(Path, Size) or (Size <> {#IsoBytes}) then

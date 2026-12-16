@@ -13,6 +13,9 @@
 //   4 volume (x 32768); 5 fade level (x 32768, ends a fade); 6 pause; 7 resume; 9 mono downmix
 //   8 status -> { s64 microseconds into this pass, s64 frames into this pass, u32 passes, u32 ended }:
 //     the race's music cues (RaceBGMPS2) follow it, and a one-shot's end advances the playlist
+//
+// An mp3 from the Jukebox (src/hal/mp3_music.cpp) comes as a play of its stand-in file: the armed song plays
+// instead, decoded into the same ring, so volume, fades, pause and the end of the song work as for the game's.
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -21,7 +24,9 @@
 #include <thread>
 #include <vector>
 
+#include "hal/disc_volume.h"
 #include "hal/iop.h"
+#include "hal/mp3_music.h"
 #include "hal/spu2.h"
 #include "host/log.h"
 
@@ -50,6 +55,7 @@ struct Bgm
     uint64_t base = 0;
     uint32_t rate = 44100, channels = 2, interleave = 0x400, body = 0;
     uint64_t passFrames = 0;
+    int mp3 = -1; // the song playing in place of the stand-in, -1 for the disc's own stream
     // decoder
     uint32_t readPos = 0; // body bytes decoded this pass
     Adpcm hist[2];
@@ -67,16 +73,68 @@ struct Bgm
 };
 Bgm g;
 
+constexpr uint32_t kMp3Chunk = 4096; // frames an mp3 decodes ahead per step
+
+// An mp3 pass: opens the song for a new play, then decodes a chunk into the ring. The lock is held on entry and exit.
+void Mp3Step(std::unique_lock<std::mutex>& lk, std::unique_ptr<hal::Mp3Stream>& song, uint32_t& songGen, std::vector<int16_t>& pcm)
+{
+    const uint32_t gen = g.gen;
+    const int which = g.mp3;
+    lk.unlock();
+    if (songGen != gen)
+        song = hal::Mp3Stream::Open(which), songGen = gen;
+    uint32_t got = 0;
+    pcm.resize(size_t(kMp3Chunk) * 2);
+    if (song)
+    {
+        got = song->Read(pcm.data(), kMp3Chunk);
+        if (got == 0 && g.loop && song->Rewind())
+            got = song->Read(pcm.data(), kMp3Chunk);
+    }
+    lk.lock();
+    if (gen != g.gen)
+        return; // a new play (or a stop) while decoding
+    if (!song)
+    {
+        g.eof = true;
+        return;
+    }
+    g.rate = song->Rate();
+    g.passFrames = song->Frames();
+    for (uint32_t i = 0; i < got; i++)
+    {
+        const uint32_t w = (g.rHead + g.rCount) % kRing;
+        g.ring[w * 2] = pcm[i * 2], g.ring[w * 2 + 1] = pcm[i * 2 + 1];
+        g.rCount++;
+    }
+    if (got == 0)
+        g.eof = true;
+}
+
 void Decoder()
 {
     std::vector<uint8_t> raw;
     std::vector<int16_t> pcm;
+    std::unique_ptr<hal::Mp3Stream> song;
+    uint32_t songGen = ~0u;
     std::unique_lock lk(g.lock);
     for (;;)
     {
         g.wake.wait(lk, [] {
-            return g.active && !g.eof && kRing - g.rCount >= 8 * (g.interleave / 16) * 28;
+            return g.active && !g.eof && kRing - g.rCount >= (g.mp3 >= 0 ? kMp3Chunk : 8 * (g.interleave / 16) * 28);
         });
+        if (g.mp3 >= 0)
+        {
+            Mp3Step(lk, song, songGen, pcm);
+            continue;
+        }
+        if (song)
+        {
+            lk.unlock();
+            song.reset(), songGen = ~0u;
+            lk.lock();
+            continue;
+        }
         // eight interleave rows per read
         const uint32_t gen = g.gen, row = g.interleave * g.channels;
         const uint32_t bytes = std::min(8 * row, g.body - g.readPos);
@@ -234,8 +292,17 @@ void Play(const uint8_t* s, uint32_t ssize)
             w[0], hw[2], hw[3], hw[4], hw[5]);
         return;
     }
+    static uint64_t standIn = ~0ull;
+    if (standIn == ~0ull)
+    {
+        uint32_t bytes = 0;
+        if (!hal::DiscVolumeWhere(hal::Mp3StandIn(), standIn, bytes))
+            standIn = 0;
+    }
+    const int mp3 = base == standIn ? hal::Mp3Take() : -1;
     std::lock_guard lk(g.lock);
     StopLocked();
+    g.mp3 = mp3;
     g.base = base, g.loop = w[2] != 0;
     g.rate = hw[3], g.channels = hw[4], g.interleave = hw[5];
     g.body = uint32_t(std::min<uint64_t>(hw[9], size - kHeader));
@@ -245,6 +312,13 @@ void Play(const uint8_t* s, uint32_t ssize)
     g.played = 0, g.phase = 0, g.fadeTick = 0;
     memset(g.tap, 0, sizeof g.tap);
     g.level = 0x8000, g.fadeRate = 0;
+    if (mp3 >= 0)
+    {
+        g.rate = 44100, g.passFrames = 0; // the decoder sets them once the song is open
+        Log("pbgm: play mp3 song %d%s", mp3, g.loop ? " (loop)" : "");
+        g.wake.notify_one();
+        return;
+    }
     static int logged;
     if (logged++ < 40)
         Log("pbgm: play \"%s\" sector %u bytes %u%s: %u Hz, %u channels, %.1f s", path, w[0], w[1],

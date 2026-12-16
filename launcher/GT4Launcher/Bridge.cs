@@ -65,17 +65,17 @@ public sealed class Bridge
                     _watch.Stop();
                     var s = a?["settings"]?.Deserialize<GameSettings>(Json);
                     if (s is not null) { var on = GameSettings.Load(); s.Disc = on.Disc; s.MemoryCard = on.MemoryCard; s.Save(); }
-                    await Game.Launch();
+                    await Game.Launch(a?["mode"]?.GetValue<string>() ?? "normal");
                     return null;
                 }
             case "disc.pick":
                 {
                     var files = await _window.ShowOpenFileAsync("Choose your Gran Turismo 4 disc image", null, false,
-                        [("PS2 disc images", ["*.iso", "*.bin", "*.img"]), ("All files", ["*.*"])]);
+                        [("PS2 disc images", ["*.iso", "*.chd", "*.bin", "*.img"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return State();
                     var file = files[0];
                     if (file.Contains('#')) throw new ArgumentException("The game can't read a path with # in it: move or rename the image.");
-                    if (!Game.IsDiscImage(file)) throw new ArgumentException($"{Path.GetFileName(file)} isn't a PS2 DVD image (an .iso of the disc).");
+                    if (!Game.IsDiscImage(file)) throw new ArgumentException($"{Path.GetFileName(file)} isn't a PS2 DVD image (an .iso of the disc, or a .chd).");
                     var s = GameSettings.Load();
                     s.Disc = file;
                     s.Save();
@@ -105,6 +105,28 @@ public sealed class Bridge
             case "gt2.remove":
                 await Task.Run(Gt2Music.Remove);
                 return Gt2Music.State();
+            // ---- mods (Mods.cs)
+            case "mods.state": return await Task.Run(Mods.State);
+            case "mods.add": // null: cancelled
+                {
+                    bool folder = a?["folder"]?.GetValue<bool>() == true;
+                    var picked = folder
+                        ? await _window.ShowOpenFolderAsync("Choose a mod's folder", null, false)
+                        : await _window.ShowOpenFileAsync("Choose mods: zips, or a mod's files", null, true, [("Mods and their files", ["*.*"]), ("Zips", ["*.zip"])]);
+                    if (picked is not { Length: > 0 }) return null;
+                    return await Task.Run(async () => { Mods.Begin(picked, folder); return await Mods.Continue(); });
+                }
+            case "mods.answer":
+                return await Task.Run(async () => { Mods.Answer(Str(a, "kind"), Str(a, "file"), Str(a, "value")); return await Mods.Continue(); });
+            case "mods.cancel":
+                Mods.Cancel();
+                return null;
+            case "mods.set":
+                await Task.Run(() => Mods.Set(Str(a, "name"), a?["on"]?.GetValue<bool>() == true));
+                return await Task.Run(Mods.State);
+            case "mods.remove":
+                await Task.Run(() => Mods.Remove(Str(a, "name")));
+                return await Task.Run(Mods.State);
             case "wheel.probe": // the wheels; with seconds, the axis moved in them
                 return await Wheels.Probe(Math.Clamp(a?["seconds"]?.GetValue<double>() ?? 0, 0, 10));
             case "wheel.watch": // the Wheel tab shown (live inputs as "wheel" events) or left
@@ -131,6 +153,8 @@ public sealed class Bridge
                         "memcard" => Directory.CreateDirectory(Paths.MemoryCard).FullName,
                         "textures" => Directory.CreateDirectory(Paths.Textures).FullName,
                         "midi" => Directory.CreateDirectory(Paths.Midi).FullName,
+                        "mp3" => Directory.CreateDirectory(Paths.Mp3).FullName,
+                        "mods" => Directory.CreateDirectory(Paths.Mods).FullName,
                         "specii" => Directory.CreateDirectory(SpecII.Dir).FullName,
                         "disc" => Path.GetDirectoryName(GameSettings.Load().Disc) is { Length: > 0 } d && Directory.Exists(d) ? d : throw new ArgumentException("No disc image picked."),
                         _ => throw new ArgumentException("Unknown folder."),
@@ -345,6 +369,7 @@ public sealed class Bridge
                 save = File.Exists(Path.Combine(mc, Saves.Gt4Save, Saves.Gt4Save)),
                 card = Saves.ActiveName,
                 running = Game.Running,
+                openxr = Game.VrBuilt,
             },
             options = new
             {
@@ -354,12 +379,17 @@ public sealed class Bridge
                 physicsHz = Options.PhysicsHz,
                 gridCars = Options.GridCars,
                 lapMultipliers = Options.LapMultipliers,
+                startTypes = Options.StartTypes.Select(x => new { value = x.Value, name = x.Name }),
+                drivingAids = Options.DrivingAids.Select(x => new { value = x.Value, name = x.Name }),
                 raceGauges = Options.RaceGauges.Select(x => new { value = x.Value, name = x.Name, about = x.About }),
                 renderScale = scales,
                 carDetails = Options.CarDetails.Select(x => new { value = x.Value, name = x.Name }),
                 uiUpscale = Options.UiUpscale.Select(x => new { value = x.Value, name = x.Name, scale = x.Scale }),
                 fonts = Options.InstalledFonts().Where(f => f != Options.BundledFont),
                 bundledFont = Options.BundledFont,
+                tripleFov = Options.TripleFov.Select(x => new { value = x.Value, name = x.Name }),
+                tripleResolutions = Options.TripleResolutions(),
+                vrModes = Options.VrModes.Select(x => new { value = x.Value, name = x.Name }),
             },
         };
     }

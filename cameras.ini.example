@@ -1,0 +1,59 @@
+; Your own race cameras. Copy this file beside gt4pc.exe as cameras.ini and edit it; the game reads it
+; again whenever it changes, even with a race running.
+;
+; In a race, change view (Select / Back / V) goes through GT4's views as before. After GT4's chase view
+; (and the Ultracam, when it is on) come these cameras, in this file's order, then GT4's next view.
+;
+; One [camera] section each:
+;   name       shown in the log
+;   mount      follow: behind the car's heading, eased after it, always level
+;              body:   fixed to the car, pitching and rolling with it
+;   x y z      the eye from the car's middle, metres: right, up, back (z negative: in front)
+;   yaw        degrees the view is turned right (180 looks back)
+;   pitch      degrees the view is turned up (negative looks down)
+;   roll       degrees the view is tilted clockwise
+;   fov        vertical field of view, degrees, 10 to 120 (GT4's chase view: 48)
+;   lag        follow mount: 0 holds the car's heading, 100 trails it slowly
+;   body_roll  body mount: % of the car's roll the view rolls with (0 stays level)
+;   enabled    no leaves a camera out of the cycle
+; L1 (look back) turns any of them round to look behind the car.
+
+[camera]
+name = Helicopter
+mount = follow
+x = 0
+y = 9
+z = 16
+pitch = -26
+fov = 50
+lag = 60
+
+[camera]
+name = Wheel
+mount = body
+x = 1.3
+y = 0.1
+z = 1.6
+pitch = -3
+fov = 60
+
+[camera]
+name = Low chase
+mount = body
+x = 0
+y = 0.9
+z = 4.5
+pitch = -4
+fov = 55
+body_roll = 50
+
+[camera]
+name = Front, looking back
+mount = body
+x = 0
+y = 1.1
+z = -5
+yaw = 180
+pitch = -6
+fov = 55
+enabled = no

@@ -5002,6 +5002,8 @@ L_004A8CAC:;
     return FL(f0);
 }
 
+void gt4_curve_cache_said(int same); /* src/hal/gs.cpp */
+char *getenv(const char *); int atoi(const char *);
 /* func_004A8CB8 (0x004A8CB8) */
 int gr_004A8CB8_1068(int a0, int f12_in, int f13_in, int f14_in, int f15_in, int f16_in, int f17_in, int a1, int a2, int a3, int t0, int t1, int t2, int t3) __asm__("_func_004A8CB8");
 int gr_004A8CB8_1068(int a0, int f12_in, int f13_in, int f14_in, int f15_in, int f16_in, int f17_in, int a1, int a2, int a3, int t0, int t1, int t2, int t3)
@@ -5110,6 +5112,23 @@ L_004A8DFC:;
     f30 = FI(FDIV(FL(f3), FL(f1)));
     f1 = FI(FL(f23) > FL(f0) ? FL(f23) : FL(f0));
     f23 = FI(FL(f1) < FL(f2) ? FL(f1) : FL(f2));
+/* (native renderer) The table the loop below makes follows from the six inputs alone (f12..f17: three gammas, black, white,
+       top), and every view of every picture asked for it, mostly with the same ones: 256 entries of a log, three exps and a
+       division in the EE's arithmetic, over half of the game thread's time. Those made last are kept.
+       GT4_CURVE_CACHE=0: made each time, 2: made each time and compared. */
+    static struct { int key[6]; unsigned char t[768]; int used; } kept[8];
+    static int keptNext, keptMode = -1;
+    int slot = -1;
+    if (keptMode < 0) { const char *e = getenv("GT4_CURVE_CACHE"); keptMode = e ? atoi(e) : 1; }
+    unsigned char *const table = (unsigned char *)s0;
+    for (int n = 0; n < 8 && keptMode; n++)
+        if (kept[n].used && kept[n].key[0] == f12_in && kept[n].key[1] == f13_in && kept[n].key[2] == f14_in && kept[n].key[3] == f15_in && kept[n].key[4] == f16_in && kept[n].key[5] == f17_in)
+            slot = n;
+    if (slot >= 0 && keptMode == 1)
+    {
+        __builtin_memcpy(table, kept[slot].t, 768);
+        return 0;
+    }
 L_004A8E60:;
     f0 = s2;
     f0 = FI((float)f0);
@@ -5162,6 +5181,19 @@ L_004A8F18:;
     *(char *)(s0 + 1) = a2;
     *(char *)(s0 + 2) = a1;
     { int c_ = v0 != 0; s0 = s0 + 3; if (c_) goto L_004A8E60; }
+    if (slot >= 0)
+    {
+        static int told;
+        const int same = __builtin_memcmp(table, kept[slot].t, 768) == 0;
+        if (!same || told++ % 5000 == 0) gt4_curve_cache_said(same);
+    }
+    else
+    {
+        const int n = keptNext++ & 7;
+        kept[n].key[0] = f12_in; kept[n].key[1] = f13_in; kept[n].key[2] = f14_in; kept[n].key[3] = f15_in; kept[n].key[4] = f16_in; kept[n].key[5] = f17_in;
+        __builtin_memcpy(kept[n].t, table, 768);
+        kept[n].used = 1;
+    }
     s0 = *(int *)(sp + 0);
     s1 = *(int *)(sp + 8);
     s2 = *(int *)(sp + 16);

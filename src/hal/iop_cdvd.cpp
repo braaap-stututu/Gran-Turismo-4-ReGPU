@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "disc/iso9660.h"
+#include "hal/disc_volume.h"
 #include "hal/iop.h"
 #include "hal/spu2.h"
 #include "host/log.h"
@@ -275,6 +276,8 @@ void CdvdInit(const wchar_t* disc)
     RegisterRpcServer(0x80000596, SearchFile);
     RegisterRpcServer(0x80000597, DiskReady);
     Log("cdvd: native server up on the disc image%s", g_open ? "" : " (image did not open)");
+    if (g_open)
+        DiscModsStart();
 }
 }
 
@@ -314,6 +317,8 @@ bool hal::DiscRead(uint64_t offset, void* dst, uint32_t bytes)
     std::lock_guard lock(g_mutex);
     return g_open && g_iso.Read(offset, dst, bytes);
 }
+uint64_t hal::DiscSize() { return g_iso.Size(); }
+void hal::DiscSetOverlay(void (*overlay)(uint64_t, void*, size_t)) { g_iso.SetOverlay(overlay); }
 
 // ---- the PDI disc stream server (pdicdvd.irx, server 'PCDV' 0x50434456), the game's own
 // reader of GT4.VOL and the ISO 9660 tree (client at 0x0086CB80, tools: build/m2c). Requests

@@ -33,6 +33,7 @@ extern "C" void func_001077F8(void);
 extern "C" void func_00107840(void);
 extern "C" s32 func_00107878(s32);
 extern "C" int gt4_hfr_render_behind(void);
+extern "C" int gt4_hfr_render_wait(int k, int n); /* src/hal/gs.cpp */
 extern "C" int gt4_hfr_limit(int which);
 extern "C" void func_004A0690(void);
 extern "C" void func_004A06F0(void);
@@ -99,7 +100,15 @@ extern "C" int gt4_race_free(void);          /* uncapped races (src/hal/gs.cpp) 
 extern "C" float gt4_race_free_t(void);
 extern "C" int gt4_race_free_wait(unsigned vs);
 extern "C" void gt4_race_free_shown(int first);
+extern "C" int gt4_views(void);                      /* src/hal/triple.cpp: 3 triple screen, 2 VR stereo, 0 */
+extern "C" void gt4_triple_shown(int view, int first); /* src/hal/gs.cpp */
+extern "C" int gt4_views_free(void);                 /* the same: more than one set of views a step */
+extern "C" float gt4_views_free_t(void);
+extern "C" int gt4_views_free_wait(unsigned vs);
+extern "C" void gt4_step_time(int steps, unsigned us); /* src/hal/gs.cpp */
+extern "C" void gt4_views_free_done(void);
 extern "C" {
+int gt4port_view = -1;       /* triple screen: the screen this render pass draws (0 left, 1 centre, 2 right; func_0033EAB8) */
 float gt4port_hfr_t = 0.0f;  /* added to the race render's t (func_0033EAB8) */
 s32 gt4port_hfr_race = 0;    /* the race world was drawn (func_0033EAB8) */
 int gt4port_hfr_steps = 0;   /* simulation steps (RaceBase__updateRace) */
@@ -126,6 +135,23 @@ unsigned gt4port_hfr_serial = 0; /* every simulation step's number (the same) */
    n-1's load older than 600 steps, n + 1 is tried when n's load leaves room (render under 14 ms, EE under 11 ms),
    starting from n's load; a try taken down again within 300 steps doubles the next wait. One
    picture is always tried that way. */
+/* port: the skip mission waits option (race_options.h). The "catch the cars ahead" missions hold the player's
+   car for up to two minutes while the others drive off. The steps of that wait run back to back, a few dozen a
+   picture, until four seconds are left (the 3, 2, 1 plays as ever): the same steps as waiting runs, so the cars
+   ahead are where they would be and the replay is the same race. */
+#include "race_options.h"
+extern "C" int gt4port_start_wait; /* frames left, set by each step (race func_0034DB30) */
+static int skip_wait(void) {
+    const unsigned from = gt4_hfr_now_us();
+    int ran = 0;
+    while (gt4port_start_wait > 240 && D_00617D84 == 0 && gt4_skip_mission_wait() && gt4_hfr_now_us() - from < 25000u) {
+        gt4port_start_wait = 0; /* (a step sets it again; a pause or the race's end does not) */
+        func_00100E40((s32)D_00617CB8);
+        ran++;
+    }
+    return ran;
+}
+
 #define HFR_MAX 16
 static int g_n = 1, g_fit = 0, g_shown = 1;
 static unsigned g_freeVs = 0; /* the uncapped loop's last VBLANK (0: not in a race) */
@@ -208,18 +234,35 @@ extern "C" void func_001016E8(void) {
             func_004A0690();
             func_001077F8();
             if (v != 0) func_00578B10(1000);
-            const int hfr = gt4port_hfr_race && gt4_hfr_on();
+            /* triple screen / VR stereo (src/hal/triple.h): in races the render list runs once a
+               screen (left, centre, right) or eye, each pass with its own projection and view
+               (func_0033EAB8); the high frame rate loop's pictures are off */
+            const int views = gt4port_hfr_race ? gt4_views() : 0;
+            const int tri = views > 1;
+            int hfr = !tri && gt4port_hfr_race && gt4_hfr_on();
             /* uncapped (physics above 60 Hz): pictures one after another until the next VBLANK, each
                drawn as far through the step as the screen will be when it is shown; a 60 Hz screen
                with vsync on shows one a step, so it gets one at the step as before */
-            const int fr = gt4port_hfr_race && !hfr && gt4_race_free() && gt4_hfr_display_cap() != 1u;
+            int fr = !tri && gt4port_hfr_race && !hfr && gt4_race_free() && gt4_hfr_display_cap() != 1u;
             gt4port_hfr_race = 0;
             gt4port_hfr_steps = 0;
+            gt4port_start_wait = 0;
+            const unsigned stepFrom = gt4_hfr_now_us();
             func_00100E40((s32)D_00617CB8); /* func_00101400: the update list, */
+            gt4_step_time(gt4port_hfr_steps, gt4_hfr_now_us() - stepFrom); /* (GT4_STEP_LOG) */
+            if (gt4port_start_wait > 240 && skip_wait() != 0)
+                hfr = fr = 0; /* one picture a pass meanwhile, and no VBLANKs to catch up on */
             const int n = hfr && gt4port_hfr_steps != 0 ? hfr_pictures() : 1;
             gt4port_hfr_t = gt4_hfr_test_flat() ? 0.0f : fr && gt4port_hfr_steps != 0 ? gt4_race_free_t() : (float)(n - 1) / (float)n;
+            /* (uncapped, the views get sets of pictures between the steps too: all of a set at one time) */
+            const int triFree = tri && gt4_views_free() && gt4port_hfr_steps != 0;
+            const float triT = triFree && !gt4_hfr_test_flat() ? gt4_views_free_t() : 0.0f;
+            if (triFree) gt4port_hfr_t = triT;
+            if (tri) gt4port_view = 0;
             func_00100EA0(D_00617CF8);      /* then the render list */
+            gt4port_view = -1;
             gt4port_hfr_t = 0.0f;
+            const int triRace = tri && gt4port_hfr_race; /* (this pass drew the race world) */
             func_00107840();
             func_004A06F0();
             func_00101430();
@@ -259,7 +302,7 @@ extern "C" void func_001016E8(void) {
                 /* the later pictures of the step, each shown k/n of a frame on; none once the
                    next VBLANK has come (they would be late) */
                 int shown = 1;
-                for (int k = 1; k < n && !missed && D_00617D84 == 0 && gt4_hfr_vsyncs() == vs && !gt4_hfr_render_behind(); k++) {
+                for (int k = 1; k < n && !missed && D_00617D84 == 0 && gt4_hfr_vsyncs() == vs && gt4_hfr_render_wait(k, n); k++) {
                     gt4port_hfr_t = gt4_hfr_test_flat() ? 0.0f : (float)(n - 1 - k) / (float)n;
                     func_004A0690();
                     func_001077F8();
@@ -303,6 +346,57 @@ extern "C" void func_001016E8(void) {
             }
             if (!hfr) g_lastVs = 0, g_shown = 1; /* a gap outside the race world is no miss */
             if (!fr) g_freeVs = 0;
+            static unsigned triLastVs = 0;
+            if (triRace) {
+                const unsigned vs = gt4_hfr_vsyncs();
+                const int missed = triLastVs != 0 && vs - triLastVs > 1 ? (int)(vs - triLastVs - 1) : 0;
+                const int stepped = gt4port_hfr_steps;
+                triLastVs = vs;
+                gt4_triple_shown(0, 1);
+                /* the other screens or eye: the same step, the render list again */
+                for (int view = 1; view < views && D_00617D84 == 0; view++) {
+                    gt4port_view = view;
+                    gt4port_hfr_t = triT;
+                    func_004A0690();
+                    func_001077F8();
+                    func_00100EA0(D_00617CF8);
+                    gt4port_hfr_t = 0.0f;
+                    gt4port_view = -1;
+                    func_00107840();
+                    func_004A06F0();
+                    func_00101430();
+                    hfr_flip(D_00617D84);
+                    gt4_triple_shown(view, 0);
+                }
+                /* a missed VBLANK's catch-up step, as the high frame rate loop's (race time keeps
+                   to real time) */
+                if (missed && stepped && D_00617D84 == 0)
+                    for (int k = 0; k < missed && k < 2; k++)
+                        func_00100E40((s32)D_00617CB8);
+                /* uncapped: more sets until the next VBLANK, each as far through the step as the screen will
+                   be when it is shown (VR: each with the head's newest pose, gt4_views) */
+                if (triFree) gt4_views_free_done();
+                while (triFree && !missed && D_00617D84 == 0 && gt4_views_free_wait(vs) && gt4_views() == views) {
+                    const float t = gt4_hfr_test_flat() ? 0.0f : gt4_views_free_t();
+                    for (int view = 0; view < views && D_00617D84 == 0; view++) {
+                        gt4port_view = view;
+                        gt4port_hfr_t = t;
+                        func_004A0690();
+                        func_001077F8();
+                        func_00100EA0(D_00617CF8);
+                        gt4port_hfr_t = 0.0f;
+                        gt4port_view = -1;
+                        func_00107840();
+                        func_004A06F0();
+                        func_00101430();
+                        hfr_flip(D_00617D84);
+                        gt4_triple_shown(view, 0);
+                    }
+                    gt4_views_free_done();
+                }
+            } else {
+                triLastVs = 0;
+            }
         } while (D_00617D84 == 0);
     }
     func_00107768();

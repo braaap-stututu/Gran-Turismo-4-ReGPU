@@ -171,6 +171,13 @@ VU_INLINE void VuStall(Vu1& v VU_CP, int r)
     if (r && v.vfReady[r] > VU_CYC)
         VU_CYC = v.vfReady[r];
 }
+// two at once (tools/vu1_optimize.py): the count takes one step, not two one after the other
+VU_INLINE void VuStall2(Vu1& v VU_CP, int a, int b)
+{
+    const uint32_t ra = v.vfReady[a], rb = v.vfReady[b], r = ra > rb ? ra : rb;
+    if (r > VU_CYC)
+        VU_CYC = r;
+}
 VU_INLINE float VuQ(Vu1& v VU_CP)
 {
     if (VU_CYC >= v.qReady)
@@ -222,7 +229,8 @@ VU_INLINE void VuWriteRaw(Vu1& v VU_CP, Vf* d, int reg, int dest, const uint32_t
     const __m128i m = _mm_set_epi32(dest & 1 ? -1 : 0, dest & 2 ? -1 : 0, dest & 4 ? -1 : 0, dest & 8 ? -1 : 0);
     const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d->u));
     _mm_storeu_si128(reinterpret_cast<__m128i*>(d->u), _mm_blendv_epi8(old, _mm_loadu_si128(reinterpret_cast<const __m128i*>(t)), m));
-    v.vfReady[reg] = VU_CYC + 4;
+    if (reg > 0)
+        v.vfReady[reg] = VU_CYC + 4;
 }
 
 // write lanes `dest` (x=8,y=4,z=2,w=1) of `t` to a register, with MAC/status flags; M/S false

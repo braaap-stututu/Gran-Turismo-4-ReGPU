@@ -126,7 +126,7 @@ function hideTip() {
 
 // ---- tabs
 
-const PAGES = ["play", "specii", "saves", "graphics", "enhancements", "wheel", "settings", "report", "updates"]
+const PAGES = ["play", "specii", "saves", "graphics", "triple", "vr", "enhancements", "mods", "wheel", "settings", "report", "updates"]
 $("tabs").onclick = (e) => {
   const b = e.target.closest("button")
   if (!b) return
@@ -138,6 +138,7 @@ $("tabs").onclick = (e) => {
   else if (b.dataset.tab === "wheel") { refresh(); wheelTab(true) }
   else refresh()
   if (b.dataset.tab === "enhancements") { gt2Status(""); loadGt2() }
+  if (b.dataset.tab === "mods") { if (!modsBusy) modsSay(""); loadMods() }
   if (b.dataset.tab !== "wheel") wheelTab(false)
 }
 
@@ -208,8 +209,33 @@ function render() {
   fill($("gridCars"), o.gridCars.map((n) => ({ value: n, name: n === 6 ? "6 cars (GT4's own)" : n + " cars" })), set.gridCars)
   const laps = o.lapMultipliers.includes(set.lapMultiplier) ? o.lapMultipliers : [...o.lapMultipliers, set.lapMultiplier].sort((x, y) => x - y) // one set by hand
   fill($("lapMultiplier"), laps.map((m) => ({ value: m, name: m === 1 ? "1x (GT4's own laps)" : m + "x" })), set.lapMultiplier)
+  fill($("startType"), o.startTypes, set.startType)
+  fill($("drivingAids"), o.drivingAids, set.drivingAids)
   if (!o.fps.includes(set.maxFps)) { const x = el("option", "", fpsName(set.maxFps)); x.value = String(set.maxFps); $("maxFps").append(x); $("maxFps").value = String(set.maxFps) }
-  for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).classList.toggle("on", !!set[k])
+  for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "telemetry"]) $(k).classList.toggle("on", !!set[k])
+  fill($("telemetryFormat"), [{ value: "fm7", name: "Forza Motorsport 7" }, { value: "horizon", name: "Forza Horizon 4 / 5" }], set.telemetryFormat)
+  if (document.activeElement !== $("telemetryTarget")) $("telemetryTarget").value = set.telemetryTarget
+  for (const id of ["telemetryFormat-field", "telemetryTarget-field"]) $(id).classList.toggle("off", !set.telemetry)
+  for (const e of document.querySelectorAll(".sslight-only")) e.classList.toggle("off", !set.ssLighting || set.oldRenderer)
+  for (const e of document.querySelectorAll(".new-renderer-only")) e.classList.toggle("off", set.oldRenderer)
+  if (document.activeElement !== $("ssLightingStrength")) $("ssLightingStrength").value = set.ssLightingStrength
+  $("ssLightingStrength-v").textContent = set.ssLightingStrength.toFixed(2).replace(/0$/, "")
+  if (document.activeElement !== $("paintCoat")) $("paintCoat").value = set.paintCoat
+  $("paintCoat-v").textContent = set.paintCoat ? Math.round(set.paintCoat * 100) + "%" : "Off (GT4's)"
+  for (const e of document.querySelectorAll(".hdr-only")) e.classList.toggle("off", !set.hdr)
+  for (const e of document.querySelectorAll(".colour-only")) e.classList.toggle("off", !set.tonemap && !set.hdr)
+  for (const k of ["vibrance", "wideGamut"]) {
+    if (document.activeElement !== $(k)) $(k).value = set[k]
+    $(k + "-v").textContent = set[k] ? Math.round(set[k] * 100) + "%" : "Off"
+  }
+  const gt7 = Math.abs(set.vibrance - 0.3) < 0.01 && Math.abs(set.wideGamut - 0.6) < 0.01
+  $("gt7look-v").textContent = gt7 ? "On: GT7-like vibrance and gamut" : "Custom"
+  $("gt7look").disabled = gt7
+  if (document.activeElement !== $("hdrHighlights")) $("hdrHighlights").value = set.hdrHighlights
+  $("hdrHighlights-v").textContent = set.hdrHighlights ? `${set.hdrHighlights}x white` : "Off"
+  const peaks = [0, 400, 600, 800, 1000, 1400, 2000, 4000]
+  if (!peaks.includes(set.hdrPeak)) peaks.push(set.hdrPeak)
+  if (document.activeElement !== $("hdrPeak")) fill($("hdrPeak"), peaks.sort((x, y) => x - y).map((p) => ({ value: p, name: p ? p + " nits" : "Auto (as Windows reports)" })), set.hdrPeak)
   $("frameInterpolation").disabled = free
   if (free) $("frameInterpolation").classList.remove("on")
   $("hfr-sub").textContent = free ? `Off: races run uncapped at ${set.physicsHz} Hz physics` : "Pictures between the game's steps"
@@ -248,6 +274,9 @@ function render() {
   const kv = (box, rows) => { box.replaceChildren(); for (const [k, v] of rows) box.append(el("div", "k", k), el("div", "v", v)) }
   kv($("memcard"), [["Card", c.card], ["Folder", s.paths.memcard], ["GT4 save", c.save ? "Yes" : "Not yet"]])
   kv($("folders"), [["Install", s.paths.root], ["Game", s.paths.game], ["Settings", s.paths.settings]])
+
+  // triple screens and VR pages (triple.js)
+  if (typeof tripleRender === "function") tripleRender()
 }
 
 function renderUpdate() {
@@ -315,13 +344,24 @@ $("physicsHz").onchange = (e) => change({ physicsHz: +e.target.value })
 $("raceGauge").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ raceGauge: b.dataset.value }) }
 $("gridCars").onchange = (e) => change({ gridCars: +e.target.value })
 $("lapMultiplier").onchange = (e) => change({ lapMultiplier: +e.target.value })
+$("startType").onchange = (e) => change({ startType: e.target.value })
+$("drivingAids").onchange = (e) => change({ drivingAids: e.target.value })
 $("stickDeadzones").onclick = () => {
   const s = state.settings, v = s.stickDeadzoneLeft >= 0 || s.stickDeadzoneRight >= 0 ? -1 : stickDeadzoneStart
   change({ stickDeadzoneLeft: v, stickDeadzoneRight: v })
 }
 for (const k of ["stickDeadzoneLeft", "stickDeadzoneRight"]) $(k).oninput = (e) => change({ [k]: +e.target.value })
 $("display").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ fullscreen: b.dataset.full === "1" }) }
-for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "ultrawide", "ffbInvert"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
+for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "telemetry"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
+$("telemetryFormat").onchange = (e) => change({ telemetryFormat: e.target.value })
+$("telemetryTarget").onchange = (e) => change({ telemetryTarget: e.target.value })
+$("ssLightingStrength").oninput = (e) => change({ ssLightingStrength: +e.target.value })
+$("paintCoat").oninput = (e) => change({ paintCoat: +e.target.value })
+$("hdrHighlights").oninput = (e) => change({ hdrHighlights: +e.target.value })
+$("vibrance").oninput = (e) => change({ vibrance: +e.target.value })
+$("wideGamut").oninput = (e) => change({ wideGamut: +e.target.value })
+$("gt7look").onclick = () => change({ vibrance: 0.3, wideGamut: 0.6 })
+$("hdrPeak").onchange = (e) => change({ hdrPeak: +e.target.value })
 
 // ---- wheel page
 
@@ -454,6 +494,95 @@ async function refresh() {
   await guarded(async () => { state = await call("state"); render(); renderUpdate() })
 }
 
+
+// ---- mods: files in place of the disc's (Mods.cs; docs/MODS.md)
+
+let mods = null
+let modsBusy = false
+async function loadMods() {
+  await guarded(async () => {
+    const now = await call("mods.state")
+    if (modsBusy || JSON.stringify(now) === JSON.stringify(mods)) return // (the tab asks again every few seconds)
+    mods = now
+    renderMods()
+  })
+}
+// How the last install went (kind: "done", "error"), until the next one or another tab.
+let modsSaid = ["", ""]
+function modsSay(text, kind) {
+  modsSaid = [text, kind || ""]
+  if (mods) modsStatus()
+}
+function modsStatus() {
+  const [text, kind] = modsSaid[0] ? modsSaid
+    : mods.running ? ["The game is running: close it to add, switch or remove mods.", ""]
+    : mods.disc ? ["", ""] : ["Pick your disc image on the Play page first: its list of files tells where a mod's files go.", ""]
+  $("mods-status").textContent = text
+  $("mods-status").className = "status " + kind
+}
+function renderMods() {
+  const list = $("mod-list"), stop = modsBusy || mods.running
+  list.replaceChildren()
+  if (!mods.mods.length) list.append(el("div", "empty", "No mods installed. Add zip or files… installs one."))
+  for (const m of mods.mods) {
+    const it = el("div", "item" + (m.on ? "" : " off"))
+    const main = el("div", "main")
+    const title = el("div", "title", m.title)
+    const facts = [m.author && "by " + m.author, m.version && "version " + m.version, `${m.files} file${m.files === 1 ? "" : "s"}`, size(m.bytes)].filter(Boolean).join(" · ")
+    main.append(title, el("div", "meta", facts))
+    if (m.about) main.append(el("div", "meta", m.about))
+    if (m.beaten) main.append(el("div", "meta", `${m.beaten === m.files ? "Not used" : `${m.beaten} of its files not used`}: ${m.by} changes the same ${m.beaten === 1 ? "file" : "files"}.`))
+    const sw = el("button", "switch" + (m.on ? " on" : ""))
+    sw.setAttribute("role", "switch")
+    sw.setAttribute("aria-checked", m.on)
+    sw.setAttribute("aria-label", m.title)
+    sw.dataset.tip = m.on ? "On. Switch it off to play without it; its files are kept." : "Off. Switch it on to use it from the next start."
+    sw.disabled = stop
+    sw.onclick = () => guarded(async () => { mods = await call("mods.set", { name: m.name, on: !m.on }); renderMods() })
+    const del = el("button", "ghost small danger", "Remove")
+    del.disabled = stop
+    del.onclick = () => guarded(async () => {
+      if (!await confirmBox(`Remove ${m.title}?`, "Its files are deleted from the mods folder, and GT4's own come back. To use it again, install it again.", "Remove")) return
+      mods = await call("mods.remove", { name: m.name })
+      renderMods()
+      toast(`${m.title} removed.`, true)
+    })
+    it.append(main, sw, del)
+    list.append(it)
+  }
+  $("mods-loose").hidden = !mods.loose
+  $("mods-loose").textContent = mods.loose ? `${mods.loose} file${mods.loose === 1 ? " was" : "s were"} put straight into the mods folder by hand. GT4 uses ${mods.loose === 1 ? "it" : "them"} before any mod's; Open folder to take ${mods.loose === 1 ? "it" : "them"} out.` : ""
+  for (const id of ["mods-files", "mods-folder"]) $(id).disabled = stop || !mods.disc
+  modsStatus()
+}
+async function addMod(folder) {
+  if (modsBusy || !mods) return
+  modsBusy = true
+  modsSaid = ["Installing…", ""]
+  renderMods()
+  try {
+    let r = await call("mods.add", { folder })
+    while (r && r.ask) {
+      const q = r.ask
+      let value = null
+      if (q.kind === "place") value = await askBox(`Which ${q.name}?`, `GT4 has ${q.places.length} files named ${q.name}. Pick the one ${q.source ? q.source + "'s" : "yours"} takes the place of; the mod's page or read-me should say. Its other files go to the same folder where they can.`, "Use this one", { options: q.places.map((x) => ({ value: x, name: x })) })
+      else if (q.kind === "name") value = await askBox("Name this mod", "These files are installed together as one mod. What is it called?", "Install", { input: q.name })
+      else if (await confirmBox(`Replace ${q.name}?`, "A mod with this name is already installed. Its files are replaced by the new ones.", "Replace")) value = "yes"
+      if (!value) { await call("mods.cancel"); r = null; break }
+      r = await call("mods.answer", { kind: q.kind, file: q.file, value })
+    }
+    if (r) {
+      const left = r.leftCount ? ` Left out, not files of GT4's: ${r.left.join(", ")}${r.leftCount > r.left.length ? ` and ${r.leftCount - r.left.length} more` : ""}.` : ""
+      modsSaid = [`Installed ${r.installed.join(", ")}. Used from the next start.${left}`, "done"]
+    } else modsSaid = ["", ""]
+  } catch (e) { modsSaid = [e.message, "error"] }
+  try { mods = await call("mods.state") } catch { }
+  modsBusy = false
+  renderMods()
+}
+$("mods-files").onclick = () => addMod(false)
+$("mods-folder").onclick = () => addMod(true)
+$("mods-guide").onclick = $("mods-make").onclick = (e) => guarded(() => call("url", e.currentTarget.dataset.url))
 
 // ---- saves: the memory cards, one folder each in memcard; backups, imports and exports (Saves.cs)
 
@@ -801,5 +930,5 @@ if (startTab) startTab.click()
 refresh().then(() => { loadChime(true); checkUpdates(true) })
 setInterval(() => {
   if (document.hidden || !$("confirm").hidden || !$("about").hidden || !$("card-modal").hidden || document.activeElement.tagName === "SELECT") return
-  if (!$("page-saves").hidden) loadSaves(); else if (!$("page-specii").hidden) { if (!specBusy) loadSpecII() } else refresh()
+  if (!$("page-saves").hidden) loadSaves(); else if (!$("page-specii").hidden) { if (!specBusy) loadSpecII() } else { refresh(); if (!$("page-mods").hidden && !modsBusy) loadMods() }
 }, 5000)

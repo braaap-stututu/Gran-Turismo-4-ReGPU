@@ -1,0 +1,15 @@
+#include "types.h"
+#include "gt4/RaceBase.h"
+void *memcpy(void *, const void *, unsigned int);
+#include "m2c_macros.h"
+
+s32 DynamicsConductor__CurrentTotalTime(s32);                             /* extern */
+
+void gt4_event(const char *tag, const char *a, const char *b); /* GT4 port: the crash log's recent events */
+
+void RaceBase__raceEnd(struct RaceBase *arg0) {
+    gt4_event("race", "over", 0);
+    if ((u32) arg0->unkCC8 < 2U) {
+        arg0->unkD1C = DynamicsConductor__CurrentTotalTime(M2C_FIELD(M2C_FIELD(*M2C_FIELD(M2C_FIELD(arg0->unk6C, void **, 0x60), void ***, 8), void **, 0x18), s32 *, 4));
+    }
+}
