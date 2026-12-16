@@ -29,6 +29,7 @@ struct GsReadbackRect
     uint32_t bp, bw, psm, x, y, w, h;
     // one of GT4's small pictures of a car (results, split times, entry lists): drawn, read back once and used as a texture
     bool Car() const { return psm == 2 && ((w == 96 && h == 64) || (w == 64 && h == 32)); }
+    bool Photo() const { return psm == 1 && w == 640 && h == 480; } // photo mode's captures
     // the light flares' visibility test (src/hal/gs.cpp, LampTest): read back every picture, from wherever the game's texture memory had room
     bool Lamp() const { return psm == 0 && w == 64 && h == 8; }
     bool operator==(const GsReadbackRect& o) const { return bp == o.bp && bw == o.bw && psm == o.psm && x == o.x && y == o.y && w == o.w && h == o.h; }

@@ -33,6 +33,8 @@ udi __udivmoddi4(udi a, udi b, udi *rem)
         *rem = r;
     return q;
 }
+/* libgcc's own went through umul_ppmm, MIPS assembly the port has no body for: the low half came out 0 */
+udi __muldi3(udi a, udi b) { return a * b; }
 udi __udivdi3(udi a, udi b) { return __udivmoddi4(a, b, 0); }
 udi __umoddi3(udi a, udi b)
 {

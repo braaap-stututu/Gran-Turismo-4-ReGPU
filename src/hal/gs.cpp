@@ -1737,8 +1737,11 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
     // (10-20 ms, the game held): it reads what local memory has, and the renderer's copy from its next frames on, as
     // the kept ones do. Its light's glare then starts those frames later. Others (the car thumbnails: 16-bit) still wait.
     static const bool family = !(getenv("GT4_RB_FAMILY") && atoi(getenv("GT4_RB_FAMILY")) == 0);
-    bool waitFor = (fresh || rect.Car()) && bytes != 1; // (a car's picture is always a new one)
-    if (waitFor && family && spsm == 0 && !rect.Car())
+    // (a car's picture is always a new one, the rectangle's place in memory or not)
+    // (photo mode: a photo is 128 whole 640x480 pictures read from one place, summed: the copy from a few
+    // frames back put other tiles of the photo, or the one before, into it: ghosts, two pictures in one)
+    bool waitFor = (fresh || rect.Car() || rect.Photo()) && bytes != 1;
+    if (waitFor && family && spsm == 0 && !rect.Car() && !rect.Photo())
     {
         int kin = 0;
         for (const GsReadbackRect& r : g_rbRects)
@@ -2221,6 +2224,8 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     // A renderer still starting (GsRendererAlive: ~1.5 s with no shader cache) counts as drawing:
     // the boot's frames merged unheld until it took its first, 1.8M primitives in 80 frames, and
     // the doubled array ran out of the 32-bit address space (bad_alloc, 1 cold boot in 3).
+    // (GT4_D3D12_DEBUG=2, GPU-based validation: one picture can take longer than that)
+    static const std::chrono::seconds patience(getenv("GT4_D3D12_DEBUG") && atoi(getenv("GT4_D3D12_DEBUG")) == 2 ? 300 : 10);
     // (triple screen / VR stereo: two views' frames are never merged, or a screen would miss its
     // picture for a step: the GS waits for the renderer instead)
     static const bool mergeViews = getenv("GT4_VIEWS_MERGE") != nullptr; // (A/B)
@@ -2243,7 +2248,7 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
         if (g_ready.size() >= g_readyMost)
         {
             GsBusyPause();
-            while (g_haveDone && g_ready.size() >= g_readyMost && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < std::chrono::seconds(10))
+            while (g_haveDone && g_ready.size() >= g_readyMost && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < patience)
                 g_frameTaken.wait_for(lock, std::chrono::milliseconds(500), [] { return !g_haveDone || g_ready.size() < g_readyMost; });
             GsBusyResume();
         }
@@ -2257,7 +2262,7 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     if (g_haveDone && (g_doneFrames >= 4 || views || mids))
     {
         GsBusyPause();
-        while (g_haveDone && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < std::chrono::seconds(10))
+        while (g_haveDone && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < patience)
             g_frameTaken.wait_for(lock, std::chrono::milliseconds(500), [] { return !g_haveDone; });
         GsBusyResume();
     }

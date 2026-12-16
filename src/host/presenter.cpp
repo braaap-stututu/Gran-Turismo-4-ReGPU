@@ -130,9 +130,11 @@ const char* RemovedReasonText(HRESULT r)
 }
 
 UINT g_frameIndex = 0;
+UINT64 g_pictures = 0;          // pictures drawn
+UINT g_outOfOrder = 0;          // back buffers that did not follow the one before (PresenterBeginFrame)
 
 // the draws of the pictures the GPU may still be at, in order (PresenterDraw)
-constexpr UINT kDrawNotes = 8192;
+constexpr UINT kDrawNotes = 16384;
 struct DrawNote
 {
     int line;
@@ -191,6 +193,11 @@ void LogDraws()
         for (UINT i = done > 3 ? done - 3 : 0; i < std::min({ f.n, kDrawNotes, std::max(begun, done) + 3, done + 24 }); i++)
         {
             const DrawNote& d = f.d[i];
+            if (!d.vertices)
+            {
+                Log("presenter:   command %u%s: line %d (a copy, clear, barrier or native shape)", i + 1, i < done ? " (done)" : i < begun ? " (begun)" : "", d.line);
+                continue;
+            }
             Log("presenter:   draw %u%s: line %d, %u vertices, FBP %u, TBP %u, pipeline %08X, %ux%u", i + 1, i < done ? " (done)" : i < begun ? " (begun)" : "", d.line,
                 d.vertices, d.fbp, d.tbp, d.pipeline, d.w, d.h);
         }
@@ -293,6 +300,7 @@ void PresenterGpuFailure(const char* what, long hr)
     if (reason != S_OK || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG)
     {
         Log("presenter: the GPU device was lost while %s (%08lX): %08lX, %s", what, (unsigned long)hr, (unsigned long)reason, RemovedReasonText(reason));
+        Log("presenter: %llu pictures drawn, %u back buffers out of order", (unsigned long long)g_pictures, g_outOfOrder);
         LogDred();
         LogDraws();
         MarkHang();
@@ -790,7 +798,7 @@ bool PresenterInit()
         Check(g_p.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "CreateCommandAllocator");
     Check(g_p.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_p.allocators[0].Get(), nullptr, IID_PPV_ARGS(&g_p.list)),
         "CreateCommandList");
-    if (HungLately())
+    if (HungLately() || getenv("GT4_DRAW_MARKS"))
         StartDrawMarks();
     g_p.list->Close();
     Check(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_p.fence)), "CreateFence");
@@ -1043,6 +1051,23 @@ void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices,
         MarkDraw(f.n, true);
 }
 
+void PresenterOp(int line)
+{
+    if (!g_drawAt)
+        return;
+    DrawNotes& f = g_drawNotes[g_frameIndex];
+    if (f.n < kDrawNotes)
+        f.d[f.n] = { line }; // (no vertices: LogDraws)
+    f.n++;
+    MarkDraw(f.n, false);
+}
+
+void PresenterOpDone()
+{
+    if (g_drawAt)
+        MarkDraw(g_drawNotes[g_frameIndex].n, true);
+}
+
 void PresenterGpuMark(uint32_t tag)
 {
     if (!g_marks)
@@ -1248,6 +1273,16 @@ static void UseList(UINT at, ID3D12CommandAllocator* a)
     else
         g_p.lists[at]->Reset(a, nullptr);
     g_p.list = g_p.lists[at];
+    if (g_drawAt) // (the draw notes go into the list being written)
+        g_drawAtList.Reset(), g_p.list.As(&g_drawAtList);
+}
+
+// A lost device ends every fence wait. The picture waited for is the one the GPU hung in: its draw notes and marks go
+// into the log now, before the next picture clears them.
+static void CheckLost()
+{
+    if (g_p.device->GetDeviceRemovedReason() != S_OK)
+        PresenterGpuFailure("waiting for a picture", DXGI_ERROR_DEVICE_REMOVED);
 }
 
 // the next picture is drawn over the last (a triple screen's views, each into its part): not cleared. False: it is the window's
@@ -1278,6 +1313,7 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
         {
             g_p.fence->SetEventOnCompletion(g_p.extraFence[e], g_p.fenceEvent);
             WaitForSingleObject(g_p.fenceEvent, INFINITE);
+            CheckLost();
         }
         g_p.extra[e]->Reset();
         UseList(kBuffers + e, g_p.extra[e].Get());
@@ -1286,6 +1322,12 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
     else
     {
         g_curExtra = -1;
+        // The back buffers normally come round in order; said in the log of a GPU hang. (The renderer's own frame slots
+        // wait for their last picture themselves: DrawPicture, PresenterWaitFence.)
+        static UINT last = ~0u;
+        if (last != ~0u && index != (last + 1) % kBuffers && g_outOfOrder++ < 10)
+            Log("presenter: back buffer %u came after %u", index, last);
+        last = index;
         const bool waits = g_p.fence->GetCompletedValue() < g_p.fenceValues[index];
         g_frameWaitMs = 0;
         g_gpuWaited.store(waits, std::memory_order_relaxed);
@@ -1297,6 +1339,7 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
             NotePaced(t0); // (the buffer was still queued for a refresh)
             g_frameWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             g_waitMsSum += g_frameWaitMs;
+            CheckLost();
         }
         g_p.allocators[index]->Reset();
         UseList(index, g_p.allocators[index].Get());
@@ -1455,7 +1498,10 @@ void PresenterEndFrame()
         NotePaced(t0);
         PhaseMark("present-wait");
     }
-    const bool apartNow = SubmitApart() && PresentApart();
+    // GT4_TEST_GPU_LOSS=n: the device goes at the nth picture, which the GPU never starts (what a hang leaves in the
+    // log, without hanging the GPU)
+    static const unsigned lossAt = [] { const char* e = getenv("GT4_TEST_GPU_LOSS"); return e ? unsigned(atoi(e)) : 0u; }();
+    const bool apartNow = SubmitApart() && PresentApart() && !lossAt;
     if (apartNow)
     {
         QueuePush({ lists[0], 0, false, 0 });
@@ -1466,9 +1512,6 @@ void PresenterEndFrame()
     {
         if (SubmitApart())
             QueueDrain();
-        // GT4_TEST_GPU_LOSS=n: the device goes at the nth picture, which the GPU never starts (what a hang leaves in the
-        // log, without hanging the GPU)
-        static const unsigned lossAt = [] { const char* e = getenv("GT4_TEST_GPU_LOSS"); return e ? unsigned(atoi(e)) : 0u; }();
         static unsigned pictures = 0;
         const bool lose = lossAt && ++pictures == lossAt;
         static ComPtr<ID3D12Fence> never;
@@ -1477,12 +1520,13 @@ void PresenterEndFrame()
         g_p.queue->ExecuteCommandLists(1, lists);
         if (lose)
             if (ComPtr<ID3D12Device5> d5; SUCCEEDED(g_p.device.As(&d5)))
-                d5->RemoveDevice();
+                std::thread([d5] { Sleep(1000), d5->RemoveDevice(); }).detach(); // (as Windows does: while the renderer waits for it)
     }
     const auto signal = [&](UINT64 v) { apartNow ? QueuePush({ nullptr, v, false, 0 }) : void(g_p.queue->Signal(g_p.fence.Get(), v)); };
     PhaseMark("execute");
     XrPublish(); // (VR: the headset thread may copy this picture's images from now on)
     g_lastHeld = std::exchange(g_holdPresent, false);
+    g_pictures++;
     if (g_finalShotPending)
     {
         g_finalShotPending = false;
@@ -1615,6 +1659,7 @@ void PresenterWaitFence(uint64_t value)
         return;
     g_p.fence->SetEventOnCompletion(value, g_p.fenceEvent);
     WaitForSingleObject(g_p.fenceEvent, INFINITE);
+    CheckLost();
 }
 
 void PresenterDrawTestFrame(uint64_t frame)

@@ -1,5 +1,5 @@
 /* compiler: ee-gcc2.96-no-strict-aliasing */
-extern "C" void func_0057ADE0(void *, unsigned int, int);
+extern "C" void func_0057ADE0(void *, unsigned long long, int); /* GT4 port: 64 bits */
 extern "C" void AutomobileControlRecord__Recorder__write_count(void *w, unsigned int count) {
     unsigned long long n = count;
     if (count != 0) n = count - 1;

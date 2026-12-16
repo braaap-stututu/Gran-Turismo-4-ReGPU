@@ -114,7 +114,7 @@ extern "C" void func_00370D08(Zoom *, f32);
 extern "C" void func_00370D98(Zoom *, f32);
 extern "C" void func_00377BD0(Ctx *);
 extern "C" void func_003C75F0(PhotoMode *, f32, f32, f32);
-extern "C" void func_003C7668(f32); // MIPS: callee reads only f12 (a0 = pm is extra)
+extern "C" void func_003C7668(PhotoMode *, f32);
 extern "C" void func_004272A0(void *, s32);
 
 static inline void *vcall4A8(PhotoMode *pm) {
@@ -263,7 +263,7 @@ extern "C" void mPhotoMapWindow__virtual_69(Win *self, Context *arg1, s32 active
             self->fade = 1.0f;
         if (self->fade > 1.0f)
             self->fade = 1.0f;
-        func_003C7668(-self->f118);
+        func_003C7668(pm, -self->f118);
         pm->f1E668 = self->f120;
         pm->f1E66C = self->f11C;
         pm->f1E674 = (f32)self->f128 * 0.125f;

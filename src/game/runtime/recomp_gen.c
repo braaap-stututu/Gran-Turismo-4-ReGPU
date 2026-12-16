@@ -3062,7 +3062,7 @@ const struct { unsigned ps2; const char *sig; } gt4_fsig_table[] = {
     { 0x002B8598u, "iif" },
     { 0x002B85A8u, "iif" },
     { 0x002BA248u, "iif" },
-    { 0x002BF9A8u, "iiff" },
+    { 0x002BF9A8u, "iiiiff" },
     { 0x002BFA70u, "iiiiff" },
     { 0x002C1718u, "iiif" },
     { 0x002C3C30u, "iiif" },
@@ -3178,6 +3178,7 @@ const struct { unsigned ps2; const char *sig; } gt4_fsig_table[] = {
     { 0x00345108u, "fif" },
     { 0x00345138u, "fif" },
     { 0x00345168u, "fif" },
+    { 0x00347438u, "fiiif" },
     { 0x00348588u, "iiff" },
     { 0x003485D0u, "iififi" },
     { 0x00348800u, "ff" },
@@ -3650,7 +3651,7 @@ const struct { unsigned ps2; const char *sig; } gt4_fsig_table[] = {
     { 0x003C6FC0u, "iiiiiifi" },
     { 0x003C7108u, "iiff" },
     { 0x003C75F0u, "iifff" },
-    { 0x003C7668u, "if" },
+    { 0x003C7668u, "iif" },
     { 0x003C7928u, "fiffff" },
     { 0x003C8060u, "iif" },
     { 0x003C80A0u, "iif" },
@@ -3747,7 +3748,6 @@ const struct { unsigned ps2; const char *sig; } gt4_fsig_table[] = {
     { 0x003F58B0u, "iiiif" },
     { 0x003F59F8u, "iiiiif" },
     { 0x003F5B80u, "iiiiiiiif" },
-    { 0x003F64D0u, "iiifii" },
     { 0x003F6760u, "iiifii" },
     { 0x003F6938u, "iiiiif" },
     { 0x003F6E50u, "iiiiif" },
@@ -3982,7 +3982,7 @@ const struct { unsigned ps2; const char *sig; } gt4_fsig_table[] = {
     { 0x0042C328u, "iiiiiff" },
     { 0x0042C348u, "iiiiff" },
     { 0x0042C490u, "fiiiff" },
-    { 0x0042C4B8u, "fiifffi" },
+    { 0x0042C4B8u, "fiiifff" },
     { 0x0042C870u, "iifff" },
     { 0x0042C890u, "iif" },
     { 0x0042C8B8u, "iif" },
@@ -4126,6 +4126,7 @@ const struct { unsigned ps2; const char *sig; } gt4_fsig_table[] = {
     { 0x004539A8u, "iif" },
     { 0x00453A58u, "iiiiiiiiiffff" },
     { 0x00453BB0u, "iiiif" },
+    { 0x004540A8u, "iif" },
     { 0x00454C58u, "iifii" },
     { 0x00454FB0u, "if" },
     { 0x00455000u, "fif" },
@@ -9744,7 +9745,7 @@ L_001CD670:;
     a0 = s2; h_a0 = h_s2;
 L_001CD6E0:;
     s2 = s2 + 64; h_s2 = s2 >> 31;
-    v0 = cf_001CBEB0(a0, a1, a2, a3, t0, t1, t2, t3); h_v0 = v0 >> 31;
+    { long long r_ = ((long long (*)(int))cf_001CBEB0)(a0); v0 = (int)r_; h_v0 = (int)(r_ >> 32); }
     v0 = h_v0 >> 0; h_v0 = v0 >> 31;
     a0 = v0 & 7; h_a0 = a0 >> 31;
     v0 = v0 & s3; h_v0 = h_v0 & h_s3;
@@ -9811,7 +9812,7 @@ L_001CD794:;
     v1 = *(int *)(sp + 1200); h_v1 = v1 >> 31;
     a1 = v0; h_a1 = h_v0;
     h_a0 = *(int *)(v1 + 4); a0 = *(int *)(v1 + 0);
-    v0 = cf_001CD8A0(a0, a1, a2, a3, t0, t1, t2, t3); h_v0 = v0 >> 31;
+    v0 = ((int (*)(long long, int, int))cf_001CD8A0)((long long)(unsigned)a0 | ((long long)h_a0 << 32), a1, a2); h_v0 = v0 >> 31;
     v0 = 1; h_v0 = v0 >> 31;
 L_001CD810:;
     s0 = *(int *)(sp + 1216);
