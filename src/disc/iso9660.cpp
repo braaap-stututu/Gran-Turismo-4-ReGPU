@@ -61,8 +61,22 @@ bool IsoImage::ReadOverlaid(void* file, uint64_t offset, void* out, size_t size)
     overlay_(offset, out, size);
     return true;
 }
+// GT4_DISC_TRACE=file (test runs): the offset and size of every read (two 64-bit numbers each), from which a
+// cut-down image can be made for a test PC without room for the whole disc
+static void TraceRead(uint64_t offset, size_t size)
+{
+    static const HANDLE to = [] {
+        const char* path = getenv("GT4_DISC_TRACE");
+        return path ? CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr) : INVALID_HANDLE_VALUE;
+    }();
+    const uint64_t what[2] = { offset, size };
+    DWORD put = 0;
+    if (to != INVALID_HANDLE_VALUE)
+        WriteFile(to, what, sizeof what, &put, nullptr);
+}
 bool IsoImage::Read(uint64_t offset, void* out, size_t size)
 {
+    TraceRead(offset, size);
     if (overlay_)
         return ReadOverlaid(file_, offset, out, size);
     // GT4_DISC_LOG=ms (test runs): reads that take that long, which hold the game's threads up
@@ -80,6 +94,7 @@ bool IsoImage::Read(uint64_t offset, void* out, size_t size)
 bool IsoImage::ReadBehind(uint64_t offset, void* out, size_t size)
 {
     void* file = behind_ ? behind_ : file_;
+    TraceRead(offset, size);
     return overlay_ ? ReadOverlaid(file, offset, out, size) : ReadRaw(file, offset, out, size);
 }
 

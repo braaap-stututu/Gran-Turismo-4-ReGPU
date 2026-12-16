@@ -105,6 +105,9 @@ const char* RemovedReasonText(HRESULT r)
 }
 
 UINT g_frameIndex = 0;
+UINT64 g_slotFence[kBuffers]{}; // the fences of the last kBuffers pictures, in the order they were drawn
+UINT64 g_slot = 0;
+UINT g_outOfOrder = 0;          // back buffers that did not follow the one before (PresenterBeginFrame)
 
 // the draws of the pictures the GPU may still be at, in order (PresenterDraw)
 constexpr UINT kDrawNotes = 8192;
@@ -268,6 +271,7 @@ void PresenterGpuFailure(const char* what, long hr)
     if (reason != S_OK || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG)
     {
         Log("presenter: the GPU device was lost while %s (%08lX): %08lX, %s", what, (unsigned long)hr, (unsigned long)reason, RemovedReasonText(reason));
+        Log("presenter: %llu pictures drawn, %u back buffers out of order", (unsigned long long)g_slot, g_outOfOrder);
         LogDred();
         LogDraws();
         MarkHang();
@@ -577,7 +581,7 @@ bool PresenterInit()
         Check(g_p.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "CreateCommandAllocator");
     Check(g_p.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_p.allocators[0].Get(), nullptr, IID_PPV_ARGS(&g_p.list)),
         "CreateCommandList");
-    if (HungLately())
+    if (HungLately() || getenv("GT4_DRAW_MARKS"))
         StartDrawMarks();
     g_p.list->Close();
     Check(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_p.fence)), "CreateFence");
@@ -985,17 +989,31 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
     }
     const UINT index = g_p.swapChain->GetCurrentBackBufferIndex();
     g_frameIndex = index;
-    const bool waits = g_p.fence->GetCompletedValue() < g_p.fenceValues[index];
+    // The back buffers normally come round in order, and then this buffer's last picture is the one kBuffers ago. The
+    // renderer's own frame slots (vertices, descriptors, released textures) always go round in order, so when DXGI
+    // hands the buffers out in another one, the picture kBuffers ago has to be done too, or its data is written over
+    // while the GPU still reads it.
+    static UINT last = ~0u;
+    if (last != ~0u && index != (last + 1) % kBuffers && g_outOfOrder++ < 10)
+        Log("presenter: back buffer %u came after %u", index, last);
+    last = index;
+    static const bool byBuffer = getenv("GT4_WAIT_BY_BUFFER") != nullptr; // (the buffer's picture alone, to compare)
+    const UINT64 until = byBuffer ? g_p.fenceValues[index] : std::max(g_p.fenceValues[index], g_slotFence[g_slot % kBuffers]);
+    const bool waits = g_p.fence->GetCompletedValue() < until;
     g_frameWaitMs = 0;
     g_gpuWaited.store(waits, std::memory_order_relaxed);
     if (waits)
     {
         const auto t0 = std::chrono::steady_clock::now();
-        g_p.fence->SetEventOnCompletion(g_p.fenceValues[index], g_p.fenceEvent);
+        g_p.fence->SetEventOnCompletion(until, g_p.fenceEvent);
         WaitForSingleObject(g_p.fenceEvent, INFINITE);
         NotePaced(t0); // (the buffer was still queued for a refresh)
         g_frameWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         g_waitMsSum += g_frameWaitMs;
+        // A lost device ends every fence wait. The picture waited for is the one the GPU hung in: its draw notes and
+        // marks go into the log here, before this buffer's next picture clears them.
+        if (g_p.device->GetDeviceRemovedReason() != S_OK)
+            PresenterGpuFailure("waiting for a picture", DXGI_ERROR_DEVICE_REMOVED);
     }
     g_p.allocators[index]->Reset();
     g_p.list->Reset(g_p.allocators[index].Get(), nullptr);
@@ -1074,7 +1092,7 @@ void PresenterEndFrame()
     g_p.queue->ExecuteCommandLists(1, lists);
     if (lose)
         if (ComPtr<ID3D12Device5> d5; SUCCEEDED(g_p.device.As(&d5)))
-            d5->RemoveDevice();
+            std::thread([d5] { Sleep(1000), d5->RemoveDevice(); }).detach(); // (as Windows does: while the renderer waits for it)
 
     const Settings& s = GetSettings();
     // vsync only while the window shows: the system holds a hidden or minimized window's
@@ -1116,6 +1134,7 @@ void PresenterEndFrame()
     }
     g_p.fenceValues[g_frameIndex] = g_p.nextFence++;
     g_p.queue->Signal(g_p.fence.Get(), g_p.fenceValues[g_frameIndex]);
+    g_slotFence[g_slot++ % kBuffers] = g_p.fenceValues[g_frameIndex];
     g_signalled.store(g_p.fenceValues[g_frameIndex], std::memory_order_release);
 
     // FPS in the title bar, once a second
