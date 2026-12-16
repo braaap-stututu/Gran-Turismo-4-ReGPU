@@ -60,7 +60,7 @@ const bool g_old = [] {
         { "GT4_SHARP", "0" }, { "GT4_SSLIGHT", "0" }, { "GT4_RT_SHADOWS", "0" }, { "GT4_MSAA", "0" }, // the looks
         { "GT4_ALPHA_KNOWN", "0" }, { "GT4_CURVES", "0" }, { "GT4_CURVE_PASS", "0" }, { "GT4_TILE_SETS", "0" }, { "GT4_DARKEN", "0" }, // the passes
         { "GT4_DEPTH_FIRST", "0" }, { "GT4_DROP_DEAD", "0" }, { "GT4_FOLD_SCENE", "0" }, { "GT4_FILL_CLEARS", "0" }, { "GT4_LEAN", "0" },
-        { "GT4_LIGHT_COPIES", "0" }, { "GT4_PLAIN_PSO", "0" }, { "GT4_SELF_INPLACE", "0" }, { "GT4_TARGET_REUSE", "0" }, { "GT4_UP_REUSE", "0" },
+        { "GT4_LIGHT_COPIES", "0" }, { "GT4_PLAIN_PSO", "0" }, { "GT4_SELF_INPLACE", "0" }, { "GT4_TARGET_REUSE", "0" }, { "GT4_RT_OWN", "0" }, { "GT4_UP_REUSE", "0" },
         { "GT4_LAZY_UPLOADS", "0" }, { "GT4_TRIM_APART", "0" }, { "GT4_TONE_TABLE", "0" }, { "GT4_CURVE_CACHE", "0" },
         { "GT4_RB_FAST", "0" }, { "GT4_RB_FAMILY", "0" }, { "GT4_RB_KEEP", "8" }, // the readbacks
         { "GT4_LAZY_FLUSH", "0" }, { "GT4_DMA_NUDGE", "0" }, { "GT4_DMA_SPINS", "2000" }, { "GT4_WATCH_US", "0" }, { "GT4_IRQ_DIRECT", "0" }, // the waits

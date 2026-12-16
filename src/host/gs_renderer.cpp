@@ -1190,6 +1190,7 @@ struct TexHeaps
     static constexpr int kMinShift = 12, kMaxShift = 25;
     D3D12_HEAP_FLAGS heapFlags = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
     int maxShift = 22; // larger ones are committed
+    bool ownHeaps = false; // (or get a heap each: BigHeaps)
     const char* what = "texture";
     std::mutex m;
     std::vector<ComPtr<ID3D12Heap>> heaps;
@@ -1200,7 +1201,46 @@ struct TexHeaps
     struct Block { ID3D12Heap* heap; UINT64 off; };
     std::vector<Block> free[kMaxShift - kMinShift + 1];
     bool off = false; // GT4_TEX_PLACED=0, or a heap could not be made
+    UINT64 asked = 0; // what the textures in them take, before the rounding to a class
+    // Space of heap h no block is in, as free blocks: what a block's alignment skipped, what was left at a heap's end
+    void Give(ID3D12Heap* h, UINT64 from, UINT64 to)
+    {
+        while (from < to)
+        {
+            int c = 0;
+            while (kMinShift + c < maxShift && !(from & ((2ull << (kMinShift + c)) - 1)) && from + (2ull << (kMinShift + c)) <= to)
+                c++;
+            free[c].push_back({ h, from });
+            from += 1ull << (kMinShift + c);
+        }
+    }
+    // A free block of class c cut from a larger free one, rather than a new heap
+    bool Cut(int c, Block& b)
+    {
+        for (int k = c + 1; k <= maxShift - kMinShift; k++)
+            if (!free[k].empty())
+            {
+                b = free[k].back(), free[k].pop_back();
+                Give(b.heap, b.off + (1ull << (kMinShift + c)), b.off + (1ull << (kMinShift + k)));
+                return true;
+            }
+        return false;
+    }
 } g_texHeaps, g_rtHeaps;
+
+// Render targets over 4 MB: a heap each, its own size in 1 MB steps. One let go keeps its memory here for a while for the
+// next of about that size (a new allocation is 3.5 ms, the kernel clearing it: Hong Kong remakes its scene targets at
+// another grid every second or so), then gives it back. In the 64 MB heaps above, as these were at first, each took a
+// power of two, and a heap never went back: 3 GB of a race's video memory at render scale 6 held nothing.
+struct BigHeaps
+{
+    static constexpr UINT64 kStep = 1ull << 20;
+    struct Kept { ComPtr<ID3D12Heap> heap; UINT64 size; std::chrono::steady_clock::time_point at; };
+    std::mutex m;
+    std::vector<Kept> kept; // the longest kept first
+    UINT64 keptBytes = 0, usedBytes = 0;
+    unsigned made = 0, again = 0;
+} g_bigHeaps;
 
 // returns the block when the resource holding it goes
 struct BlockReturn final : IUnknown
@@ -1209,7 +1249,8 @@ struct BlockReturn final : IUnknown
     TexHeaps& owner;
     TexHeaps::Block block;
     int cls;
-    BlockReturn(TexHeaps& o, TexHeaps::Block b, int c) : owner(o), block(b), cls(c) {}
+    UINT64 bytes;
+    BlockReturn(TexHeaps& o, TexHeaps::Block b, int c, UINT64 n) : owner(o), block(b), cls(c), bytes(n) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override
     {
         if (id == __uuidof(IUnknown))
@@ -1229,7 +1270,41 @@ struct BlockReturn final : IUnknown
         {
             {
                 std::lock_guard lock(owner.m);
-                owner.free[cls].push_back(block);
+                owner.free[cls].push_back(block), owner.asked -= bytes;
+            }
+            delete this;
+        }
+        return n;
+    }
+};
+// the same for a target's own heap (BigHeaps)
+struct HeapReturn final : IUnknown
+{
+    std::atomic<ULONG> refs{ 1 };
+    ComPtr<ID3D12Heap> heap;
+    UINT64 size;
+    HeapReturn(ComPtr<ID3D12Heap> h, UINT64 s) : heap(std::move(h)), size(s) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override
+    {
+        if (id == __uuidof(IUnknown))
+        {
+            *out = static_cast<IUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const ULONG n = --refs;
+        if (n == 0)
+        {
+            {
+                std::lock_guard lock(g_bigHeaps.m);
+                g_bigHeaps.usedBytes -= size, g_bigHeaps.keptBytes += size;
+                g_bigHeaps.kept.push_back({ std::move(heap), size, std::chrono::steady_clock::now() });
             }
             delete this;
         }
@@ -1250,6 +1325,60 @@ ComPtr<ID3D12Heap> MakeTexHeap(D3D12_HEAP_FLAGS flags = D3D12_HEAP_FLAG_ALLOW_ON
     if (FAILED(g_r.device->CreateHeap(&hd, IID_PPV_ARGS(&heap))))
         return nullptr;
     return heap;
+}
+
+// A target in a heap of its own (BigHeaps): a kept one that fits with at most an eighth over, else a new one
+ComPtr<ID3D12Resource> BigTarget(D3D12_RESOURCE_DESC rd, UINT64 bytes, D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE* clear)
+{
+    const UINT64 size = (bytes + BigHeaps::kStep - 1) & ~(BigHeaps::kStep - 1);
+    ComPtr<ID3D12Heap> heap;
+    UINT64 got = size;
+    {
+        std::lock_guard lock(g_bigHeaps.m);
+        auto& k = g_bigHeaps.kept;
+        size_t best = k.size();
+        for (size_t i = 0; i < k.size(); i++)
+            if (k[i].size >= size && k[i].size <= size + size / 8 && (best == k.size() || k[i].size < k[best].size))
+                best = i;
+        if (best < k.size())
+        {
+            heap = std::move(k[best].heap), got = k[best].size;
+            g_bigHeaps.keptBytes -= got, g_bigHeaps.usedBytes += got, g_bigHeaps.again++;
+            k.erase(k.begin() + best);
+        }
+    }
+    if (!heap)
+    {
+        D3D12_HEAP_DESC hd{};
+        hd.SizeInBytes = size;
+        hd.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+        hd.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES;
+        if (FAILED(g_r.device->CreateHeap(&hd, IID_PPV_ARGS(&heap))))
+            return nullptr;
+        std::lock_guard lock(g_bigHeaps.m);
+        g_bigHeaps.usedBytes += size, g_bigHeaps.made++;
+    }
+    ComPtr<ID3D12Resource> r;
+    const HRESULT hr = g_r.device->CreatePlacedResource(heap.Get(), 0, &rd, state, clear, IID_PPV_ARGS(&r));
+    HeapReturn* ret = new HeapReturn(std::move(heap), got);
+    if (SUCCEEDED(hr))
+        r->SetPrivateDataInterface(kBlockReturnGuid, ret); // (the resource holds it now)
+    ret->Release();
+    return r;
+}
+
+// Gives back the memory kept for 10 s, and the longest kept of what is over the share
+void TrimBigHeaps(UINT64 most)
+{
+    std::vector<BigHeaps::Kept> gone; // (let go outside the lock)
+    std::lock_guard lock(g_bigHeaps.m);
+    const auto now = std::chrono::steady_clock::now();
+    auto& k = g_bigHeaps.kept;
+    size_t n = 0;
+    for (; n < k.size() && (g_bigHeaps.keptBytes > most || now - k[n].at > std::chrono::seconds(10)); n++)
+        g_bigHeaps.keptBytes -= k[n].size, gone.push_back(std::move(k[n]));
+    k.erase(k.begin(), k.begin() + n);
 }
 
 // a texture placed in one of hs's heaps when it fits a class, else committed (any thread)
@@ -1298,7 +1427,12 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
     while ((1ull << (TexHeaps::kMinShift + cls)) < ai.SizeInBytes || (1ull << (TexHeaps::kMinShift + cls)) < ai.Alignment)
         cls++;
     if (TexHeaps::kMinShift + cls > hs.maxShift)
+    {
+        if (hs.ownHeaps)
+            if (ComPtr<ID3D12Resource> r = BigTarget(rd, ai.SizeInBytes, state, clear))
+                return r;
         return Texture2D(w, h, flags, state, clear, format, mips);
+    }
     const UINT64 size = 1ull << (TexHeaps::kMinShift + cls);
     TexHeaps::Block b{};
     {
@@ -1310,9 +1444,17 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
         {
             // a block starts on a multiple of its size (classes of all sizes share a heap; a 256 KB
             // block after a 4 KB one sat off its 64 KB alignment and CreatePlacedResource refused it)
-            hs.bump = (hs.bump + size - 1) & ~(size - 1);
-            if (hs.bump + size > TexHeaps::kHeap)
+            const UINT64 at = (hs.bump + size - 1) & ~(size - 1);
+            const bool fits = at + size <= TexHeaps::kHeap;
+            if (fits && at > hs.bump)
+                hs.Give(hs.heaps.back().Get(), hs.bump, at);
+            if (fits)
+                hs.bump = at;
+            const bool cut = !fits && hs.Cut(cls, b);
+            if (!fits && !cut)
             {
+                if (!hs.heaps.empty() && hs.bump < TexHeaps::kHeap)
+                    hs.Give(hs.heaps.back().Get(), hs.bump, TexHeaps::kHeap), hs.bump = TexHeaps::kHeap;
                 ComPtr<ID3D12Heap> heap = std::move(hs.spare);
                 if (!heap)
                     heap = MakeTexHeap(hs.heapFlags);
@@ -1344,9 +1486,10 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
                     told++, Log("gs renderer: %s heap %zu made (%llu MB) for a %ux%u texture (class %d); free blocks by class:%s", hs.what, hs.heaps.size(), (unsigned long long)(TexHeaps::kHeap >> 20), w, h, cls, fls);
                 }
             }
-            b = { hs.heaps.back().Get(), hs.bump };
-            hs.bump += size;
+            if (!cut)
+                b = { hs.heaps.back().Get(), hs.bump }, hs.bump += size;
         }
+        hs.asked += ai.SizeInBytes;
     }
     ComPtr<ID3D12Resource> r;
     const auto tB = std::chrono::steady_clock::now();
@@ -1362,13 +1505,13 @@ ComPtr<ID3D12Resource> PlacedTexture2D(TexHeaps& hs, UINT w, UINT h, D3D12_RESOU
     if (FAILED(placed))
     {
         std::lock_guard lock(hs.m);
-        hs.free[cls].push_back(b);
+        hs.free[cls].push_back(b), hs.asked -= ai.SizeInBytes;
         static int told = 0;
         if (told < 20)
             told++, Log("gs renderer: placed %ux%u %s refused (%08X); committed", w, h, hs.what, unsigned(placed));
         return Texture2D(w, h, flags, state, clear, format, mips);
     }
-    BlockReturn* ret = new BlockReturn(hs, b, cls);
+    BlockReturn* ret = new BlockReturn(hs, b, cls, ai.SizeInBytes);
     r->SetPrivateDataInterface(kBlockReturnGuid, ret); // (the resource holds it now)
     ret->Release();
     return r;
@@ -1996,9 +2139,8 @@ bool Init()
     }
     g_texHeaps.spare = MakeTexHeap(); // (the first heap: made when the first texture comes, it takes this one)
     g_rtHeaps.heapFlags = D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
-        // (targets up to 32 MB from the heaps, two to one: a race's scene targets are 24-30 MB at 7680x1440, and committed each was
-        // 3.5 ms, the kernel clearing its memory; Hong Kong remakes them at another grid every second or so. GT4_RT_SHIFT=22: as before)
-        g_rtHeaps.maxShift = getenv("GT4_RT_SHIFT") ? std::clamp(atoi(getenv("GT4_RT_SHIFT")), 12, 25) : 25, g_rtHeaps.what = "target";
+        // (targets over 4 MB get a heap each: BigHeaps. GT4_RT_OWN=0: committed ones, as up to 0.7.3)
+        g_rtHeaps.maxShift = 22, g_rtHeaps.ownHeaps = !getenv("GT4_RT_OWN") || atoi(getenv("GT4_RT_OWN")) != 0, g_rtHeaps.what = "target";
     g_rtHeaps.spare = MakeTexHeap(g_rtHeaps.heapFlags);
     Log("gs renderer: shaders ready in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compileT0).count());
     PrecompilePsos();
@@ -2270,8 +2412,25 @@ TargetBytes CountTargetBytes()
                 b.z += uint64_t(v.d.w) * v.d.h * UINT(v.d.sx * v.d.sy + 0.5f) * 4;
     return b;
 }
+// What a set of heaps holds: all of it, and the blocks no texture is in
+void LogHeaps(TexHeaps& hs)
+{
+    std::lock_guard lock(hs.m);
+    UINT64 freeBytes = 0;
+    size_t blocks = 0;
+    for (int c = 0; c <= TexHeaps::kMaxShift - TexHeaps::kMinShift; c++)
+        freeBytes += UINT64(hs.free[c].size()) << (TexHeaps::kMinShift + c), blocks += hs.free[c].size();
+    Log("gs renderer: %s heaps: %zu, %llu MB, of it %llu MB in %zu blocks free; textures %llu MB", hs.what, hs.heaps.size(), (unsigned long long)(hs.heaps.size() * TexHeaps::kHeap >> 20),
+        (unsigned long long)(freeBytes >> 20), blocks, (unsigned long long)(hs.asked >> 20));
+}
 void LogTargetMemory(const char* why)
 {
+    LogHeaps(g_rtHeaps), LogHeaps(g_texHeaps);
+    {
+        std::lock_guard lock(g_bigHeaps.m);
+        Log("gs renderer: targets with a heap each: %llu MB, %llu MB more kept for the next (%u made, %u used again)", (unsigned long long)(g_bigHeaps.usedBytes >> 20),
+            (unsigned long long)(g_bigHeaps.keptBytes >> 20), g_bigHeaps.made, g_bigHeaps.again);
+    }
     const TargetBytes b = CountTargetBytes();
     Log("gs renderer: %s: %zu targets %llu MB, in-between copies %zu %llu MB, Z buffers %zu+%zu+%zu %llu MB", why, g_r.targets.size(), (unsigned long long)(b.t >> 20),
         g_r.snapTargets.size() + g_r.shadowTargets.size(), (unsigned long long)(b.c >> 20), g_r.depths.size(), g_r.snapDepths.size(), g_r.shadowDepths.size(),
@@ -4650,6 +4809,12 @@ void TrimTargets()
     if (g_r.number < checked + 30) // (twice a second at 60 pictures)
         return;
     checked = g_r.number;
+    if (static const bool mem = getenv("GT4_MEM_LOG") != nullptr; mem) // (test runs: every 10 s)
+    {
+        static auto last = std::chrono::steady_clock::now();
+        if (const auto now = std::chrono::steady_clock::now(); now - last > std::chrono::seconds(10))
+            last = now, LogTargetMemory("now");
+    }
     static const uint64_t budget = [] {
         const unsigned long long b = PresenterVideoMemoryBudget();
         return b ? uint64_t(b) : 4ull << 30;
@@ -4657,6 +4822,7 @@ void TrimTargets()
     // GT4_TARGET_MB: the share in MB (test runs)
     static const uint64_t kMax = getenv("GT4_TARGET_MB") ? uint64_t(atoi(getenv("GT4_TARGET_MB"))) << 20 : budget / 2;
     const uint64_t kKeep = kMax * 3 / 4;
+    TrimBigHeaps(budget / 16);
     const bool views = (g_r.nextRtv + 16 > kRtvs && g_r.freeRtv.size() < 16) || (g_r.nextDsv + 8 > kDsvs && g_r.freeDsv.size() < 8);
     const TargetBytes b = CountTargetBytes();
     if (b.All() <= kMax && !views)
