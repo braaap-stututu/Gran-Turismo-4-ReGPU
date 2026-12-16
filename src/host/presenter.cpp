@@ -110,7 +110,7 @@ UINT64 g_slot = 0;
 UINT g_outOfOrder = 0;          // back buffers that did not follow the one before (PresenterBeginFrame)
 
 // the draws of the pictures the GPU may still be at, in order (PresenterDraw)
-constexpr UINT kDrawNotes = 8192;
+constexpr UINT kDrawNotes = 16384;
 struct DrawNote
 {
     int line;
@@ -169,6 +169,11 @@ void LogDraws()
         for (UINT i = done > 3 ? done - 3 : 0; i < std::min({ f.n, kDrawNotes, std::max(begun, done) + 3, done + 24 }); i++)
         {
             const DrawNote& d = f.d[i];
+            if (!d.vertices)
+            {
+                Log("presenter:   command %u%s: line %d (a copy, clear or barrier)", i + 1, i < done ? " (done)" : i < begun ? " (begun)" : "", d.line);
+                continue;
+            }
             Log("presenter:   draw %u%s: line %d, %u vertices, FBP %u, TBP %u, pipeline %08X, %ux%u", i + 1, i < done ? " (done)" : i < begun ? " (begun)" : "", d.line,
                 d.vertices, d.fbp, d.tbp, d.pipeline, d.w, d.h);
         }
@@ -785,6 +790,23 @@ void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices,
     list->DrawInstanced(vertices, 1, 0, 0);
     if (g_drawAt)
         MarkDraw(f.n, true);
+}
+
+void PresenterOp(int line)
+{
+    if (!g_drawAt)
+        return;
+    DrawNotes& f = g_drawNotes[g_frameIndex];
+    if (f.n < kDrawNotes)
+        f.d[f.n] = { line }; // (no vertices: LogDraws)
+    f.n++;
+    MarkDraw(f.n, false);
+}
+
+void PresenterOpDone()
+{
+    if (g_drawAt)
+        MarkDraw(g_drawNotes[g_frameIndex].n, true);
 }
 
 void PresenterGpuMark(uint32_t tag)
