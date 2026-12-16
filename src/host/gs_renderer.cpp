@@ -3289,9 +3289,11 @@ void DrawTripleGrid(ID3D12GraphicsCommandList* list, UINT bw, UINT bh, float sca
     }
     const float colours[3][4] = { { 1.0f, 0.85f, 0.1f, 1 }, { 0.2f, 0.9f, 1.0f, 1 }, { 1.0f, 0.2f, 0.4f, 1 } };
     const D3D12_CPU_DESCRIPTOR_HANDLE rtv = PresenterBackBufferRtv();
+    // a few boxes a call: the 32-bit driver keeps a call's boxes on the stack, and the thousands here overran it
+    constexpr size_t kBoxes = 16;
     for (int k = 0; k < 3; k++)
-        if (!rects[k].empty())
-            g_cnt.worked = true, list->ClearRenderTargetView(rtv, colours[k], UINT(rects[k].size()), rects[k].data());
+        for (size_t at = 0; at < rects[k].size(); at += kBoxes)
+            g_cnt.worked = true, list->ClearRenderTargetView(rtv, colours[k], UINT(std::min(kBoxes, rects[k].size() - at)), rects[k].data() + at);
 }
 
 // The triple screen layout's page (F7, hal/triple.h), on the centre screen at its left, middle height
