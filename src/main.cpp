@@ -749,7 +749,11 @@ int g_x87ThreadN = 0;
 // GT4_PROF=<game seconds>: from then on the same sampler counts each game thread's eip (a thread
 // outside the exe, blocked in the OS, counts under the first exe return address on its stack, tagged
 // "w") and logs the 40 busiest every 10 wall seconds as "prof:" lines (symbolize with addr2func.py).
+#if GT4_SPECII
+static unsigned gt4_ee_add(unsigned, unsigned) { return 0; } // (not in the Spec II build)
+#else
 extern "C" unsigned gt4_ee_add(unsigned, unsigned);
+#endif
 struct ProfSlot { DWORD eip; DWORD n; DWORD tid; };
 ProfSlot g_prof[1 << 16];
 DWORD g_profTotal = 0, g_profWait = 0;
