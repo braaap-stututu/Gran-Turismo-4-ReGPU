@@ -92,13 +92,13 @@ public sealed class GameSettings
     public double Vibrance { get; set; } = 0.3;
     public double WideGamut { get; set; } = 0.6;
     /// <summary>Graphics, screen-space lighting (src/host/sslight.h): ambient occlusion and contact shadows from the race's Z buffer.</summary>
-    public bool SsLighting { get; set; } = true;
+    public bool SsLighting { get; set; }
     public double SsLightingStrength { get; set; } = 1.5;
     public bool SsShadows { get; set; } = true;
     /// <summary>Graphics, car paint's reflections as a GT7-like clear coat (paint_coat 0..1, 0: GT4's own).</summary>
-    public double PaintCoat { get; set; } = 1;
+    public double PaintCoat { get; set; }
     /// <summary>Graphics, ray-traced car shadows (rt_shadows; DXR tier 1.1, else GT4's own).</summary>
-    public bool RtShadows { get; set; } = true;
+    public bool RtShadows { get; set; }
     /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
     public bool TriggerEffects { get; set; } = true;
     /// <summary>Enhancements, Turn showroom cars: the right stick turns the car on show in the dealerships, the garage and Arcade (showroom_rotate).</summary>
@@ -220,7 +220,7 @@ public sealed class GameSettings
                 case "ss_lighting": s.SsLighting = Bool(v); break;
                 case "ss_lighting_strength": s.SsLightingStrength = Num(v, 0, 2, 1.5); break;
                 case "ss_shadows": s.SsShadows = Bool(v); break;
-                case "paint_coat": s.PaintCoat = Num(v, 0, 1, 1); break;
+                case "paint_coat": s.PaintCoat = Num(v, 0, 1, 0); break;
                 case "rt_shadows": s.RtShadows = Bool(v); break;
                 case "trigger_effects": s.TriggerEffects = Bool(v); break;
                 case "showroom_rotate": s.ShowroomRotate = Bool(v); break;

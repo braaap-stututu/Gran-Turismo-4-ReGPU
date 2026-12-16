@@ -111,16 +111,16 @@ old_renderer = false
 # depth each frame: ambient occlusion (soft shading where surfaces meet: around and under the cars, the foot of
 # walls, barriers and trees; ss_lighting_strength 0..2, ss_lighting_radius in metres) and contact shadows under
 # what overhangs (ss_shadows). The HUD and menus are left alone.
-ss_lighting = true
+ss_lighting = false
 ss_lighting_strength = 1.5
 ss_lighting_radius = 1.5
 ss_shadows = true
 # GT7-like car paint: each car's reflection drawn as a clear coat (Fresnel: faint face on, strong where the body
 # curves away; a lacquer's contrast). 0..1, 0 GT4's own even reflections.
-paint_coat = 1
+paint_coat = 0
 # Ray-traced car shadows (DirectX Raytracing tier 1.1, else GT4's own): the cars' sun shadows traced each frame
 # against their own triangles, from the course's sun (on the road, other cars, themselves). Needs ss_lighting.
-rt_shadows = true
+rt_shadows = false
 # telemetry for SimHub, dashboards and motion rigs: the player's car over UDP in Forza's "Data Out" layout
 # (telemetry_format fm7: Forza Motorsport 7, or horizon: Forza Horizon 4/5); the port must be SimHub's for that game
 telemetry = false
@@ -160,4 +160,4 @@ vr_hud_distance = 1.5
 vr_hud_size = 50
 
 # sharper textures in the 3D world: mipmaps, 16x anisotropic filtering, crisper up close (F6 in the game)
-sharp_textures = true
+sharp_textures = false

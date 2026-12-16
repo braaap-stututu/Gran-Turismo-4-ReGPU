@@ -184,18 +184,18 @@ struct Settings
     float wideGamut = 0.6f;
     // Screen-space lighting (src/host/sslight.h): ambient occlusion from the race world's Z buffer
     // (ss_lighting; ss_lighting_strength 0..2; ss_lighting_radius in world units, GT4's metres)
-    bool ssLighting = true;
+    bool ssLighting = false;
     float ssLightingStrength = 1.5f;
     float ssLightingRadius = 1.5f;
     bool ssShadows = true; // ss_shadows: contact shadows (what overhangs a surface darkens it)
     // paint_coat: car paint's reflections drawn as a GT7-like clear coat (Fresnel, lacquer contrast), 0..1
     // (0: GT4's own). src/host/gs_renderer.cpp, PaintCoat.
-    float paintCoat = 1.0f;
+    float paintCoat = 0.0f;
     // rt_shadows: the cars' sun shadows ray traced against their own triangles (DXR tier 1.1; else GT4's own)
-    bool rtShadows = true;
+    bool rtShadows = false;
     // sharp_textures: the 3D world's textures with mipmaps and 16x anisotropic filtering, cut-outs at half their
     // alpha, instead of the GS's bilinear filter (src/host/gs_renderer.cpp, SharpOn)
-    bool sharpTextures = true;
+    bool sharpTextures = false;
     // scene_lines: lines a race's scene is drawn with for each column of render_scale (1 to 2; src/host/gs_renderer.cpp,
     // SceneSy): 2 the smoothest edges, 1 about half the GPU's work
     float sceneLines = 1.0f;
