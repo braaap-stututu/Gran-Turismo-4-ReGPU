@@ -472,36 +472,71 @@ void hal::DiscModsStart()
         pageOf.push_back(page);
     }
 
-    // the changed contents pages, packed again into their room
+    // The contents pages, packed again. The disc's are packed as tightly as ours come out, so a changed page has no
+    // room of its own to grow into: all of them move up against each other, and share the few bytes each one saves.
+    // The game finds a page by the table of their starts; the whole keeps the size it had.
     std::vector<Patch> contents;
     std::vector<bool> fits(volume->pages.size(), true);
-    for (size_t i = 0; i < volume->pages.size(); i++)
-    {
-        if (volume->pages[i] == before[i])
-            continue;
-        std::vector<uint8_t> plain = volume->pages[i];
+    uint8_t head[0x40] = {};
+    DiscRead(volume->at, head, sizeof head);
+    const uint32_t count = U32(head + 0x10) >> 16;
+    std::vector<uint8_t> table((count + 1) * 4);
+    DiscRead(volume->at + 0x40, table.data(), uint32_t(table.size()));
+    const auto start = [&](uint32_t i) { return U32(&table[i * 4]) ^ (i + 1) * kKey; };
+    const uint32_t first = start(0), room = start(count) - first;
+    std::vector<uint8_t> disc(room);
+    DiscRead(volume->at + first, disc.data(), room);
+    const auto pack = [](const std::vector<uint8_t>& page) {
+        std::vector<uint8_t> plain = page;
         for (uint8_t& b : plain)
             b ^= 0x55;
-        std::vector<uint8_t> packed = Deflate(plain);
-        const uint32_t room = volume->slots[i].second - volume->slots[i].first;
-        if (packed.empty() || packed.size() > room)
+        return Deflate(plain);
+    };
+    std::vector<std::vector<uint8_t>> packed(count);
+    std::vector<size_t> slotOf(volume->pages.size());
+    size_t total = 0;
+    for (uint32_t i = 0, k = 0; i < count; i++)
+    {
+        packed[i].assign(disc.begin() + (start(i) - first), disc.begin() + (start(i + 1) - first));
+        if (k < volume->pages.size() && volume->slots[k].first == start(i))
         {
-            fits[i] = false;
-            volume->pages[i] = before[i];
-            continue;
+            std::vector<uint8_t> again = pack(volume->pages[k]);
+            if (volume->pages[k] != before[k] || (!again.empty() && again.size() < packed[i].size()))
+                packed[i] = std::move(again);
+            slotOf[k++] = i;
         }
-        packed.resize(room, 0);
-        const uint64_t at = volume->at + volume->slots[i].first;
-        contents.push_back({ at, std::move(packed) });
-        contents.back().size = contents.back().bytes.size();
+        total += packed[i].size();
     }
+    for (size_t k = volume->pages.size(); total > room && k-- > 0;) // too much changed: the last pages stay the disc's
+    {
+        if (volume->pages[k] == before[k])
+            continue;
+        total -= packed[slotOf[k]].size();
+        fits[k] = false;
+        volume->pages[k] = before[k];
+        packed[slotOf[k]] = pack(before[k]);
+        total += packed[slotOf[k]].size();
+    }
+    std::vector<uint8_t> all;
+    for (uint32_t i = 0; i < count; i++)
+    {
+        const uint32_t v = (first + uint32_t(all.size())) ^ (i + 1) * kKey;
+        memcpy(&table[i * 4], &v, 4);
+        all.insert(all.end(), packed[i].begin(), packed[i].end());
+    }
+    Log("mods: the contents pages take %zu of %u bytes", all.size(), room);
+    all.resize(room, 0);
+    contents.push_back({ volume->at + 0x40, std::move(table) });
+    contents.push_back({ volume->at + first, std::move(all) });
+    for (Patch& p : contents)
+        p.size = p.bytes.size();
     for (size_t k = 0; k < data.size(); k++)
     {
         if (!fits[pageOf[k]])
         {
             if (data[k].file)
                 CloseHandle(data[k].file);
-            Log("mods: %s: its contents page does not pack small enough again: left out", names[k].c_str());
+            Log("mods: %s: too many files are changed for the disc's contents pages: left out", names[k].c_str());
             continue;
         }
         Log("mods: %s", names[k].c_str());
