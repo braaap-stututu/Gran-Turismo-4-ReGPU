@@ -19,6 +19,8 @@
       <button data-tab="specii">Spec II</button>
       <button data-tab="saves">Saves</button>
       <button data-tab="graphics">Graphics</button>
+      <button data-tab="triple">Triple</button>
+      <button data-tab="vr">VR</button>
       <button data-tab="enhancements">Enhancements</button>
       <button data-tab="mods">Mods</button>
       <button data-tab="wheel">Wheel</button>
@@ -151,6 +153,54 @@
         <div><div class="toggle-title">Deflicker</div><div class="toggle-sub">The PS2's TV filter</div></div>
         <button class="switch" id="deflicker" role="switch"></button>
       </div>
+      <div class="toggle-row" data-tip="Gran Turismo 7's tone mapping (Polyphony Digital, SIGGRAPH 2025) as the picture's last step: GT7's contrast curve, and highlights that roll off towards white instead of clipping or shifting in colour. GT4's picture is SDR, so on an SDR screen this is a subtle grade.">
+        <div><div class="toggle-title">GT7 tone mapping</div><div class="toggle-sub">GT7's contrast and highlight roll-off</div></div>
+        <button class="switch" id="tonemap" role="switch"></button>
+      </div>
+      <div class="toggle-row" data-tip="HDR10 output for an HDR display: GT4's brightest parts (sky, sun, lights, bright paint) are pushed up into real HDR highlights and GT7's tone mapping fits them to your display's peak. Needs Windows' Use HDR on for that display; without it the game uses GT7 tone mapping in SDR.">
+        <div><div class="toggle-title">HDR output</div><div class="toggle-sub">HDR10, GT7 tone mapped</div></div>
+        <button class="switch" id="hdr" role="switch"></button>
+      </div>
+      <div class="toggle-row" data-tip="Light that behaves more like path tracing, without ray tracing: soft shadows where surfaces meet (the road around and under the cars, wheel arches, the foot of walls, barriers and trees), worked out from the race's depth each frame. Leaves the HUD and menus alone. About a millisecond a frame.">
+        <div><div class="toggle-title">Screen-space lighting</div><div class="toggle-sub">Ambient occlusion in races</div></div>
+        <button class="switch" id="ssLighting" role="switch"></button>
+      </div>
+      <label class="field range-field sslight-only" data-tip="How dark the shading where surfaces meet gets. 1.5 is the default; 2 is strong.">
+        <span>Lighting strength <b id="ssLightingStrength-v"></b></span>
+        <input type="range" id="ssLightingStrength" min="0.25" max="2" step="0.25">
+      </label>
+      <div class="toggle-row sslight-only" data-tip="Short shadows under whatever overhangs a surface: under a car's body, a barrier's lip, a kerb's edge.">
+        <div><div class="toggle-title">Contact shadows</div><div class="toggle-sub">Under bodywork and overhangs</div></div>
+        <button class="switch" id="ssShadows" role="switch"></button>
+      </div>
+      <div class="toggle-row sslight-only" data-tip="The cars' sun shadows ray traced (DirectX Raytracing) against the cars' own shapes each frame, in place of GT4's flattened ones: on the road, on other cars and on themselves (spoilers, mirrors, wheel arches), from the course's real sun. A car casts its shadow while it is on screen. Needs a ray-tracing GPU and Screen-space lighting on.">
+        <div><div class="toggle-title">Ray-traced car shadows</div><div class="toggle-sub">Real shadows from the sun</div></div>
+        <button class="switch" id="rtShadows" role="switch"></button>
+      </div>
+      <label class="field range-field" data-tip="Car paint drawn like GT7's clear coat: reflections faint where you look straight at the paint and strong where it curves away (Fresnel), with a lacquer's depth (dark reflections deeper, the sky's brighter). Off: GT4's own even reflections.">
+        <span>Clear-coat paint <b id="paintCoat-v"></b></span>
+        <input type="range" id="paintCoat" min="0" max="1" step="0.1">
+      </label>
+      <label class="field range-field colour-only" data-tip="Makes muted colours richer, the way GT7's picture looks: grass, sky, dull paint. Grey stays grey and colours that are already strong are left alone, so nothing goes neon. Needs GT7 tone mapping or HDR output on.">
+        <span>Vibrance <b id="vibrance-v"></b></span>
+        <input type="range" id="vibrance" min="0" max="1" step="0.05">
+      </label>
+      <label class="field range-field hdr-only" data-tip="HDR only. Spreads the strongest colours (paint, kerbs, signs, sunsets) out past ordinary sRGB into your display's wider colour range, as GT7 does. Muted colours, skin, tarmac and grey stay as GT4 drew them.">
+        <span>Wide colour gamut <b id="wideGamut-v"></b></span>
+        <input type="range" id="wideGamut" min="0" max="1" step="0.05">
+      </label>
+      <div class="toggle-row colour-only" data-tip="Sets Vibrance and Wide colour gamut back to the GT7-like strength (vibrance 30%, wide gamut 60%).">
+        <div><div class="toggle-title">GT7 colour look</div><div class="toggle-sub" id="gt7look-v"></div></div>
+        <button class="ghost small" id="gt7look">Apply</button>
+      </div>
+      <label class="field range-field hdr-only" data-tip="How bright the brightest parts of the picture become, in multiples of the picture's white (paper white, 250 nits). Higher: brighter skies and lights; 0: no highlights, the picture as SDR.">
+        <span>HDR highlights <b id="hdrHighlights-v"></b></span>
+        <input type="range" id="hdrHighlights" min="0" max="10" step="0.5">
+      </label>
+      <label class="field hdr-only" data-tip="Your display's peak brightness. Auto uses what Windows reports for it (Windows HDR Calibration sets that). Set it to your display's real peak if highlights look clipped or dim.">
+        <span>HDR peak brightness</span>
+        <select id="hdrPeak"></select>
+      </label>
       <div class="toggle-row" data-tip="Draws the pictures of texture packs made for PCSX2 in place of the game's own. Put a pack's folder (SCUS-97328, or its replacements folder) into the textures folder; PNG, JPG and DDS pictures are read. Needs video memory: large packs are kept to about a third of your card's.">
         <div><div class="toggle-title">Texture packs</div><div class="toggle-sub">PCSX2 packs, from the textures folder</div></div>
         <button class="switch" id="texturePacks" role="switch"></button>
@@ -175,6 +225,143 @@
       <div class="toggle-row" data-tip="In races, draws the world between the game's 60 steps a second as well, for 120 fps and smoother motion on a high refresh display. Costs GPU time. Not used with physics above 60 Hz: races then run uncapped, each picture drawn at its own moment.">
         <div><div class="toggle-title">High frame rate races</div><div class="toggle-sub" id="hfr-sub">Pictures between the game's steps</div></div>
         <button class="switch" id="frameInterpolation" role="switch"></button>
+      </div>
+    </section>
+  </main>
+
+  <!-- TRIPLE SCREENS (the FM3 and PGR3 launchers' page; the same geometry as src/hal/triple.cpp, drawn by triple.js) -->
+  <main class="page" id="page-triple" hidden>
+    <div class="tri-top">
+      <section class="panel">
+        <div class="panel-head"><h2>Screens</h2></div>
+        <label class="field" data-tip="Each monitor's diagonal (16:9 screens: each one shows a 16:9 picture).">
+          <span>Diagonal, inches</span>
+          <div class="tri-in"><input type="range" id="tri-diag-r" min="17" max="65" step="0.5"><input type="number" id="tri-diag" min="10" max="100" step="0.5"></div>
+        </label>
+        <label class="field" data-tip="One monitor's bezel (the frame round its picture), in millimetres. Between two pictures there are two bezels. With AMD Eyefinity's or NVIDIA Surround's bezel compensation on, leave this and the spacing at 0: the desktop already leaves those pixels out.">
+          <span>Bezel width, mm</span>
+          <div class="tri-in"><input type="range" id="tri-bezel-r" min="0" max="40" step="0.5"><input type="number" id="tri-bezel" min="0" max="100" step="0.5"></div>
+        </label>
+        <label class="field" data-tip="Space between two monitors' frames, in millimetres (0 when they touch).">
+          <span>Screen spacing, mm</span>
+          <div class="tri-in"><input type="range" id="tri-gap-r" min="0" max="100" step="1"><input type="number" id="tri-gap" min="0" max="300" step="1"></div>
+        </label>
+        <div class="kv" id="tri-res"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Layout</h2></div>
+        <span class="tri-label">Field of view</span>
+        <div class="segmented" id="tri-mode">
+          <button data-mode="physical" data-tip="The view your monitors really show from your seat: worked out from their size, angles, distance, bezels and spacing (this page).">From these screens</button>
+          <button data-mode="auto" data-tip="All three screens alike: each one gets the field of view chosen below, and the side screens are turned by one screen's width.">Simple</button>
+        </div>
+        <p class="tri-warn" id="tri-simple-note" hidden>Simple ignores your screens' size, bezels, spacing, angles and distance. Pick From these screens to use them.</p>
+        <span class="tri-label">Side screen angles <small id="tri-rec"></small></span>
+        <div class="segmented" id="tri-angle-mode">
+          <button data-amode="auto" data-tip="Each side screen turned to face your eyes (the angle that puts you on its centre line).">Facing me</button>
+          <button data-amode="manual" data-tip="The angles your monitors are really at: each side on its own.">Manual</button>
+        </div>
+        <label class="field tri-angle" data-tip="How far the left monitor is turned in from the centre monitor's plane, in degrees.">
+          <span>Left, degrees</span>
+          <div class="tri-in"><input type="range" id="tri-left-r" min="0" max="85" step="0.5"><input type="number" id="tri-left" min="0" max="89" step="0.5"></div>
+        </label>
+        <label class="field tri-angle" data-tip="How far the right monitor is turned in from the centre monitor's plane, in degrees.">
+          <span>Right, degrees</span>
+          <div class="tri-in"><input type="range" id="tri-right-r" min="0" max="85" step="0.5"><input type="number" id="tri-right" min="0" max="89" step="0.5"></div>
+        </label>
+        <label class="tri-link tri-angle"><input type="checkbox" id="tri-link"> Same angle both sides</label>
+        <label class="field tri-simple" data-tip="Each screen's vertical field of view. Physically right: the angle a screen fills from your eyes (for 27-inch monitors at 70 cm about 30 degrees). Auto uses the race camera's own. The side screens are turned by one screen's width, so the pictures meet edge to edge.">
+          <span>Simple field of view</span>
+          <select id="tripleFov"></select>
+        </label>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Viewing distance</h2></div>
+        <label class="field" data-tip="From your eyes to the centre monitor's picture, in centimetres.">
+          <span>Eye distance, cm</span>
+          <div class="tri-in"><input type="range" id="tri-dist-r" min="30" max="150" step="1"><input type="number" id="tri-dist" min="20" max="300" step="1"></div>
+        </label>
+        <p class="hint">Sit as you race and measure from your eyes to the centre screen. A shorter distance means a wider view, as on the real screens. In races each screen is drawn from its own angle; the HUD and mirror are on the centre screen. Menus and movies are on the centre screen too.</p>
+        <div class="tri-warn" id="tri-warn" hidden></div>
+        <label class="field range-field" data-tip="Real screens show a narrower view than GT4's chase cameras were made for, which makes your car look too big. This moves the chase cameras back until the car is its usual size again (or closer, if the view is wider). Off: the cameras stay where GT4 puts them. Also in the game: F7.">
+          <span>Keep the car's size <b id="tripleCarSize-v"></b></span>
+          <input type="range" id="tripleCarSize" min="0" max="100" step="5">
+        </label>
+        <div class="sub-head">Play on triple screens</div>
+        <label class="field" data-tip="The three screens together (one wide desktop: AMD Eyefinity, NVIDIA Surround). Same as Graphics: the Graphics tab's resolution. Without Eyefinity or Surround, pick one screen's size three times over and turn Fullscreen on: the window then spans the row of monitors.">
+          <span>Resolution</span>
+          <select id="tri-res-pick"></select>
+        </label>
+        <div class="toggle-row" data-tip="Fills the wide desktop (or, without Eyefinity or Surround, the row of monitors the game window is on). Off: a window.">
+          <div><div class="toggle-title">Fullscreen</div><div class="toggle-sub">Across all three screens</div></div>
+          <button class="switch" id="tri-full" role="switch"></button>
+        </div>
+        <button class="launch" id="tri-launch" data-tip="Saves these settings and starts the game across the three screens. The Play tab's button starts it on one screen.">Play on triple screens</button>
+        <div class="status" id="tri-status"></div>
+      </section>
+    </div>
+    <div class="tri-bottom">
+      <section class="panel tri-result">
+        <div class="tri-figs" id="tri-figs"></div>
+        <div class="tri-sub" id="tri-sub"></div>
+      </section>
+      <section class="panel tri-vis">
+        <svg id="tri-svg" viewBox="0 0 1000 520" preserveAspectRatio="xMidYMid meet"></svg>
+      </section>
+    </div>
+  </main>
+
+  <!-- VR (src/host/xr.h: OpenXR, a 32-bit runtime) -->
+  <main class="page grid3" id="page-vr" hidden>
+    <section class="panel">
+      <div class="panel-head"><h2>Headset</h2></div>
+      <p class="hint">An OpenXR headset through a runtime with 32-bit support: Virtual Desktop (Quest), SteamVR or Windows Mixed Reality. Start the runtime (connect Virtual Desktop, say) before you press Play. F8 in the game window recentres the view.</p>
+      <div class="tri-warn" id="vr-missing" hidden>There is no openxr_loader.dll beside gt4pc.exe: this build can't drive a headset.</div>
+      <label class="field" data-tip="Stereo: races in 3D around you, the view following your head (menus and movies on a virtual screen in front of you). Virtual screen: the whole game on a big flat screen in front of you, as a cinema.">
+        <span>Mode</span>
+        <select id="vrMode"></select>
+      </label>
+      <label class="field" data-tip="The game's desktop window for VR runs (the headset's pictures are drawn at the headset's own size). Same as Graphics: the Graphics tab's.">
+        <span>Desktop window</span>
+        <select id="vrResolution"></select>
+      </label>
+      <p class="hint">Experimental: checked with a simulated headset only, not yet in a real one.</p>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><h2>View</h2></div>
+      <label class="field range-field" data-tip="Your eye distance (IPD) in the game, in millimetres. 0: the headset's own (from its IPD setting). A bigger value makes the world look smaller.">
+        <span>Eye distance <b id="vrIpd-v"></b></span>
+        <input type="range" id="vrIpd" min="0" max="75" step="1">
+      </label>
+      <label class="field range-field" data-tip="Each eye's picture size, as a share of what the headset asks for. Lower is faster, higher sharper.">
+        <span>Eye resolution <b id="vrEyeScale-v"></b></span>
+        <input type="range" id="vrEyeScale" min="0.5" max="2" step="0.05">
+      </label>
+      <label class="field range-field" data-tip="How far in front of you the race HUD floats (stereo), in metres. It moves with your head.">
+        <span>HUD distance <b id="vrHudDistance-v"></b></span>
+        <input type="range" id="vrHudDistance" min="0.5" max="5" step="0.1">
+      </label>
+      <label class="field range-field" data-tip="How wide the race HUD is (stereo), in degrees of your view. Smaller keeps it out of the corners of your eyes.">
+        <span>HUD size <b id="vrHudSize-v"></b></span>
+        <input type="range" id="vrHudSize" min="20" max="90" step="1">
+      </label>
+      <div class="sub-head">Virtual screen</div>
+      <p class="hint">Where menus and movies (and in Virtual screen mode the whole game) are shown.</p>
+      <label class="field range-field" data-tip="How wide the virtual screen is, in metres.">
+        <span>Width <b id="vrScreenWidth-v"></b></span>
+        <input type="range" id="vrScreenWidth" min="0.5" max="6" step="0.1">
+      </label>
+      <label class="field range-field" data-tip="How far in front of you it is, in metres.">
+        <span>Distance <b id="vrScreenDistance-v"></b></span>
+        <input type="range" id="vrScreenDistance" min="0.5" max="8" step="0.1">
+      </label>
+    </section>
+    <section class="panel launch-panel">
+      <div class="panel-head"><h2>Play in VR</h2></div>
+      <p class="hint">Starts the game with the headset, using this tab's and the Graphics tab's settings. The Play tab's button starts it without VR.</p>
+      <div class="launch-box">
+        <button class="launch" id="vr-launch" data-tip="Saves these settings and starts the game with the headset.">Play in VR</button>
+        <div class="status" id="vr-status"></div>
       </div>
     </section>
   </main>
@@ -384,6 +571,23 @@
         <button class="ghost" id="open-log" data-tip="gt4.log, from the last time the game ran: send it with bug reports.">Open gt4.log</button>
       </div>
     </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>Telemetry</h2></div>
+      <div class="toggle-row" data-tip="While you race, sends your car's revs, gear, speed, pedals, steering, G-forces, suspension, wheel slip, fuel, laps and place to SimHub, dashboards, shakers and motion rigs, in Forza's own format. Not in replays or Spec II.">
+        <div><div class="toggle-title">Telemetry out (SimHub)</div><div class="toggle-sub">Takes effect the next time the game starts</div></div>
+        <button class="switch" id="telemetry" role="switch"></button>
+      </div>
+      <label class="field" id="telemetryFormat-field" data-tip="The Forza game the packets look like. In SimHub, pick the same game.">
+        <span>Looks like</span>
+        <select id="telemetryFormat"></select>
+      </label>
+      <label class="field" id="telemetryTarget-field" data-tip="The PC that listens and its port, as 127.0.0.1:5300 (127.0.0.1 is this PC). The port must be the one SimHub shows in that game's settings.">
+        <span>Send to</span>
+        <input type="text" id="telemetryTarget" spellcheck="false" autocomplete="off">
+      </label>
+      <p class="hint">In SimHub, choose Forza Motorsport 7 as the game and use the same port there.</p>
+    </section>
   </main>
 
   <!-- SAVES -->
@@ -545,6 +749,7 @@
   <script src="mark.js"></script>
   <script src="host.js"></script>
   <script src="app.js"></script>
+  <script src="triple.js"></script>
   <script src="wheelmap.js"></script>
 </body>
 </html>

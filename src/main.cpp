@@ -1,6 +1,9 @@
 // GT4 PC: entry point.
 //   gt4pc                     window + calibration frame (until the GS back end draws the game)
 //   gt4pc --check-disc <iso>  verifies the disc image and unpacks CORE.GT4
+#if GT4_PGO_GEN
+#include <pgobootrun.h> // (GT4_PGO=gen)
+#endif
 #include <algorithm>
 #include <set>
 #include <xmmintrin.h>
@@ -40,6 +43,7 @@
 #include "host/presenter.h"
 #include "host/settings.h"
 #include "host/wheel.h"
+#include "host/xr.h"
 #include <thread>
 extern "C" void gt4_heap_dump(const char* why); // src/host/heap_trace.cpp
 extern "C" void gt4_heap_summary();
@@ -745,6 +749,7 @@ int g_x87ThreadN = 0;
 // GT4_PROF=<game seconds>: from then on the same sampler counts each game thread's eip (a thread
 // outside the exe, blocked in the OS, counts under the first exe return address on its stack, tagged
 // "w") and logs the 40 busiest every 10 wall seconds as "prof:" lines (symbolize with addr2func.py).
+extern "C" unsigned gt4_ee_add(unsigned, unsigned);
 struct ProfSlot { DWORD eip; DWORD n; DWORD tid; };
 ProfSlot g_prof[1 << 16];
 DWORD g_profTotal = 0, g_profWait = 0;
@@ -753,8 +758,10 @@ DWORD g_profTotal = 0, g_profWait = 0;
 DWORD ProfCaller(const CONTEXT& c, DWORD eip)
 {
     static const bool on = getenv("GT4_PROF_CALLER") != nullptr;
-    const DWORD mc = DWORD(uintptr_t(&memcpy));
-    if (!on || eip < mc || eip >= mc + 0x400)
+    // (GT4_PROF_CALLER=2: a sample in the EE's divide, root or out-of-line add and multiply, ee_float.c)
+    static const bool ee = on && atoi(getenv("GT4_PROF_CALLER")) == 2;
+    const DWORD mc = ee ? DWORD(uintptr_t(&gt4_ee_add)) : DWORD(uintptr_t(&memcpy));
+    if (!on || eip < mc || eip >= mc + (ee ? 0x1000 : 0x400))
         return eip;
     const DWORD* sp = reinterpret_cast<const DWORD*>(uintptr_t(c.Esp));
     for (int j = 0; j < 24 && !IsBadReadPtr(sp + j, 4); j++)
@@ -769,37 +776,40 @@ DWORD ProfCaller(const CONTEXT& c, DWORD eip)
     return eip;
 }
 
+// (read before anything is sampled: read here, a thread stopped inside getenv of its own held the lock this one then waited for)
+const bool g_profWaits = getenv("GT4_PROF_WAITS") != nullptr, g_profGame = g_profWaits && atoi(getenv("GT4_PROF_WAITS")) == 2;
+const int g_profDepth = getenv("GT4_PROF_DEPTH") ? atoi(getenv("GT4_PROF_DEPTH")) : 1;
 void ProfCount(const CONTEXT& c, DWORD tid = 0)
 {
     DWORD eip = ProfCaller(c, c.Eip);
     if (eip < 0x60001000 || eip >= 0x64000000)
     {
         g_profWait++;
-        // GT4_PROF_WAIT=k: counted at the k-th exe return address up its stack (1: the first), tagged "w"
-        static const int up = getenv("GT4_PROF_WAIT") ? atoi(getenv("GT4_PROF_WAIT")) : 0;
-        eip = 0;
-        int left = up;
-        static DWORD stack[256];
+        g_profTotal++;
+        // GT4_PROF_WAITS=1: under the first address of ours on its stack that follows a call, tagged "w"
+        if (!g_profWaits)
+            return;
+        DWORD st[256];
         SIZE_T got = 0;
-        if (left > 0 && !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), stack, sizeof stack, &got))
-            ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), stack, 4096 - (c.Esp & 4095) < sizeof stack ? 4096 - (c.Esp & 4095) : 64, &got);
-        for (size_t j = 0; left > 0 && j < got / 4; j++)
+        for (SIZE_T want = sizeof st; want >= 256 && !got; want /= 2) // (near the stack's top less is there)
+            if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(c.Esp)), st, want, &got))
+                got = 0;
+        eip = 0;
+        // (GT4_PROF_DEPTH=n: the nth such address, past the CRT's own lock and wait functions)
+        const int depth = g_profDepth; // (read before sampling: a getenv here can deadlock, see g_profWaits)
+        int found = 0;
+        for (SIZE_T j = 0; j < got / 4 && !eip; j++)
         {
-            const DWORD r = stack[j];
-            uint8_t at[6];
-            SIZE_T n = 0;
-            if (r < 0x60001005 || r >= 0x64000000 || !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(uintptr_t(r - 6)), at, 6, &n))
+            const DWORD r = st[j];
+            if (r < 0x60001008 || r >= (g_profGame ? 0x6076E000u : 0x60900000u)) // (the code; data above it. 2: the game's own only)
                 continue;
-            const uint8_t* b = at + 6;
-            if ((b[-5] == 0xE8 || b[-6] == 0xFF || b[-2] == 0xFF || b[-3] == 0xFF) && !--left)
+            const uint8_t* b = reinterpret_cast<const uint8_t*>(uintptr_t(r));
+            if ((b[-5] == 0xE8 || b[-6] == 0xFF || b[-2] == 0xFF || b[-3] == 0xFF) && ++found >= depth)
                 eip = r;
         }
         if (!eip)
-        {
-            g_profTotal++;
             return;
-        }
-        eip |= 0x80000000u;
+        eip |= 0x80000000u, g_profTotal--;
     }
     g_profTotal++;
     // per thread: the dump names the thread, so the game thread's share reads apart from the GS thread's
@@ -1294,7 +1304,7 @@ int wmain(int argc, wchar_t** argv)
     }
 #endif
     if (const char* e = getenv("GT4_RENDER_SCALE")) // test runs: a scale without editing gt4.ini
-        GetSettings().renderScale = std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
+        GetSettings().renderScale = atof(e) <= 0.0 ? 0.0f : std::clamp(float(atof(e)), 0.25f, 8.0f), Log("settings: render scale %.2f (GT4_RENDER_SCALE)", GetSettings().renderScale);
     if (const char* e = getenv("GT4_CLARITY")) // test runs: clarity and deflicker on or off (1/0)
         GetSettings().clarity = atoi(e) != 0, Log("settings: clarity %d (GT4_CLARITY)", int(GetSettings().clarity));
     if (const char* e = getenv("GT4_SOUND_FILTER")) // test runs: ps2 or clear
@@ -1311,7 +1321,7 @@ int wmain(int argc, wchar_t** argv)
                 return 1;
             const bool headless = getenv("GT4_HEADLESS") != nullptr;
             if (!headless)
-                PresenterInit();
+                PresenterInit(), XrStart(); // (VR: its headset thread, src/host/xr.h)
             AudioStart();
             // GT4_RUN_SECONDS: stop after that long and describe the kernel state (headless runs)
             const char* runFor = getenv("GT4_RUN_SECONDS");
@@ -1361,6 +1371,9 @@ int wmain(int argc, wchar_t** argv)
                     EventsDump();
                     Log("boot: stopping after GT4_RUN_SECONDS");
                     AudioStop(); // closes GT4_AUDIO_WAV
+#if GT4_PGO_GEN
+                    PgoAutoSweep(L"gt4pc"); // (an instrumented build: its counts, before TerminateProcess skips the exit that writes them)
+#endif
                     hal::PadStop();
                     LogFlush();
                     TerminateProcess(GetCurrentProcess(), 0);

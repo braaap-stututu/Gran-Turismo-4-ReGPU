@@ -38,6 +38,7 @@
 #include "host/log.h"
 #include "host/presenter.h"
 #include "host/settings.h"
+#include "triple.h"
 
 namespace
 {
@@ -590,6 +591,43 @@ extern "C" void gt4_chase_view(float* m, int kind, const float* pivot0, const fl
         Log("chase: on, yaw %.3f lag %.3f speed %.1f m/s eye %.2f %.2f %.2f fov %.1f", yaw, lag, speed, e[0], e[1], e[2], fov);
 }
 
+// A chase view moved along its own line of sight to make up for the field of view (the race draw, after the
+// look): a narrower picture than the camera was made for draws the car larger, a wider one smaller. Moved to
+// k times the car's distance, k how much larger things are drawn, the car is again as large as it was and at the
+// same place in the picture (a dolly zoom: the road and the scenery show the new field of view).
+//  - triple screen: the screens' field of view against the camera's (triple_car_size)
+//  - this camera's own setting against the standard 54 degrees (chase_fov_distance); not its widening with
+//    speed, which is there to be seen
+// The in-car views stay where they are: the eye has a place there.
+extern "C" void gt4_fov_distance(float* m, int kind, const float* pivot)
+{
+    if (!kind || !pivot || g_class.load() != 2)
+        return;
+    const auto share = [](double k, float percent) { return 1 + (k - 1) * std::clamp(double(percent), 0.0, 100.0) / 100.0; };
+    double k = 1;
+    if (TripleOn())
+        k *= share(TripleFovRatio(), GetSettings().triple.carSize);
+    if (g_active.load() && g_s.fovScale > 0)
+    {
+        const ChaseCamSettings& c = GetSettings().chase;
+        k *= share(std::tan(ChaseCamSettings{}.fov * kPi / 360.0) / std::tan(std::clamp(double(c.fov), 20.0, 120.0) * kPi / 360.0), c.fovDistance);
+    }
+    if (std::fabs(k - 1) < 1e-3)
+        return;
+    // the car's place in the camera's space: the view's third axis is the line of sight (either way round)
+    const double z = double(pivot[0]) * m[2] + double(pivot[1]) * m[6] + double(pivot[2]) * m[10] + m[14];
+    const double unit = std::sqrt(double(m[2]) * m[2] + double(m[6]) * m[6] + double(m[10]) * m[10]);
+    if (unit <= 0 || std::fabs(z) / unit < 1.0)
+        return;
+    // what is seen of the car is its near end, about 2 m this side of its middle: that end keeps its size (the
+    // middle kept, the end came out smaller). Never nearer than 1 m to it or further than 30.
+    const double far0 = std::fabs(z) / unit, end = std::max(far0 - 2.0, 1.0), far1 = far0 - end + std::clamp(end * k, std::min(end, 1.0), std::max(end, 30.0));
+    m[14] = float(m[14] + z * (far1 / far0 - 1));
+    static double told = 0;
+    if (std::fabs(k - told) > 0.05)
+        told = k, Log("chase camera: the field of view draws the car %.2f times its size: the camera %.1f m from it instead of %.1f", k, far1, far0);
+}
+
 // The projection (as the camera set it, on the matrix stack's top: p's rows 0 and 1 carry the focal
 // lengths), its field of view changed to the chase camera's. GT4's chase view's own vertical field of
 // view is worked out from the projection itself (its height over its width is the screen's).
@@ -627,6 +665,7 @@ const Row kRows[] = {
     { "Chase camera in view cycle", nullptr, 0, 0, 0, "", 0 },
     { "Orbit point", nullptr, 0, 0, 0, "", 0 },
     { "Field of view", &ChaseCamSettings::fov, 35, 95, 1, " deg", 0 },
+    { "Keep the car's size", &ChaseCamSettings::fovDistance, 0, 100, 5, " %", 0 },
     { "Distance", &ChaseCamSettings::distance, 3, 14, 0.1f, " m", 1 },
     { "Height", &ChaseCamSettings::height, 0.5f, 6, 0.1f, " m", 1 },
     { "Tilt", &ChaseCamSettings::tilt, -10, 25, 0.5f, " deg", 1 },

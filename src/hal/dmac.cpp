@@ -129,6 +129,13 @@ std::atomic<bool> g_vif1AtIrq{ false }; // VIF1's chain stopped at an interrupt 
 // hardware the resumed draws win the GIF, so here a PATH3 transfer started after the awaited one
 // completed is held until VIF1 stalls again or its transfer ends.
 std::atomic<bool> g_vifStalled{ false }, g_path3Held{ false };
+// GT4_LAZY_FLUSH=0: what the DMA thread has staged goes to the VU1 thread at every channel's end
+// and VIF1 interrupt. In a race VIF1 stops at some 65,000 interrupts a second, a GIF upload runs
+// in each, and every one was a hand-over of its own (the lock, often a wake-up): 11% of a VIF1
+// chain's walk, which the game waits for. Now the GIF's ends inside a VIF1 stall leave it staged,
+// the stall does not hand over at once, and DmacIdle does after 64 idle rounds. Order is kept:
+// one stage, one ring.
+const bool g_lazyFlush = !(getenv("GT4_LAZY_FLUSH") && atoi(getenv("GT4_LAZY_FLUSH")) == 0);
 
 void Deliver(int channel, const uint8_t* data, uint32_t qwc)
 {
@@ -162,7 +169,16 @@ void RunChannel(int ch)
     if (g_chBusy[ch].exchange(true))
         return;
     if (Reg(kChannelBase[ch] + CHCR) & 0x100)
-        RunChannelLocked(ch);
+    {
+        static const bool sum = getenv("GT4_WAIT_SUM") != nullptr;
+        if (sum && ch == 1)
+        {
+            hal::WaitLog walk("VIF1 transfer walked (all of it)", false);
+            RunChannelLocked(ch);
+        }
+        else
+            RunChannelLocked(ch);
+    }
     g_chBusy[ch] = false;
 }
 
@@ -181,9 +197,67 @@ void RunChannelLocked(int ch)
     if (ch == 1 && (Reg(0x10003C00) & 0x800000)) // VIF1 STAT.FDR: the GS's local -> host data comes back to memory
     {
         const uint32_t qwc = Reg(base + QWC) & 0xFFFF;
-        if (uint8_t* dst = const_cast<uint8_t*>(Source(Reg(base + MADR), false)))
+        uint8_t* dst = const_cast<uint8_t*>(Source(Reg(base + MADR), false));
+        // GT4_RB_FAST: a rectangle read before, all of which the renderer has drawn, is served from that with the DMA
+        // thread's own copy of the transfer registers, without waiting for the VU1 and GS threads to drain (Hong Kong's
+        // lights, some 600 a second, 0.1 ms each). 0: always drained; 2: both, compared (logged when they differ).
+        static const int fastMode = getenv("GT4_RB_FAST") ? atoi(getenv("GT4_RB_FAST")) : 1;
+        uint64_t trx[3];
+        bool done = false;
+        std::vector<uint8_t> fast;
+        const bool known = fastMode && dst && hal::GifTrxRegs(trx);
+        static unsigned unknown = 0;
+        unknown += fastMode == 2 && !known;
+        if (known)
         {
-            hal::GsReadback(dst, qwc);
+            if (fastMode == 2)
+                fast.resize(size_t(qwc) * 16), fast.resize(hal::GsReadbackDrawnOnly(trx, fast.data(), qwc) ? fast.size() : 0);
+            else
+                done = hal::GsReadbackDrawnOnly(trx, dst, qwc);
+        }
+        static const bool rbLog = getenv("GT4_RB_LOG") != nullptr;
+        if (!done)
+        {
+            LARGE_INTEGER d0{}, d1{};
+            if (rbLog)
+                QueryPerformanceCounter(&d0);
+            // (GsReadback drains the GS queues itself, or answers the light flares' test ahead: LampTest)
+            if (rbLog)
+            {
+                // GT4_RB_LOG: the time the DMA thread waits for the VU1 and GS queues to drain before a readback
+                static LARGE_INTEGER f{};
+                static double ms = 0;
+                static unsigned n = 0;
+                static ULONGLONG next = GetTickCount64() + 5000;
+                if (!f.QuadPart)
+                    QueryPerformanceFrequency(&f);
+                QueryPerformanceCounter(&d1);
+                ms += double(d1.QuadPart - d0.QuadPart) * 1000.0 / double(f.QuadPart), n++;
+                if (GetTickCount64() >= next)
+                    next += 5000, Log("rblog: %u drains before readbacks, %.0f ms in 5 s", n, ms), ms = 0, n = 0;
+            }
+            if (dst)
+                hal::GsReadback(dst, qwc);
+            if (fastMode == 2 && dst)
+            {
+                static unsigned same = 0, differ = 0, none = 0;
+                static ULONGLONG next = GetTickCount64() + 5000;
+                if (fast.empty())
+                {
+                    if (static int told = 0; known && (told++ % 300) == 0)
+                        Log("rbfast: not served: bitbltbuf %llX trxpos %llX trxreg %llX", (unsigned long long)trx[0], (unsigned long long)trx[1], (unsigned long long)trx[2]);
+                    none++;
+                }
+                else if (memcmp(fast.data(), dst, fast.size()) == 0)
+                    same++;
+                else if (differ++ < 10)
+                    Log("rbfast: DIFFERS (bitbltbuf %llX trxpos %llX trxreg %llX, qwc %u)", (unsigned long long)trx[0], (unsigned long long)trx[1], (unsigned long long)trx[2], qwc);
+                if (GetTickCount64() >= next)
+                    next += 5000, Log("rbfast: %u the same, %u differ, %u not served fast (5 s; %u with the registers unknown)", same, differ, none, unknown), same = differ = none = unknown = 0;
+            }
+        }
+        if (dst)
+        {
             const uint32_t seq = g_rbSeq.load(std::memory_order_relaxed);
             g_rbDone[seq & 15] = { hal::RamPhys(Reg(base + MADR)) & ~15u, (hal::RamPhys(Reg(base + MADR)) & ~15u) + qwc * 16 };
             g_rbSeq.store(seq + 1, std::memory_order_release);
@@ -277,6 +351,9 @@ void RunChannelLocked(int ch)
         g_path3Held = true; // a texture landed: the stalled draws come first
     if (ch == 1)
         g_path3Held = false;
+    // (a GIF transfer run while VIF1 waits at an interrupt: VIF1's own end hands it over, or DmacIdle)
+    if (!(g_lazyFlush && ch == 2 && g_vifStalled))
+        hal::VuStageFlush();
     Reg(base + CHCR) &= ~0x100u; // STR off: the game's polls see it done
     hal::DmacStatusRaise(1u << ch);     // CIS
     g_transfers++;
@@ -287,6 +364,7 @@ void RunChannelLocked(int ch)
 
 DWORD WINAPI DmacThread(void*)
 {
+    hal::DmaThreadHere();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     hal::BusyThread();
     unsigned idle = 0;
@@ -321,19 +399,40 @@ DWORD WINAPI DmacThread(void*)
 }
 }
 
+namespace
+{
+// GT4_DMA_NUDGE=0: the DMA thread, idle, finds a transfer the game started at its next 100 us
+// timer only. Hong Kong's game thread waited for VIF1 0.63 ms a view (Capri 0.42): its lights'
+// readbacks each start and end a transfer of their own.
+const bool g_nudgeOn = !(getenv("GT4_DMA_NUDGE") && atoi(getenv("GT4_DMA_NUDGE")) == 0);
+const HANDLE g_nudge = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+std::atomic<bool> g_dmaAsleep{ false };
+}
+extern "C" void gt4_dma_nudge(void) { hal::DmacNudge(); }
 namespace hal
 {
+bool DmacLazyFlush() { return g_lazyFlush; }
+void DmacNudge()
+{
+    if (g_nudgeOn && g_dmaAsleep.load(std::memory_order_seq_cst))
+        SetEvent(g_nudge);
+}
 void DmacStart()
 {
     CloseHandle(CreateThread(nullptr, 0, DmacThread, nullptr, 0, nullptr));
 }
 void DmacIdle(unsigned& spins)
 {
+    // (some 0.3 ms: past it the timer below oversleeps, half a millisecond and more on a race picture that takes
+    // two; at 2000 uncapped races at scale 1 lost a fifth of their pictures to it)
+    static const unsigned most = getenv("GT4_DMA_SPINS") ? unsigned(atoi(getenv("GT4_DMA_SPINS"))) : 20000;
+    if (g_lazyFlush && spins == 64)
+        hal::VuStageFlush(); // (some microseconds with nothing to do: what is staged goes to the VU1 thread)
     // in a race: awake for up to a millisecond. The "100 us" timer below wakes after some 0.6 ms, and a
     // picture's display list stops some 170 times for a texture: each wait past the first spins cost that
     static const int64_t awake = int64_t((getenv("GT4_DMA_AWAKE") ? atof(getenv("GT4_DMA_AWAKE")) : 1.0) * 1e6);
     thread_local int64_t since = 0;
-    if (++spins <= 2000)
+    if (++spins <= most)
     {
         since = 0;
         YieldProcessor();
@@ -350,11 +449,25 @@ void DmacIdle(unsigned& spins)
             return;
         }
     }
+    if (g_lazyFlush)
+        hal::VuStageFlush(); // (never asleep with something staged, whatever GT4_DMA_SPINS is)
     thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     LARGE_INTEGER due;
     due.QuadPart = -1000; // 100 us, relative
     if (timer && SetWaitableTimerEx(timer, &due, 0, nullptr, nullptr, nullptr, 0))
-        WaitForSingleObject(timer, INFINITE);
+    {
+        // or at once when the game waits for a transfer or a handler restarts one (DmacNudge)
+        if (g_nudgeOn)
+        {
+            const HANDLE both[2] = { g_nudge, timer };
+            g_dmaAsleep.store(true, std::memory_order_seq_cst);
+            WaitForMultipleObjects(2, both, FALSE, INFINITE);
+            g_dmaAsleep.store(false, std::memory_order_relaxed);
+            CancelWaitableTimer(timer);
+        }
+        else
+            WaitForSingleObject(timer, INFINITE);
+    }
     else
         Sleep(0);
 }

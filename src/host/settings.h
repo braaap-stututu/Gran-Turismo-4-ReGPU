@@ -31,6 +31,8 @@ struct ChaseCamSettings
     float speedFov = 12.0f;     // chase_speed_fov: wider by this at 250 km/h (degrees)
     float speedDistance = 0.9f; // chase_speed_distance: further back by this at 250 km/h (m)
     float shake = 65.0f;        // chase_shake: high-speed camera shake (%)
+    float fovDistance = 100.0f; // chase_fov_distance: the camera moved along its view as fov is changed, so the car keeps
+                                // the size it has at the standard 54 degrees (%; 0: it stays where distance puts it)
 };
 
 // A steering wheel, any brand, through DirectInput (src/host/wheel.cpp), handed to GT4 as a Logitech
@@ -49,6 +51,38 @@ struct WheelSettings
     float damper = 100.0f;       // ffb_damper: GT4's damping (%)
     float constant = 100.0f;     // ffb_constant: GT4's road and tyre forces (%)
     bool invert = false;         // ffb_invert: the road and tyre forces push the other way (wheels whose driver turns them round)
+};
+
+// True triple screen (src/hal/triple.h): gt4.ini triple and triple_*.
+struct TripleSettings
+{
+    bool on = false;          // triple: three 16:9 screens side by side (the window spans them)
+    bool physical = false;    // triple_mode: auto (false) or physical
+    float fov = 0.0f;         // auto: triple_fov, each screen's vertical field of view (degrees; 0: the camera's own)
+    float angle = 0.0f;       // auto: triple_angle, the turn to a side screen (degrees; 0: one screen's width)
+    float bezel = 0.0f;       // auto: triple_bezel, degrees added to that turn
+    float diag = 27.0f;       // physical: triple_diag, the screens' diagonal (inches)
+    float dist = 60.0f;       // physical: triple_dist, eye to the centre screen (cm)
+    float bezelMm = 0.0f;     // physical: triple_bezel_mm, one screen's bezel
+    float gapMm = 0.0f;       // physical: triple_gap_mm, between two screens' frames
+    float angleLeft = 0.0f;   // physical: triple_angle_left / _right, degrees turned in (0: facing the eye)
+    float angleRight = 0.0f;
+    // triple_car_size: the chase views moved back (or in) along their view as the screens' field of view is
+    // narrower (or wider) than the camera's own, so the car keeps its size and place (%; 0: they stay put)
+    float carSize = 100.0f;
+};
+
+// VR (src/host/xr.h): gt4.ini vr and vr_*.
+struct VrSettings
+{
+    int mode = 0;                // vr: 0 off, 1 screen (a virtual screen), 2 stereo (head-tracked stereo races)
+    float screenWidth = 2.2f;    // vr_screen_width: the virtual screen's width (m)
+    float screenDistance = 2.5f; // vr_screen_distance: how far in front of you it is (m)
+    float ipdMm = 0.0f;          // vr_ipd: eye distance (mm; 0: the headset's)
+    float eyeScale = 1.0f;       // vr_eye_scale: each eye's image size over the headset's recommendation (0.5 to 2)
+    // the race HUD in stereo: a flat panel locked to your head, this far in front (m) and this wide (degrees)
+    float hudDistance = 1.5f;    // vr_hud_distance
+    float hudFov = 50.0f;        // vr_hud_size
 };
 
 struct Settings
@@ -100,7 +134,9 @@ struct Settings
     // car_detail = original | high | ultra: how far away race cars keep their detailed models, GT4's own distances,
     // three times them (the default: no measurable cost), or ten (src/game/runtime/car_detail.c); GT4_CAR_DETAIL overrides it
     uint32_t carDetail = 1;
-    float renderScale = 1.0f; // internal resolution relative to the output (GS targets scale with it)
+    // render_scale: native (0), each screen or eye drawn with the pixels it is shown with; or a number: 640 times that
+    // across, whatever the window
+    float renderScale = 0.0f;
     // Clarity: GT4's full-screen passes (the field copy, the colour curves) read every sample of the
     // upscaled targets instead of one per GS pixel, and the picture reaches the window filtered
     // (sharp bilinear up, averaged down) instead of point sampled. Off: the PS2's own result.
@@ -132,6 +168,48 @@ struct Settings
     // .ttf/.otf file): with ui_upscale on, the game's text drawn from this font in place of the
     // upscaled glyphs (ui_font.cpp). Empty: off. TeX Gyre Adventor comes with the port.
     std::string uiFont = "TeX Gyre Adventor";
+    // GT7 tone mapping (src/host/tonemap.h): tonemap = true, the SDR look; hdr = true, HDR10 out on a display
+    // in Windows' HDR mode (hdr_peak: its peak in nits, 0 as Windows reports it). The picture's highlights
+    // are pushed up this many times paper white first (tonemap_highlights in SDR, hdr_highlights in HDR);
+    // tonemap_exposure: SDR white in the scene, in GT7's units (2.5: its 250-nit paper white).
+    bool tonemap = false;
+    bool hdr = false;
+    float hdrPeak = 0;
+    float hdrHighlights = 4.0f;
+    float tonemapHighlights = 1.0f;
+    float tonemapExposure = 2.5f;
+    // Colour, with tone mapping or HDR on (defaults: the GT7 look): vibrance, muted colours made richer
+    // (0..1); wide_gamut, HDR only: strong colours spread out towards Display P3 (0..1).
+    float vibrance = 0.3f;
+    float wideGamut = 0.6f;
+    // Screen-space lighting (src/host/sslight.h): ambient occlusion from the race world's Z buffer
+    // (ss_lighting; ss_lighting_strength 0..2; ss_lighting_radius in world units, GT4's metres)
+    bool ssLighting = true;
+    float ssLightingStrength = 1.5f;
+    float ssLightingRadius = 1.5f;
+    bool ssShadows = true; // ss_shadows: contact shadows (what overhangs a surface darkens it)
+    // paint_coat: car paint's reflections drawn as a GT7-like clear coat (Fresnel, lacquer contrast), 0..1
+    // (0: GT4's own). src/host/gs_renderer.cpp, PaintCoat.
+    float paintCoat = 1.0f;
+    // rt_shadows: the cars' sun shadows ray traced against their own triangles (DXR tier 1.1; else GT4's own)
+    bool rtShadows = true;
+    // sharp_textures: the 3D world's textures with mipmaps and 16x anisotropic filtering, cut-outs at half their
+    // alpha, instead of the GS's bilinear filter (src/host/gs_renderer.cpp, SharpOn)
+    bool sharpTextures = true;
+    // scene_lines: lines a race's scene is drawn with for each column of render_scale (1 to 2; src/host/gs_renderer.cpp,
+    // SceneSy): 2 the smoothest edges, 1 about half the GPU's work
+    float sceneLines = 1.0f;
+    // msaa: 2, 4 or 8 samples a pixel for the targets GT4 draws its 3D shapes into (src/host/gs_renderer.cpp, MsaaSamples);
+    // 0 or 1: none. Resolved wherever the game reads those targets back
+    uint32_t msaa = 0;
+    // native_lines: the 3D scene and the shown picture drawn with exactly the lines render_scale's width goes with on the
+    // screen (4: 2560x1440), no resizing in between (gs_renderer.cpp, NativeLines)
+    bool nativeLines = true;
+    // telemetry: the player's car over UDP in Forza's "Data Out" layout, for SimHub (src/hal/telemetry.cpp);
+    // telemetry_target: ipv4:port; telemetry_format = fm7 | horizon
+    bool telemetry = false;
+    std::string telemetryTarget = "127.0.0.1:5300";
+    bool telemetryHorizon = false;
     // hud_<name> = true | false: each race HUD element shown or hidden (the Race HUD pages of the game's own
     // Options; src/game/include/hud_show.h names them, kHudKeys the keys)
     bool hud[16] = { true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true };
@@ -140,6 +218,8 @@ struct Settings
     bool gt3Camera = false;
     ChaseCamSettings chase;
     WheelSettings wheel;
+    TripleSettings triple;
+    VrSettings vr;
     std::filesystem::path disc; // the user's own GT4 disc image (SCUS-97328)
     // The memory card in port 1: a folder in memcard beside the exe (memory_card = its name, picked on
     // the launcher's Saves page). Empty: port0. GT4_MEMCARD (a whole path) wins over it.
@@ -156,6 +236,10 @@ Settings& GetSettings();
 void LoadSettings(const std::filesystem::path& ini);
 // Writes the chase camera's keys into the gt4.ini LoadSettings read (other lines kept as they are)
 bool SaveChaseSettings();
+bool SaveTripleSettings(); // the triple screen layout keys (its in-game page)
+bool SaveSharpTextures();
+bool SaveSceneLines();
+bool SaveVrHudSettings();  // vr_hud_distance and vr_hud_size (VR's F7 adjust mode)
 // Writes keys into it: lines with those keys rewritten, missing ones added at the end after the comment header
 extern const char* const kHudKeys[]; // gt4.ini's keys for Settings::hud (null-terminated)
 bool SaveSettings(const std::vector<std::pair<std::string, std::string>>& want, const char* header);

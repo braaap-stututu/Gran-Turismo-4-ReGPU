@@ -106,8 +106,18 @@ int main(int argc, char** argv)
         uint64_t h = 1469598103934665603ull;
         Mix(h, v.vf, sizeof v.vf); Mix(h, &v.acc, 16); Mix(h, v.vi, sizeof v.vi);
         Mix(h, &v.q, 4); Mix(h, &v.qNew, 4); Mix(h, &v.i, 4); Mix(h, &v.p, 4);
-        Mix(h, &v.qReady, 4); Mix(h, &v.cyc, 4); Mix(h, v.vfReady, sizeof v.vfReady);
-        Mix(h, &v.mac, sizeof v.mac); Mix(h, &v.stat, sizeof v.stat); Mix(h, &v.clip, sizeof v.clip);
+        // the times and flags as code after it would see them: a time past is past whichever it is, and of the MAC
+        // history only what can still be read counts (tools/vu1_optimize.py leaves out what can't)
+        Mix(h, &v.cyc, 4);
+        const uint32_t qr = (std::max)(v.qReady, v.cyc);
+        Mix(h, &qr, 4);
+        for (uint32_t r : v.vfReady)
+            r = (std::max)(r, v.cyc), Mix(h, &r, 4);
+        for (uint32_t k = 0; k < 5; k++)
+        {
+            const uint32_t m = v.mac.Read(v.cyc + k), c = v.clip.Read(v.cyc + k);
+            Mix(h, &m, 4), Mix(h, &c, 4);
+        }
         Mix(h, &v.bad, 4);
         Mix(h, mem, sizeof mem);
         // bk/pbk apart (which vi the last pairs wrote, read only by a branch right after them)

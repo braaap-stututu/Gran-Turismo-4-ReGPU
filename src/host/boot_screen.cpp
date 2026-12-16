@@ -809,7 +809,10 @@ void ChaseChipCompose(float scale, uint32_t& w, uint32_t& h, std::vector<uint8_t
     c.Text("Settings: Tab / View (Select)", 64 * s, 28 * s, 12 * s, FW_NORMAL, 0, kGrey);
 }
 
-void ChasePageCompose(float scale, const ChasePageRow* rows, int n, int selected, bool active, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+// A settings page (the chase camera's, the triple screen layout's): its title, status at the right,
+// line under the title, the rows, and two lines of help under them
+struct PageText { const char *title, *status, *sub, *foot1, *foot2; bool statusOn, triple; };
+static void SettingsPageCompose(float scale, const PageText& pt, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
 {
     const float s = scale;
     const float top = 66 * s, rowH = 34 * s, foot = 62 * s;
@@ -817,10 +820,19 @@ void ChasePageCompose(float scale, const ChasePageRow* rows, int n, int selected
     rgba.assign(size_t(w) * h * 4, 255);
     Canvas c{ w, h, rgba };
     PanelFrame(c, w, h, s);
-    CameraIcon(c, 18 * s, 15 * s, 40 * s, kWhite, 1.0f);
-    c.Text("CHASE CAMERA", 70 * s, 12 * s, 20 * s, FW_SEMIBOLD, 0, kWhite, 1.0f, 2 * s);
-    c.Text(active ? "IN VIEW" : "NOT THE VIEW NOW", w - 16 * s, 17 * s, 12 * s, FW_SEMIBOLD, 2, active ? kRed : kDim, 1.0f, 1 * s);
-    c.Text("Forza-style third-person view, after GT4's chase view", 70 * s, 38 * s, 12 * s, FW_NORMAL, 0, kGrey);
+    if (pt.triple) // three screens, the sides turned in
+    {
+        const float x0 = 18 * s, y0 = 22 * s, sw = 12 * s, sh = 16 * s, gap = 2 * s;
+        c.Fill(x0, y0 + 4 * s, x0 + sw, y0 + sh + 2 * s, kWhite, 1.0f);
+        c.Fill(x0 + sw + gap, y0, x0 + 2 * sw + gap, y0 + sh, kWhite, 1.0f);
+        c.Fill(x0 + 2 * (sw + gap), y0 + 4 * s, x0 + 3 * sw + 2 * gap, y0 + sh + 2 * s, kWhite, 1.0f);
+    }
+    else
+        CameraIcon(c, 18 * s, 15 * s, 40 * s, kWhite, 1.0f);
+    c.Text(pt.title, 70 * s, 12 * s, 20 * s, FW_SEMIBOLD, 0, kWhite, 1.0f, 2 * s);
+    if (pt.status)
+        c.Text(pt.status, w - 16 * s, 17 * s, 12 * s, FW_SEMIBOLD, 2, pt.statusOn ? kRed : kDim, 1.0f, 1 * s);
+    c.Text(pt.sub, 70 * s, 38 * s, 12 * s, FW_NORMAL, 0, kGrey);
     const float rule[3] = { 70, 80, 100 };
     c.Fill(12 * s, top - 6 * s, w - 12 * s, top - 6 * s + std::max(1.0f, std::floor(s)), rule, 1.0f);
     const float sel[3] = { 30, 38, 56 }, track[3] = { 44, 50, 64 };
@@ -873,6 +885,29 @@ void ChasePageCompose(float scale, const ChasePageRow* rows, int n, int selected
         c.Text(rows[i].value, w - 16 * s, ty, 15 * s, FW_SEMIBOLD, 2, on ? kWhite : kGrey);
     }
     const float fy = top + n * rowH + 6 * s;
-    c.Text("Up/Down choose   Left/Right change   F / Square default   Esc / Circle back", w / 2.0f, fy, 12 * s, FW_NORMAL, 1, kGrey);
-    c.Text("Pick the view while driving: V / Tab / View, one press after GT4's chase view", w / 2.0f, fy + 20 * s, 12 * s, FW_NORMAL, 1, kDim);
+    c.Text(pt.foot1, w / 2.0f, fy, 12 * s, FW_NORMAL, 1, kGrey);
+    c.Text(pt.foot2, w / 2.0f, fy + 20 * s, 12 * s, FW_NORMAL, 1, kDim);
+}
+
+void ChasePageCompose(float scale, const ChasePageRow* rows, int n, int selected, bool active, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+{
+    const PageText pt{ "CHASE CAMERA", active ? "IN VIEW" : "NOT THE VIEW NOW", "Forza-style third-person view, after GT4's chase view",
+                       "Up/Down choose   Left/Right change   F / Square default   Esc / Circle back",
+                       "Pick the view while driving: V / Tab / View, one press after GT4's chase view", active, false };
+    SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
+}
+
+void VrHudPageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+{
+    const PageText pt{ "VR HUD", "LIVE", "Changes show at once and are saved when you close this",
+                       "Up/Down distance   Left/Right size",
+                       "F / Square reset   Esc / F7 close", true, false };
+    SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
+}
+void TriplePageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+{
+    const PageText pt{ "TRIPLE SCREENS", "LIVE", "Changes show at once and are saved when you close this",
+                       "Up/Down choose   Left/Right change   F / Square undo row   Esc / F7 close",
+                       "Screens: your monitors' real size, angles and gaps. Simple: one field of view", true, true };
+    SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
 }

@@ -3,6 +3,7 @@
 #pragma once
 #include <memory>
 #include "hal/gs_tex.h"
+#include "native/shape.h"
 #include <cstdint>
 #include <vector>
 
@@ -12,6 +13,8 @@ void GsPacked(int reg, uint64_t lo, uint64_t hi); // a PACKED-mode GIF quadword
 void GsWrite(int address, uint64_t value);        // an A+D register write (or REGLIST)
 inline void GsRegisterList(int reg, uint64_t value) { GsWrite(reg, value); }
 void GsReadback(uint8_t* dst, uint32_t qwc);        // local -> host (waits for the GS threads itself)
+// the same from what the renderer drew there only, with these BITBLTBUF, TRXPOS, TRXREG: false if it has not all of it, or the rectangle is new
+bool GsReadbackDrawnOnly(const uint64_t regs[3], uint8_t* dst, uint32_t qwc);
 // The light flares' test without its wait (src/hal/gs.cpp, "LampTest"): the DMA side raises the FINISH a
 // stopped VIF1 chain waits for, and the GS thread runs the readback in its place in the stream.
 bool GsLampFinish();
@@ -79,10 +82,20 @@ struct GsPrim
     GsPrim() = default;
     __forceinline explicit GsPrim(Fill) {} // (a call when not inlined, its empty argument a stalled store)
 };
+// GT4's colour curves, tiles of one VU1 program (src/hal/gif.cpp, TilesBegin): primitives [begin, end) are all `count`
+// tiles, or with `first` the first alone, the others being those seen before under the same hash
+struct GsTileSet
+{
+    uint64_t hash = 0;
+    uint32_t begin = 0, end = 0, count = 0;
+    bool first = false;
+};
 struct GsFrame
 {
     std::vector<GsPrim> prims;
+    std::vector<GsTileSet> tileSets;
     std::vector<std::shared_ptr<const GsTexture>> textures;
+    std::vector<native::ShapeDraw> shapes; // the native shapes among prims (type native::kPrimShape)
     uint64_t displayFb = 0;  // DISPFB2 (or DISPFB1) at the frame's end
     uint64_t display = 0;    // DISPLAY2
     uint64_t pmode = 0;
@@ -96,10 +109,15 @@ struct GsFrame
     int64_t vblankAt = 0;    // closed by a VBLANK: when that VBLANK was due (steady_clock ns)
     uint8_t why = 0;         // what closed it (GsClose)
     uint8_t merged = 1;      // game frames in it: more than one when the renderer fell behind
+    int8_t view = -1;        // triple screen / VR stereo (src/hal/triple.h): the screen or eye whose race picture this is; -1 none
+    uint32_t pose = 0;       // VR stereo: the eye pose snapshot it was drawn with (src/host/xr.h)
     uint64_t racePic = 0;    // an uncapped race's picture: its number (RacePicture), else 0
 };
 
 // The last complete frame (the GS back end closes a frame at each VBLANK).
+void GsTiles(uint64_t hash, uint32_t count, bool first); // the front thread: count 0 before a set, then what it was
+void GsTilesQuiet(bool on);                              // (registers only, no primitives)
+void TilesLearned(uint64_t hash);                        // the renderer: a set it can do with the first tile alone
 bool GsTakeFrame(GsFrame& out);
 void GsRendererAlive(); // the renderer is starting (no frame taken yet): the GS is held back for it as for a running one
 void GsRecycle(GsFrame& done); // its primitive array goes back for a later frame (capacity kept)
@@ -109,11 +127,11 @@ bool GsWaitFrame(unsigned ms); // waits until a finished frame is there to take;
 // (at afterVblankNs past the VBLANK: the presenter waits for it).
 // While those come, the VBLANK closes no frame: the game says when each picture is shown.
 enum class GsClose { Vblank, Tick, Mid };
-void GsEndFrame(GsClose why = GsClose::Vblank, int64_t afterVblankNs = 0); // queued to the GS thread (src/hal/gif.cpp)
+void GsEndFrame(GsClose why = GsClose::Vblank, int64_t afterVblankNs = 0, int view = -1, uint32_t pose = 0); // queued to the GS thread (src/hal/gif.cpp); view: GsFrame::view
 struct RacePic { int64_t start = 0, end = 0, world = 0, closed = 0; bool first = false; }; // (steady_clock ns)
 RacePic RacePicture(uint64_t n); // an uncapped race's picture n: the EE's start and end, the race's moment in it (VBLANK time), its close
 int64_t HfrRaceAt(); // when the race's high frame rate loop last showed a picture (steady_clock ns; 0: never)
-void GsCloseFrame(const uint64_t priv[4], GsClose why, int64_t presentAt = 0); // the GS thread's end of frame
+void GsCloseFrame(const uint64_t priv[4], GsClose why, int64_t presentAt = 0, int view = -1, uint32_t pose = 0); // the GS thread's end of frame
 void GifLampRecord(); // queues GsLampRecord behind what VIF1 has sent so far (src/hal/gif.cpp)
 void GsDrain(); // waits until the GS thread has processed everything queued
 void GsBusyPause(); // the calling render thread waits (src/hal/gif.cpp: its busy time stops)
@@ -121,6 +139,7 @@ void GsBusyResume();
 void GsBusyThread(int which); // the calling thread's busy clock: 2 the GS back thread
 void GsFlushFront(); // the GS thread's records so far go to the back thread (src/hal/gs.cpp)
 void GsBackDrain();  // waits until the back thread has processed everything flushed
+void GsShape(const uint8_t* shape); // GS thread: a native::ShapeDraw, drawn with the registers as they are
 void GsBatch(uint64_t key); // GS thread: the packets that follow come from this VU1 batch (0: none)
 uint8_t* GsLocalMemory(); // 4 MB, in the GS's own (swizzled) layout
 uint64_t GsStats(uint64_t* prims, uint64_t* uploads);

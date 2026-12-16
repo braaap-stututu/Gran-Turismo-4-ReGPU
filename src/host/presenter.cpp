@@ -5,17 +5,29 @@
 #include <chrono>
 #include <cstdlib>
 #include <cwchar>
+#include <utility>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <vector>
+#include <thread>
+#include <string>
 
 #include <d3d12.h>
 #include <dxgi1_6.h>
+
+#include "tonemap.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <wrl/client.h>
 
 #include "events.h"
 #include "log.h"
+#include "png.h"
 #include "precise_sleep.h"
 #include "settings.h"
+#include "hal/triple.h"
+#include "xr.h"
 
 #if GT4_SPECII
 #define GT4_WINDOW_TITLE L"GT4 Spec II PC"
@@ -46,8 +58,21 @@ struct Presenter
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     UINT rtvStride = 0;
     ComPtr<ID3D12Resource> backBuffers[kBuffers];
+    // GT7 tone mapping (tonemap.h): the picture everything draws into, and what the swap chain holds
+    bool final = false;           // tonemap or HDR on: the picture is drawn, the pass presents it
+    bool hdr = false;             // the swap chain is HDR10 (R10G10B10A2, PQ, Rec.2020)
+    float peakNits = 0;           // the display's peak (HDR)
+    DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    ComPtr<ID3D12Resource> picture;
     ComPtr<ID3D12CommandAllocator> allocators[kBuffers];
-    ComPtr<ID3D12GraphicsCommandList> list;
+    // the pictures after one held back (PresenterHoldPresent) draw on the same back buffer: allocators
+    // of their own, so the next one needs not wait for the GPU to finish the last
+    static constexpr UINT kExtra = 6;
+    ComPtr<ID3D12CommandAllocator> extra[kExtra];
+    UINT64 extraFence[kExtra] = {};
+    UINT extraNext = 0;
+    ComPtr<ID3D12GraphicsCommandList> list; // the one being recorded: its allocator's own, as it may wait to be handed over
+    ComPtr<ID3D12GraphicsCommandList> lists[kBuffers + kExtra];
     ComPtr<ID3D12Fence> fence;
     UINT64 fenceValues[kBuffers] = {};
     UINT64 nextFence = 1;
@@ -58,7 +83,7 @@ struct Presenter
     ComPtr<ID3D12QueryHeap> times;
     ComPtr<ID3D12Resource> timesBack;
     const uint64_t* timesMapped = nullptr;
-    bool timed[kBuffers] = {};
+    bool timed[kBuffers + kExtra] = {};
     double tickMs = 0;
 };
 
@@ -287,10 +312,80 @@ void Check(HRESULT hr, const char* what)
         PresenterGpuFailure(what, hr);
 }
 
+// Present, on a thread of its own when vsync is off. The call holds its caller until the GPU is nearly through
+// with what was queued (the AMD driver's does), and the next picture's commands were written only then: the GPU
+// stood idle for that long each picture, a fifth of the time in a race at render scale 4. Now they are written
+// meanwhile, and queued as soon as the call is back: never sooner, as the next back buffer is free only then.
+// With vsync on the presents wait for the screen: those stay on the caller's thread, or pictures would queue up.
+// GT4_PRESENT_THREAD=0: always there.
+//
+// The command lists go to the queue on the same thread, in order: handed over by the recorder they waited in the driver
+// for a Present still running (the pictures of a triple screen's first two views are not presented, and were
+// handed over meanwhile: a quarter of the recorder's time at render scale 4). GT4_SUBMIT_THREAD=0: by the recorder.
+struct QueueOp { ID3D12CommandList* list; UINT64 signal; bool present; UINT flags; };
+std::mutex g_presentMutex;
+std::condition_variable g_presentWake, g_presentDone;
+std::deque<QueueOp> g_queueOps;  // (the one being done is still in)
+unsigned g_presentsLeft = 0;
+void PresentThread()
+{
+    std::unique_lock lock(g_presentMutex);
+    for (;;)
+    {
+        g_presentWake.wait(lock, [] { return !g_queueOps.empty(); });
+        const QueueOp op = g_queueOps.front();
+        lock.unlock();
+        if (op.list)
+            g_p.queue->ExecuteCommandLists(1, &op.list);
+        if (op.signal)
+            g_p.queue->Signal(g_p.fence.Get(), op.signal);
+        if (op.present)
+            if (const HRESULT hr = g_p.swapChain->Present(0, op.flags); hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+                PresenterGpuFailure("presenting a picture", hr);
+        lock.lock();
+        g_queueOps.pop_front();
+        if (op.present)
+            g_presentsLeft--;
+        g_presentDone.notify_all();
+    }
+}
+bool PresentRunning()
+{
+    std::lock_guard lock(g_presentMutex);
+    return g_presentsLeft != 0;
+}
+// Until fewer than `most` presents are still to come back. (With the lists handed over in order on the presents' thread one
+// may wait while the next picture is written: its list goes to the queue only after that present. GT4_PRESENTS)
+void PresentWait(unsigned most)
+{
+    std::unique_lock lock(g_presentMutex);
+    g_presentDone.wait(lock, [most] { return g_presentsLeft < most; });
+}
+void QueueDrain() // until everything handed over is on the queue
+{
+    std::unique_lock lock(g_presentMutex);
+    g_presentDone.wait(lock, [] { return g_queueOps.empty(); });
+}
+void QueuePush(const QueueOp& op)
+{
+    static const bool started = (std::thread([] { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); PresentThread(); }).detach(), true);
+    (void)started;
+    std::lock_guard lock(g_presentMutex);
+    g_queueOps.push_back(op), g_presentsLeft += op.present;
+    g_presentWake.notify_one();
+}
+void PresentStart(UINT flags) { QueuePush({ nullptr, 0, true, flags }); }
+bool SubmitApart()
+{
+    static const bool on = !getenv("GT4_SUBMIT_THREAD") || atoi(getenv("GT4_SUBMIT_THREAD")) != 0;
+    return on;
+}
+
 void WaitIdle()
 {
     if (!g_p.queue)
         return;
+    QueueDrain();
     const UINT64 v = g_p.nextFence++;
     g_p.queue->Signal(g_p.fence.Get(), v);
     if (g_p.fence->GetCompletedValue() < v)
@@ -309,6 +404,65 @@ void CreateTargets()
         g_p.device->CreateRenderTargetView(g_p.backBuffers[i].Get(), nullptr, rtv);
         rtv.ptr += g_p.rtvStride;
     }
+    // the picture (tone mapping): 8-bit as the swap chain was, kept in RENDER_TARGET between pictures
+    g_p.picture.Reset();
+    if (g_p.final)
+    {
+        D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        rd.Width = g_p.width, rd.Height = g_p.height, rd.DepthOrArraySize = 1, rd.MipLevels = 1;
+        rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        rd.SampleDesc.Count = 1;
+        rd.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv{ DXGI_FORMAT_R8G8B8A8_UNORM, { 0, 0, 0, 1 } };
+        Check(g_p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_RENDER_TARGET, &cv, IID_PPV_ARGS(&g_p.picture)),
+            "picture");
+        g_p.device->CreateRenderTargetView(g_p.picture.Get(), nullptr, rtv); // (the heap's slot after the back buffers')
+    }
+}
+
+// HDR10 out (gt4.ini hdr): when the display the window is on is in Windows' HDR mode, the swap chain
+// becomes R10G10B10A2 in the PQ / Rec.2020 colour space and the display's peak is read (hdr_peak
+// overrides it). Else SDR, said in the log.
+void SetupHdr()
+{
+    const Settings& s = GetSettings();
+    g_p.final = s.tonemap || s.hdr;
+    g_p.hdr = false;
+    g_p.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    if (!s.hdr)
+        return;
+    ComPtr<IDXGIOutput> out;
+    ComPtr<IDXGIOutput6> out6;
+    DXGI_OUTPUT_DESC1 d{};
+    if (FAILED(g_p.swapChain->GetContainingOutput(&out)) || FAILED(out.As(&out6)) || FAILED(out6->GetDesc1(&d)))
+    {
+        Log("presenter: HDR: the display could not be asked: SDR");
+        return;
+    }
+    if (d.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+    {
+        Log("presenter: HDR: the display is not in HDR mode (turn on Use HDR in Windows' display settings): SDR with GT7 tone mapping");
+        return;
+    }
+    UINT support = 0;
+    g_p.format = DXGI_FORMAT_R10G10B10A2_UNORM;
+    for (auto& b : g_p.backBuffers)
+        b.Reset();
+    if (FAILED(g_p.swapChain->ResizeBuffers(kBuffers, g_p.width, g_p.height, g_p.format, g_p.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0)) ||
+        FAILED(g_p.swapChain->CheckColorSpaceSupport(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, &support)) ||
+        !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) || FAILED(g_p.swapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)))
+    {
+        Log("presenter: HDR: the swap chain would not take HDR10: SDR");
+        g_p.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g_p.swapChain->ResizeBuffers(kBuffers, g_p.width, g_p.height, g_p.format, g_p.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
+        return;
+    }
+    g_p.hdr = true;
+    g_p.peakNits = s.hdrPeak > 0 ? s.hdrPeak : d.MaxLuminance > 100 ? d.MaxLuminance : 1000.0f;
+    Log("presenter: HDR10 on: the display's peak %.0f nits (Windows says %.0f, max full frame %.0f), highlights %.1f", g_p.peakNits, d.MaxLuminance,
+        d.MaxFullFrameLuminance, s.hdrHighlights);
 }
 
 void Resize(UINT w, UINT h)
@@ -318,12 +472,37 @@ void Resize(UINT w, UINT h)
     WaitIdle();
     for (auto& b : g_p.backBuffers)
         b.Reset();
-    Check(g_p.swapChain->ResizeBuffers(kBuffers, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, g_p.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0),
+    Check(g_p.swapChain->ResizeBuffers(kBuffers, w, h, g_p.format, g_p.tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0),
         "ResizeBuffers");
     Event("window", "%ux%u%s", w, h, g_p.fullscreen ? ", fullscreen" : "");
     g_p.width = w, g_p.height = h;
     CreateTargets();
     Log("presenter: output %ux%u (%.3f:1)", w, h, double(w) / double(h));
+}
+
+// Triple screen (src/hal/triple.h) on three separate monitors: the row of monitors beside this one, at
+// its height (an AMD Eyefinity or NVIDIA Surround group is one monitor already)
+BOOL CALLBACK AddMonitor(HMONITOR, HDC, LPRECT r, LPARAM list)
+{
+    reinterpret_cast<std::vector<RECT>*>(list)->push_back(*r);
+    return TRUE;
+}
+RECT MonitorRow(RECT row)
+{
+    std::vector<RECT> all;
+    EnumDisplayMonitors(nullptr, nullptr, AddMonitor, LPARAM(&all));
+    for (bool grew = true; grew;)
+    {
+        grew = false;
+        for (const RECT& m : all)
+            if (m.top == row.top && m.bottom == row.bottom && (m.right == row.left || m.left == row.right))
+            {
+                row.left = std::min(row.left, m.left), row.right = std::max(row.right, m.right);
+                grew = true;
+            }
+    }
+    Log("presenter: triple screen: fullscreen over %ldx%ld at %ld,%ld", row.right - row.left, row.bottom - row.top, row.left, row.top);
+    return row;
 }
 
 // Borderless fullscreen over the window's current monitor (Alt+Enter toggles). No exclusive mode:
@@ -339,9 +518,11 @@ void SetFullscreen(bool on)
         GetWindowRect(g_p.window, &g_p.windowedRect);
         MONITORINFO mi{ sizeof(mi) };
         GetMonitorInfoW(MonitorFromWindow(g_p.window, MONITOR_DEFAULTTONEAREST), &mi);
+        RECT r = mi.rcMonitor;
+        if (GetSettings().triple.on)
+            r = MonitorRow(r);
         SetWindowLongW(g_p.window, GWL_STYLE, WS_POPUP | shown);
-        SetWindowPos(g_p.window, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
-            mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        SetWindowPos(g_p.window, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
     }
     else
     {
@@ -384,7 +565,30 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == VK_RETURN)
             return 0; // no beep on Alt+Enter
         break;
+    case WM_GETMINMAXINFO:
+        // a test run's window (GT4_RESOLUTION) may be larger than the desktop: a 7680x1440 triple on one screen
+        if (getenv("GT4_RESOLUTION"))
+        {
+            DefWindowProcW(hwnd, msg, wp, lp);
+            MINMAXINFO* mm = reinterpret_cast<MINMAXINFO*>(lp);
+            mm->ptMaxTrackSize = { 16384, 8192 };
+            return 0;
+        }
+        break;
     case WM_KEYDOWN:
+        if (wp == VK_F5 && !(lp & (1 << 30))) // the scene's lines: 2, 1.5, 1 in turn, kept in gt4.ini
+        {
+            float& v = GetSettings().sceneLines;
+            v = v > 1.75f ? 1.5f : v > 1.25f ? 1.0f : 2.0f;
+            Log("settings: scene lines %.1f (F5)", v);
+            SaveSceneLines();
+        }
+        if (wp == VK_F6 && !(lp & (1 << 30))) // sharper textures on and off, kept in gt4.ini
+        {
+            GetSettings().sharpTextures = !GetSettings().sharpTextures;
+            Log("settings: sharp textures %s (F6)", GetSettings().sharpTextures ? "on" : "off");
+            SaveSharpTextures();
+        }
         if (wp == VK_F9 && !(lp & (1 << 30))) // (not a repeat)
         {
             g_captures++;
@@ -525,7 +729,10 @@ bool PresenterInit()
                 dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
         }
     }
-    if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&g_p.device))))
+    // GT4_WARP=1: the software renderer (with GT4_D3D12_DEBUG=1: looking for a misuse without the GPU)
+    if (ComPtr<IDXGIAdapter> warp; getenv("GT4_WARP") && SUCCEEDED(g_p.factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))))
+        Log("presenter: WARP, the software renderer: %08lX", (unsigned long)D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_p.device)));
+    if (!g_p.device && FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&g_p.device))))
     {
         Check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&g_p.device)), "D3D12CreateDevice");
         Log("presenter: D3D12 device at feature level 11_0");
@@ -569,10 +776,16 @@ bool PresenterInit()
 
     D3D12_DESCRIPTOR_HEAP_DESC hd{};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-    hd.NumDescriptors = kBuffers;
+    hd.NumDescriptors = kBuffers + 1; // (and the picture's, tone mapping)
     Check(g_p.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_p.rtvHeap)), "CreateDescriptorHeap");
     g_p.rtvStride = g_p.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    SetupHdr();
     CreateTargets();
+    if (g_p.final)
+        Log("presenter: GT7 tone mapping on (%s), exposure %.2f, highlights %.2f, vibrance %.2f, wide gamut %.2f", g_p.hdr ? "HDR10" : "SDR",
+            s.tonemapExposure, g_p.hdr ? s.hdrHighlights : s.tonemapHighlights, s.vibrance, g_p.hdr ? s.wideGamut : 0.0f);
+    for (auto& a : g_p.extra)
+        Check(g_p.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "CreateCommandAllocator");
     for (auto& a : g_p.allocators)
         Check(g_p.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a)), "CreateCommandAllocator");
     Check(g_p.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_p.allocators[0].Get(), nullptr, IID_PPV_ARGS(&g_p.list)),
@@ -739,8 +952,9 @@ static const bool g_sections = getenv("GT4_GPU_SECTIONS") != nullptr;
 static ComPtr<ID3D12QueryHeap> g_marks;
 static ComPtr<ID3D12Resource> g_marksBack;
 static const uint64_t* g_marksMapped = nullptr;
-static uint32_t g_markTag[kBuffers][kMarks];
-static UINT g_markN[kBuffers], g_markDone[kBuffers];
+constexpr UINT kTimed = kBuffers + Presenter::kExtra; // (each allocator's pictures, the held ones' too)
+static uint32_t g_markTag[kTimed][kMarks];
+static UINT g_markN[kTimed], g_markDone[kTimed];
 static struct SectionSum { uint32_t tag; double ms; unsigned n; } g_sectionSum[256];
 static UINT g_sectionCount = 0;
 static unsigned g_sectionPictures = 0;
@@ -758,6 +972,51 @@ static void NotePresentGap(std::chrono::steady_clock::time_point t)
     last = t;
 }
 
+char g_phasePicture[512]; // (GT4_HITCH: this picture's phases so far, for its hitch line)
+void PhaseMark(const char* name)
+{
+    static const bool on = getenv("GT4_PROF") != nullptr, hitch = getenv("GT4_HITCH") != nullptr;
+    if (!on && !hitch)
+        return;
+    if (hitch)
+    {
+        static auto prev = std::chrono::steady_clock::now();
+        const auto t = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(t - prev).count();
+        prev = t;
+        if (!strcmp(name, "idle/other")) // (the picture starts)
+            g_phasePicture[0] = 0;
+        else if (ms >= 0.3 && strlen(g_phasePicture) < sizeof g_phasePicture - 40)
+            snprintf(g_phasePicture + strlen(g_phasePicture), 40, " %s %.1f", name, ms);
+        if (!on)
+            return;
+    }
+    struct Sum { const char* name; double ms; };
+    static Sum sums[24];
+    static int n = 0;
+    static auto last = std::chrono::steady_clock::now(), next = last + std::chrono::seconds(5);
+    const auto now = std::chrono::steady_clock::now();
+    int k = 0;
+    while (k < n && sums[k].name != name)
+        k++;
+    if (k == n && n < 24)
+        sums[n++] = { name, 0 };
+    if (k < 24)
+        sums[k].ms += std::chrono::duration<double, std::milli>(now - last).count();
+    last = now;
+    if (now < next)
+        return;
+    next = now + std::chrono::seconds(5);
+    std::string text;
+    for (int i = 0; i < n; i++)
+    {
+        char t[64];
+        snprintf(t, sizeof t, " %s %.0f,", sums[i].name, sums[i].ms);
+        text += t, sums[i].ms = 0;
+    }
+    Log("phases: ms in 5 s:%s", text.c_str());
+}
+
 void PresenterPaceLog()
 {
     unsigned n = 0, over = 0;
@@ -770,6 +1029,7 @@ void PresenterPaceLog()
     memset(g_gapBins, 0, sizeof g_gapBins);
 }
 
+static UINT g_timedIndex = 0; // (the picture being recorded: GpuTimeStart)
 void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices, uint32_t fbp, uint32_t tbp, uint32_t pipeline, uint32_t w, uint32_t h)
 {
     DrawNotes& f = g_drawNotes[g_frameIndex];
@@ -787,7 +1047,7 @@ void PresenterGpuMark(uint32_t tag)
 {
     if (!g_marks)
         return;
-    const UINT index = g_frameIndex, n = g_markN[index];
+    const UINT index = g_timedIndex, n = g_markN[index];
     if (n >= kMarks - 1)
         return;
     g_p.list->EndQuery(g_marks.Get(), D3D12_QUERY_TYPE_TIMESTAMP, index * kMarks + n);
@@ -878,6 +1138,7 @@ static void FrameLogWrite(UINT index, uint64_t gpuA, uint64_t gpuB)
 // the picture that last used buffer index (retired now): its GPU time; then this one's start
 static void GpuTimeStart(UINT index)
 {
+    g_timedIndex = index;
     if (!g_p.times)
     {
         static bool tried = false;
@@ -887,11 +1148,11 @@ static void GpuTimeStart(UINT index)
         UINT64 freq = 0;
         if (FAILED(g_p.queue->GetTimestampFrequency(&freq)) || !freq)
             return;
-        D3D12_QUERY_HEAP_DESC qd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kBuffers, 0 };
+        D3D12_QUERY_HEAP_DESC qd{ D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2 * kTimed, 0 };
         D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
         D3D12_RESOURCE_DESC rd{};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = 2 * kBuffers * sizeof(uint64_t);
+        rd.Width = 2 * kTimed * sizeof(uint64_t);
         rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
         rd.SampleDesc.Count = 1;
         rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -907,8 +1168,8 @@ static void GpuTimeStart(UINT index)
         g_p.tickMs = 1000.0 / double(freq);
         if (g_sections)
         {
-            qd.Count = kMarks * kBuffers;
-            rd.Width = UINT64(kMarks) * kBuffers * sizeof(uint64_t);
+            qd.Count = kMarks * kTimed;
+            rd.Width = UINT64(kMarks) * kTimed * sizeof(uint64_t);
             void* m = nullptr;
             if (SUCCEEDED(g_p.device->CreateQueryHeap(&qd, IID_PPV_ARGS(&g_marks))) &&
                 SUCCEEDED(g_p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_marksBack))) &&
@@ -976,6 +1237,27 @@ void PresenterGpuBusy(uint64_t& us, uint64_t& pictures)
     us = g_gpuBusyUs.load(std::memory_order_relaxed), pictures = g_gpuShown.load(std::memory_order_relaxed);
 }
 
+static bool g_lastHeld = false; // the last picture was held back (PresenterHoldPresent)
+static int g_curExtra = -1;      // the extra allocator this picture records with (-1: its back buffer's)
+
+// allocator a's own command list, open (the GPU is done with the allocator, so the list is long handed over)
+static void UseList(UINT at, ID3D12CommandAllocator* a)
+{
+    if (!g_p.lists[at])
+        Check(g_p.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a, nullptr, IID_PPV_ARGS(&g_p.lists[at])), "a command list");
+    else
+        g_p.lists[at]->Reset(a, nullptr);
+    g_p.list = g_p.lists[at];
+}
+
+// the next picture is drawn over the last (a triple screen's views, each into its part): not cleared. False: it is the window's
+// own buffer, another one each time
+static bool g_keepPicture = false;
+bool PresenterKeepPicture()
+{
+    return g_keepPicture = g_p.final;
+}
+
 ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
 {
     if (IsIconic(g_p.window))
@@ -983,26 +1265,46 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
         Sleep(16);
         return nullptr;
     }
-    const UINT index = g_p.swapChain->GetCurrentBackBufferIndex();
+    // (while the last present runs the chain still says its buffer: the next one is the one after)
+    const UINT index = PresentRunning() ? (g_frameIndex + (g_lastHeld ? 0 : 1)) % kBuffers : g_p.swapChain->GetCurrentBackBufferIndex();
     g_frameIndex = index;
-    const bool waits = g_p.fence->GetCompletedValue() < g_p.fenceValues[index];
-    g_frameWaitMs = 0;
-    g_gpuWaited.store(waits, std::memory_order_relaxed);
-    if (waits)
+    if (g_lastHeld)
     {
-        const auto t0 = std::chrono::steady_clock::now();
-        g_p.fence->SetEventOnCompletion(g_p.fenceValues[index], g_p.fenceEvent);
-        WaitForSingleObject(g_p.fenceEvent, INFINITE);
-        NotePaced(t0); // (the buffer was still queued for a refresh)
-        g_frameWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        g_waitMsSum += g_frameWaitMs;
+        // after a held picture (the same back buffer, nothing presented): an allocator of its own, no
+        // wait for the GPU, not timed
+        const UINT e = g_p.extraNext++ % Presenter::kExtra;
+        g_curExtra = int(e);
+        if (g_p.fence->GetCompletedValue() < g_p.extraFence[e])
+        {
+            g_p.fence->SetEventOnCompletion(g_p.extraFence[e], g_p.fenceEvent);
+            WaitForSingleObject(g_p.fenceEvent, INFINITE);
+        }
+        g_p.extra[e]->Reset();
+        UseList(kBuffers + e, g_p.extra[e].Get());
+        GpuTimeStart(kBuffers + e);
     }
-    g_p.allocators[index]->Reset();
-    g_p.list->Reset(g_p.allocators[index].Get(), nullptr);
-    g_drawNotes[index].n = 0;
-    if (g_drawAt)
-        g_drawAt[index * 2] = g_drawAt[index * 2 + 1] = 0; // (the GPU is done with this buffer's last picture)
-    GpuTimeStart(index);
+    else
+    {
+        g_curExtra = -1;
+        const bool waits = g_p.fence->GetCompletedValue() < g_p.fenceValues[index];
+        g_frameWaitMs = 0;
+        g_gpuWaited.store(waits, std::memory_order_relaxed);
+        if (waits)
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            g_p.fence->SetEventOnCompletion(g_p.fenceValues[index], g_p.fenceEvent);
+            WaitForSingleObject(g_p.fenceEvent, INFINITE);
+            NotePaced(t0); // (the buffer was still queued for a refresh)
+            g_frameWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            g_waitMsSum += g_frameWaitMs;
+        }
+        g_p.allocators[index]->Reset();
+        UseList(index, g_p.allocators[index].Get());
+        g_drawNotes[index].n = 0;
+        if (g_drawAt)
+            g_drawAt[index * 2] = g_drawAt[index * 2 + 1] = 0; // (the GPU is done with this buffer's last picture)
+        GpuTimeStart(index);
+    }
 
     D3D12_RESOURCE_BARRIER& barrier = g_backBarrier;
     barrier = {};
@@ -1011,16 +1313,24 @@ ID3D12GraphicsCommandList* PresenterBeginFrame(D3D12_CPU_DESCRIPTOR_HANDLE& rtv)
     barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    g_p.list->ResourceBarrier(1, &barrier);
+    if (!g_p.final) // (tone mapping: the picture is drawn; the back buffer only at the end, PresenterEndFrame)
+        g_p.list->ResourceBarrier(1, &barrier);
 
     rtv = g_p.rtvHeap->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += SIZE_T(index) * g_p.rtvStride;
+    rtv.ptr += SIZE_T(g_p.final ? kBuffers : index) * g_p.rtvStride;
     const float black[4] = { 0, 0, 0, 1 };
-    g_p.list->ClearRenderTargetView(rtv, black, 0, nullptr);
+    if (!std::exchange(g_keepPicture, false) || !g_p.final)
+        g_p.list->ClearRenderTargetView(rtv, black, 0, nullptr);
     return g_p.list.Get();
 }
 
-ID3D12Resource* PresenterBackBuffer() { return g_p.backBuffers[g_frameIndex].Get(); }
+ID3D12Resource* PresenterBackBuffer() { return g_p.final ? g_p.picture.Get() : g_p.backBuffers[g_frameIndex].Get(); }
+D3D12_CPU_DESCRIPTOR_HANDLE PresenterBackBufferRtv()
+{
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_p.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtv.ptr += SIZE_T(g_p.final ? kBuffers : g_frameIndex) * g_p.rtvStride;
+    return rtv;
+}
 
 static unsigned SimRefresh()
 {
@@ -1055,26 +1365,164 @@ unsigned PresenterPicturesPerFrame()
     return std::max(1u, unsigned(hz / 59.94 + 0.05));
 }
 
+static bool g_holdPresent = false;
+static const char* g_finalName = "final.png";
+static ComPtr<ID3D12Resource> g_finalShot; // GT4_SHOT_FINAL's readback
+static bool g_finalShotPending = false;
+void PresenterHoldPresent() { g_holdPresent = true; }
+
+static bool PresentApart() // (no vsync: Present has a thread of its own)
+{
+    static const bool apart = !getenv("GT4_PRESENT_THREAD") || atoi(getenv("GT4_PRESENT_THREAD")) != 0;
+    return apart && !SimRefresh() && !(GetSettings().vsync && IsWindowVisible(g_p.window) && !IsIconic(g_p.window));
+}
+
 void PresenterEndFrame()
 {
     D3D12_RESOURCE_BARRIER& barrier = g_backBarrier;
-    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-    g_p.list->ResourceBarrier(1, &barrier);
-    GpuTimeEnd(g_frameIndex);
+    if (g_p.final)
+    {
+        // a picture that is presented: the GT7 pass from the picture into the back buffer
+        if (!g_holdPresent)
+        {
+            D3D12_RESOURCE_BARRIER b[2] = { barrier, barrier };
+            b[0].Transition.pResource = g_p.picture.Get();
+            b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET, b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            g_p.list->ResourceBarrier(2, b); // (b[1]: the back buffer PRESENT to RENDER_TARGET)
+            D3D12_CPU_DESCRIPTOR_HANDLE back = g_p.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+            back.ptr += SIZE_T(g_frameIndex) * g_p.rtvStride;
+            TonemapTarget tt;
+            tt.hdr = g_p.hdr, tt.peakNits = g_p.peakNits, tt.format = g_p.format;
+            PresenterGpuMark(9999u << 16);
+            PhaseMark("before tonemap");
+            if (!TonemapDraw(g_p.device.Get(), g_p.list.Get(), g_p.picture.Get(), back, g_p.width, g_p.height, tt))
+            {
+                static bool told = false;
+                if (!std::exchange(told, true))
+                    Log("presenter: the tone mapping pass could not be made: the picture shown black");
+            }
+            // GT4_SHOT_FINAL=seconds (a test aid): the back buffer after the pass, once, to final.png
+            // (HDR10: its PQ signal, 10 bits a channel, cut to 8)
+            static double finalAt = getenv("GT4_SHOT_FINAL") ? atof(getenv("GT4_SHOT_FINAL")) : -1; // (a,b,..: more, to final2.png and on, up to 8)
+            static const auto startedAt = std::chrono::steady_clock::now();
+            if (static int shots = 0; finalAt >= 0 && !g_finalShot && shots < 8 && std::chrono::duration<double>(std::chrono::steady_clock::now() - startedAt).count() >= finalAt)
+            {
+                const UINT pitch = (g_p.width * 4 + 255) & ~255u;
+                D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+                D3D12_RESOURCE_DESC rd{};
+                rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+                rd.Width = UINT64(pitch) * g_p.height, rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+                rd.SampleDesc.Count = 1, rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+                if (SUCCEEDED(g_p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_finalShot))))
+                {
+                    D3D12_RESOURCE_BARRIER cb = b[1];
+                    cb.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET, cb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                    g_p.list->ResourceBarrier(1, &cb);
+                    D3D12_TEXTURE_COPY_LOCATION dst{ g_finalShot.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, src{ g_p.backBuffers[g_frameIndex].Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                    dst.PlacedFootprint.Footprint = { g_p.format, g_p.width, g_p.height, 1, pitch };
+                    src.SubresourceIndex = 0;
+                    g_p.list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                    std::swap(cb.Transition.StateBefore, cb.Transition.StateAfter);
+                    g_p.list->ResourceBarrier(1, &cb);
+                    g_finalShotPending = true;
+                    const char* next = getenv("GT4_SHOT_FINAL");
+                    for (int k = 0; k <= shots && next; k++)
+                        next = strchr(next + 1, ',');
+                    static const char* const kNames[8] = { "final.png", "final2.png", "final3.png", "final4.png", "final5.png", "final6.png", "final7.png", "final8.png" };
+                    g_finalName = kNames[shots], shots++, finalAt = next && shots < 8 ? atof(next + 1) : -1;
+                }
+            }
+            std::swap(b[0].Transition.StateBefore, b[0].Transition.StateAfter);
+            std::swap(b[1].Transition.StateBefore, b[1].Transition.StateAfter);
+            g_p.list->ResourceBarrier(2, b);
+        }
+    }
+    else
+    {
+        std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+        g_p.list->ResourceBarrier(1, &barrier);
+    }
+    GpuTimeEnd(g_curExtra < 0 ? g_frameIndex : kBuffers + UINT(g_curExtra));
+    PhaseMark("record-end");
     g_p.list->Close();
+    PhaseMark("close");
     ID3D12CommandList* lists[] = { g_p.list.Get() };
-    // GT4_TEST_GPU_LOSS=n: the device goes at the nth picture, which the GPU never starts (what a hang leaves in the
-    // log, without hanging the GPU)
-    static const unsigned lossAt = [] { const char* e = getenv("GT4_TEST_GPU_LOSS"); return e ? unsigned(atoi(e)) : 0u; }();
-    static unsigned pictures = 0;
-    const bool lose = lossAt && ++pictures == lossAt;
-    static ComPtr<ID3D12Fence> never;
-    if (lose && SUCCEEDED(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&never))))
-        g_p.queue->Wait(never.Get(), 1);
-    g_p.queue->ExecuteCommandLists(1, lists);
-    if (lose)
-        if (ComPtr<ID3D12Device5> d5; SUCCEEDED(g_p.device.As(&d5)))
-            d5->RemoveDevice();
+    if (!g_holdPresent || !g_p.final) // (this list draws on the next back buffer: free once the last present is back)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        static const unsigned most = getenv("GT4_PRESENTS") ? unsigned(std::clamp(atoi(getenv("GT4_PRESENTS")), 1, 2)) : 1; // (2: no faster)
+        PresentWait(SubmitApart() && PresentApart() && !MultiviewVr() ? most : 1);
+        NotePaced(t0);
+        PhaseMark("present-wait");
+    }
+    const bool apartNow = SubmitApart() && PresentApart();
+    if (apartNow)
+    {
+        QueuePush({ lists[0], 0, false, 0 });
+        if (g_finalShotPending || MultiviewVr())
+            QueueDrain(); // (the headset thread's copies come after it on the queue)
+    }
+    else
+    {
+        if (SubmitApart())
+            QueueDrain();
+        // GT4_TEST_GPU_LOSS=n: the device goes at the nth picture, which the GPU never starts (what a hang leaves in the
+        // log, without hanging the GPU)
+        static const unsigned lossAt = [] { const char* e = getenv("GT4_TEST_GPU_LOSS"); return e ? unsigned(atoi(e)) : 0u; }();
+        static unsigned pictures = 0;
+        const bool lose = lossAt && ++pictures == lossAt;
+        static ComPtr<ID3D12Fence> never;
+        if (lose && SUCCEEDED(g_p.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&never))))
+            g_p.queue->Wait(never.Get(), 1);
+        g_p.queue->ExecuteCommandLists(1, lists);
+        if (lose)
+            if (ComPtr<ID3D12Device5> d5; SUCCEEDED(g_p.device.As(&d5)))
+                d5->RemoveDevice();
+    }
+    const auto signal = [&](UINT64 v) { apartNow ? QueuePush({ nullptr, v, false, 0 }) : void(g_p.queue->Signal(g_p.fence.Get(), v)); };
+    PhaseMark("execute");
+    XrPublish(); // (VR: the headset thread may copy this picture's images from now on)
+    g_lastHeld = std::exchange(g_holdPresent, false);
+    if (g_finalShotPending)
+    {
+        g_finalShotPending = false;
+        WaitIdle();
+        void* m = nullptr;
+        if (SUCCEEDED(g_finalShot->Map(0, nullptr, &m)))
+        {
+            const UINT pitch = (g_p.width * 4 + 255) & ~255u;
+            std::vector<uint8_t> rgba(size_t(g_p.width) * g_p.height * 4);
+            for (UINT y = 0; y < g_p.height; y++)
+                for (UINT x = 0; x < g_p.width; x++)
+                {
+                    const uint8_t* s = static_cast<const uint8_t*>(m) + size_t(y) * pitch + x * 4;
+                    uint8_t* o = &rgba[(size_t(y) * g_p.width + x) * 4];
+                    if (g_p.format == DXGI_FORMAT_R10G10B10A2_UNORM)
+                    {
+                        uint32_t v;
+                        memcpy(&v, s, 4);
+                        o[0] = uint8_t((v >> 2) & 0xFF), o[1] = uint8_t((v >> 12) & 0xFF), o[2] = uint8_t((v >> 22) & 0xFF), o[3] = 255;
+                    }
+                    else
+                        o[0] = s[0], o[1] = s[1], o[2] = s[2], o[3] = 255;
+                }
+            g_finalShot->Unmap(0, nullptr), g_finalShot.Reset();
+            Log("presenter: wrote %s (%ux%u, %s)%s", g_finalName, g_p.width, g_p.height, g_p.hdr ? "HDR10 PQ signal" : "SDR", WritePng(g_finalName, g_p.width, g_p.height, rgba) ? "" : " FAILED");
+        }
+    }
+    if (g_lastHeld)
+    {
+        // the work only: the same back buffer is drawn again for the next picture
+        const UINT64 v = g_p.nextFence++;
+        signal(v);
+        if (g_curExtra >= 0)
+            g_p.extraFence[g_curExtra] = v;
+        else
+            g_p.fenceValues[g_frameIndex] = v;
+        return;
+    }
+    if (g_curExtra >= 0)
+        g_p.extraFence[g_curExtra] = g_p.nextFence; // (signalled below with the back buffer's)
 
     const Settings& s = GetSettings();
     // vsync only while the window shows: the system holds a hidden or minimized window's
@@ -1089,9 +1537,17 @@ void PresenterEndFrame()
         g_flog[g_frameIndex].waitMs = g_frameWaitMs;
         g_flogNext.on = false;
     }
-    if (const HRESULT phr = g_p.swapChain->Present(vsync ? 1 : 0, !vsync && g_p.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
-        phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET)
+    if (apartNow || PresentApart())
+    {
+        g_p.fenceValues[g_frameIndex] = g_p.nextFence++; // (the picture drawn; the buffer's turn is the present's to say)
+        signal(g_p.fenceValues[g_frameIndex]);
+        g_signalled.store(g_p.fenceValues[g_frameIndex], std::memory_order_release);
+        PresentStart(g_p.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    }
+    else if (const HRESULT phr = g_p.swapChain->Present(vsync ? 1 : 0, !vsync && g_p.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+             phr == DXGI_ERROR_DEVICE_REMOVED || phr == DXGI_ERROR_DEVICE_RESET)
         PresenterGpuFailure("presenting a picture", phr);
+    PhaseMark("present");
     struct Paced { std::chrono::steady_clock::time_point t0; ~Paced() { NotePaced(t0); } } paced{ presentT0 };
     if (!vsync && SimRefresh())
     {
@@ -1114,9 +1570,12 @@ void PresenterEndFrame()
         if (before > now)
             PreciseSleepUntil(before, 500);
     }
-    g_p.fenceValues[g_frameIndex] = g_p.nextFence++;
-    g_p.queue->Signal(g_p.fence.Get(), g_p.fenceValues[g_frameIndex]);
-    g_signalled.store(g_p.fenceValues[g_frameIndex], std::memory_order_release);
+    if (!(apartNow || PresentApart()))
+    {
+        g_p.fenceValues[g_frameIndex] = g_p.nextFence++;
+        g_p.queue->Signal(g_p.fence.Get(), g_p.fenceValues[g_frameIndex]);
+        g_signalled.store(g_p.fenceValues[g_frameIndex], std::memory_order_release);
+    }
 
     // FPS in the title bar, once a second
     {
@@ -1150,6 +1609,13 @@ void PresenterEndFrame()
 void PresenterWaitIdle() { WaitIdle(); }
 uint64_t PresenterLastFence() { return g_p.nextFence - 1; }
 bool PresenterFenceDone(uint64_t value) { return g_p.fence && g_p.fence->GetCompletedValue() >= value; }
+void PresenterWaitFence(uint64_t value)
+{
+    if (!g_p.fence || g_p.fence->GetCompletedValue() >= value)
+        return;
+    g_p.fence->SetEventOnCompletion(value, g_p.fenceEvent);
+    WaitForSingleObject(g_p.fenceEvent, INFINITE);
+}
 
 void PresenterDrawTestFrame(uint64_t frame)
 {

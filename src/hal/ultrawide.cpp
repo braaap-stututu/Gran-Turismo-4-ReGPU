@@ -11,6 +11,8 @@
 // The renderer then shows such frames across the whole window and squeezes back what is drawn over
 // the world (the HUD, the pause menu) by the same factor, into the middle 16:9.
 #include "ultrawide.h"
+#include "triple.h"
+#include "host/sslight.h"
 
 #include <atomic>
 #include <chrono>
@@ -33,7 +35,8 @@ int64_t Now() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std:
 float UltrawideSqueeze(uint32_t outW, uint32_t outH)
 {
     const Settings& s = GetSettings();
-    if (!s.ultrawide || s.aspect != AspectMode::Native || !outW || !outH)
+    // (triple screen: each screen is a 16:9 picture of its own, src/hal/triple.h)
+    if (!s.ultrawide || s.triple.on || s.aspect != AspectMode::Native || !outW || !outH)
         return 1.0f;
     const float window = float(outW) / float(outH);
     if (window <= 16.0f / 9.0f + 0.01f)
@@ -85,6 +88,7 @@ extern "C" int gt4_game_wide(void)
 // (D_006184F0).
 extern "C" void gt4_wide_projection(float* p, int gameWide)
 {
+    MultiviewMonoPass(); // (a race pass outside the triple screen / VR views' steps)
     if (g_gameWide.exchange(gameWide ? 1 : 0, std::memory_order_relaxed) != (gameWide ? 1 : 0))
         Log("ultrawide: GT4's widescreen option %s", gameWide ? "on (16:9)" : "off (4:3)");
     uint32_t ow, oh;
@@ -94,9 +98,11 @@ extern "C" void gt4_wide_projection(float* p, int gameWide)
     if (!told && k < 1.0f)
         told = true, Log("ultrawide: window %ux%u: the race's view widened, its horizontal focal length times %.4f", ow, oh, k);
     g_squeeze.store(k, std::memory_order_relaxed);
+    if (k < 1.0f)
+        p[0] *= k, p[4] *= k;
+    SsLightCameraFromMatrix(-1, p); // (screen-space lighting: the race camera)
     if (k >= 1.0f)
         return;
-    p[0] *= k, p[4] *= k;
     g_at.store(Now(), std::memory_order_relaxed);
 }
 

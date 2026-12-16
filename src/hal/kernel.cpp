@@ -28,6 +28,8 @@ extern "C" void gt4_fpe_thread_init();
 #include <deque>
 #include <cstdio>
 #include <map>
+#include <array>
+#include "gif.h"
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -81,6 +83,7 @@ struct Thread
     int stackSize = 0;
     int waitType = kWaitNone, waitId = 0;
     int wakeups = 0;
+    int wokeBy = -1; // (GT4_PROF: what woke it last: an INTC cause, 100 + a DMA channel, 200 an alarm, 1000 + a thread)
     bool suspended = false;
     bool semaDeleted = false; // woken because the semaphore it waited on was deleted
     HANDLE event = nullptr; // set when this thread becomes g_current
@@ -132,6 +135,7 @@ int g_nextThread = 1, g_nextSema = 1, g_nextHandler = 1, g_nextAlarm = 1;
 int g_current = 0;           // the EE thread allowed to run, 0 when the CPU is idle
 bool g_dispatchDisabled = false;
 bool g_inHandler = false;    // inside an interrupt handler chain: no switching
+int g_handlerTag = -1;       // (GT4_PROF) which: an INTC cause, 100 + a DMA channel, 200 an alarm, 300 SIF
 bool g_needResched = false;
 uint32_t g_pendingIntc = 0;  // causes raised while a thread was running
 uint32_t g_pendingDmac = 0;  // DMA channels completed, handlers not run yet
@@ -245,11 +249,32 @@ void Reschedule(int self)
         static const bool schedLog = getenv("GT4_SCHED_LOG") != nullptr;
         if (schedLog) Log("sched: thread %d waits (current %d, depth %d)", self, g_current, depth);
         UnlockAll(depth);
+        static const bool prof = getenv("GT4_PROF") != nullptr;
+        int why = me->status * 16 + me->waitType;
+        const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         static const double waitLog = getenv("GT4_EE_WAITS") ? atof(getenv("GT4_EE_WAITS")) : 0.0;
         const auto w0 = std::chrono::steady_clock::now();
         const int waitType = me->waitType, waitId = me->waitId;
         WaitForSingleObject(me->event, INFINITE);
+        const double waited = prof ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() : 0.0;
         RelockAll(depth);
+        if (prof)
+        {
+            if (why == kWait * 16 + kWaitSleep)
+                why += 256 * (me->wokeBy + 2), me->wokeBy = -1;
+            // what held each thread up (under the kernel's lock): (thread, its state and why, who runs now)
+            static std::map<std::array<int, 2>, std::pair<double, int>> sum;
+            static ULONGLONG next = GetTickCount64() + 5000;
+            auto& s = sum[{ self, why }];
+            s.first += waited, s.second++;
+            if (GetTickCount64() > next)
+            {
+                for (auto& [k, v] : sum)
+                    if (v.second > 100 && v.first > 20)
+                        Log("threadwait: thread %d status %d wait %d (woken by %d): %.0f ms, %d times", k[0], (k[1] & 255) / 16, k[1] % 16, k[1] / 256 - 2, v.first, v.second);
+                sum.clear(), next = GetTickCount64() + 5000;
+            }
+        }
         // GT4_EE_WAITS=ms (test): the game threads' waits that long or longer, what for and who asked
         if (waitLog > 0)
             if (const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count(); ms >= waitLog)
@@ -305,10 +330,12 @@ void RunHandlers(uint32_t causes)
         for (const Handler& h : list)
             if (h.cause == cause && h.enabled)
             {
+                g_handlerTag = cause;
                 GT4_CALL_HANDLER(h.func, cause, h.arg, 0);
             }
     }
     g_inHandler = was;
+    hal::DmacNudge(); // (VIF1's interrupt handler resumes it: FBRST.STC)
 }
 
 void RunDmacHandlers(uint32_t channels)
@@ -326,10 +353,12 @@ void RunDmacHandlers(uint32_t channels)
         for (const Handler& h : list)
             if (h.cause == ch && h.enabled)
             {
+                g_handlerTag = 100 + ch;
                 GT4_CALL_HANDLER(h.func, ch, h.arg, 0);
             }
     }
     g_inHandler = was;
+    hal::DmacNudge(); // (a handler may have started a transfer: VIF1's readback steps, the GIF's restart)
 }
 
 void RunSifCallbacks()
@@ -356,6 +385,7 @@ void RunAlarms()
             g_alarms.erase(g_alarms.begin() + i);
             const bool was = g_inHandler;
             g_inHandler = true;
+            g_handlerTag = 200;
             GT4_CALL_ALARM(a.func, a.id, a.time, a.arg);
             g_inHandler = was;
             i = 0;
@@ -882,7 +912,7 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
             return -1;
         Thread& t = it->second;
         if (t.status == kWait && t.waitType == kWaitSleep)
-            Wake(t);
+            t.wokeBy = g_inHandler ? g_handlerTag : me ? 1000 + me->id : -2, Wake(t);
         else
             t.wakeups++;
         if (!isr && me)
@@ -988,7 +1018,27 @@ int Dispatch(int n, int a0, int a1, int a2, int a3)
         }
         it->second.waiters.push_back(me->id);
         me->semaDeleted = false;
-        Block(*me, kWaitSema, a0);
+        {
+            // GT4_PROF: what each semaphore held each thread up for
+            static const bool prof = getenv("GT4_PROF") != nullptr;
+            const auto t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            Block(*me, kWaitSema, a0);
+            if (prof)
+            {
+                static std::map<std::pair<int, int>, std::pair<double, int>> sum;
+                static auto since = t0;
+                const auto now = std::chrono::steady_clock::now();
+                auto& s = sum[{ me->id, a0 }];
+                s.first += std::chrono::duration<double, std::milli>(now - t0).count(), s.second++;
+                if (now - since > std::chrono::seconds(5))
+                {
+                    for (auto& [k, v] : sum)
+                        if (v.first > 50)
+                            Log("semawait: thread %d semaphore %d: %.0f ms, %d times; VIF1 stalls %u, %.0f ms in all so far", k.first, k.second, v.first, v.second, hal::g_vifStalls.load(), double(hal::g_vifStall.load()) / 10000.0);
+                    sum.clear(), since = now;
+                }
+            }
+        }
         return me->semaDeleted ? -1 : a0; // (its number may be another semaphore's by now)
     }
     case 0x45: // PollSema
@@ -1150,6 +1200,10 @@ extern "C" void gt4_sif_complete(uint32_t fn, uint32_t arg)
     g_sifDone.emplace_back(fn, arg);
 }
 
+#if !GT4_SPECII
+extern "C" int func_004AB548(void);   // the game's VIF1 interrupt handler
+extern "C" int func_004AB6D8(int ch); // and its DMA channel one (src/game/runtime/gfx_dma.c)
+#endif
 // The interrupts a picture's display list stops for: VIF1's (a texture comes next), the GS's and the
 // transfers' ends of VIF1 and the GIF. A race picture has some 170 such stops. With the CPU idle the
 // raising thread runs the handler at once, but a game thread that was computing took them at its next
@@ -1184,9 +1238,53 @@ extern "C" void gt4_irq_take(void)
 
 namespace hal
 {
+namespace
+{
+// GT4 streams a picture's textures in step with its VIF1 drawing: some 100 times a picture one of the two
+// chains stops at a tag and raises an interrupt, whose handler counts it (three counters of the graphics
+// library's at 0x70002066) and lets the one or the other go on. On the EE that breaks into whatever runs;
+// here a handler waits for the running thread's next kernel call, and VIF1 stood still for 16 us each time,
+// 70% of an uncapped race. Those two handlers touch nothing but the counters and the DMA registers (the
+// counters are reset only with both chains stopped, func_004A11F8), so the thread that raises them runs
+// them at once, whatever the game's thread does. GT4_IRQ_DIRECT=0: as before.
+bool DirectIrq()
+{
+#if GT4_SPECII
+    return false;
+#else
+    static const int on = getenv("GT4_IRQ_DIRECT") ? atoi(getenv("GT4_IRQ_DIRECT")) : 1; // (2: every other second, tests)
+    return on && !g_inHandler && (on != 2 || (int(GameSeconds()) & 1));
+#endif
+}
+bool OnlyHandler(const std::vector<Handler>& list, int cause, uint32_t func)
+{
+    int n = 0;
+    for (const Handler& h : list)
+        if (h.cause == cause && h.enabled)
+        {
+            if (h.func != func)
+                return false;
+            n++;
+        }
+    return n == 1;
+}
+}
 void RaiseDmac(int channel)
 {
     KLock lock;
+#if !GT4_SPECII
+    if (channel == 2 && !(g_pendingDmac & 4) && DirectIrq())
+    {
+        // the GIF's chain stopped at a tag with its IRQ bit, not at its end: the counting case
+        const uint32_t t = *reinterpret_cast<volatile uint32_t*>(uintptr_t(0x1000A000)), id = t >> 28 & 7;
+        if ((t >> 2 & 3) == 1 && id != 7 && !(id == 6 && (t >> 4 & 3)) && (t & 0x80000000u) && ((g_dmacMask | (DmacStatus() >> 16)) & 4) &&
+            OnlyHandler(g_dmac, 2, uint32_t(uintptr_t(&func_004AB6D8))))
+        {
+            func_004AB6D8(2);
+            return;
+        }
+    }
+#endif
     g_pendingDmac |= 1u << channel;
     if (g_current == 0 && g_irqPoll && !g_inHandler && (kGfxDmac >> channel & 1))
     {
@@ -1254,6 +1352,14 @@ void KernelPoll()
 void RaiseIntc(int cause)
 {
     KLock lock;
+#if !GT4_SPECII
+    if (cause == kIntcVif1 && !(g_pendingIntc & (1u << kIntcVif1)) && (g_intcMask & (1u << kIntcVif1)) && DirectIrq() &&
+        OnlyHandler(g_intc, kIntcVif1, uint32_t(uintptr_t(&func_004AB548))))
+    {
+        func_004AB548();
+        return;
+    }
+#endif
     g_pendingIntc |= 1u << cause;
     if (g_current != 0)
     {
