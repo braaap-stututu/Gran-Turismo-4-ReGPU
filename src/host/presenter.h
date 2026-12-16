@@ -48,6 +48,9 @@ bool PresenterGpuBound();
 // GT4_GPU_SECTIONS: a GPU timestamp tagged (source line << 16 | target), summed to the next one
 void PresenterGpuMark(uint32_t tag);
 void PresenterGpuSectionsLog();
+// Around any other command (a copy, a clear, a barrier), after a GPU hang only: the GPU notes it as it does a draw.
+void PresenterOp(int line);
+void PresenterOpDone();
 // list->DrawInstanced(vertices, 1, 0, 0), noted for the log a GPU hang leaves (LogDred): the caller's line and
 // what tells the draw apart (the GS renderer's: frame buffer, texture, pipeline, size in pixels)
 void PresenterDraw(ID3D12GraphicsCommandList* list, int line, uint32_t vertices, uint32_t fbp = 0, uint32_t tbp = 0, uint32_t pipeline = 0, uint32_t w = 0,

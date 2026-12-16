@@ -1925,10 +1925,12 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
     // A renderer still starting (GsRendererAlive: ~1.5 s with no shader cache) counts as drawing:
     // the boot's frames merged unheld until it took its first, 1.8M primitives in 80 frames, and
     // the doubled array ran out of the 32-bit address space (bad_alloc, 1 cold boot in 3).
+    // (GT4_D3D12_DEBUG=2, GPU-based validation: one picture can take longer than that)
+    static const std::chrono::seconds patience(getenv("GT4_D3D12_DEBUG") && atoi(getenv("GT4_D3D12_DEBUG")) == 2 ? 300 : 10);
     if (g_haveDone && g_doneFrames >= 4)
     {
         GsBusyPause();
-        while (g_haveDone && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < std::chrono::seconds(10))
+        while (g_haveDone && std::chrono::steady_clock::now() - std::max(g_lastTake, g_rendererAlive) < patience)
             g_frameTaken.wait_for(lock, std::chrono::milliseconds(500), [] { return !g_haveDone; });
         GsBusyResume();
     }
