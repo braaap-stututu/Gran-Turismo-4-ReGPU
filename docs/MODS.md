@@ -121,8 +121,12 @@ A car is based on one of the disc's, its `donor`, and takes from it whatever its
 | `mod.ini` | `priority`, and `discs`: a mod for other discs than SCUS-97328 is left out |
 | `files/…` | Replacements for the disc's own files, in GT4's folders |
 
-Models are simplified to what GT4 can draw, so a car looks plainer in a race than in its `.glb`. A very detailed one
-loses more.
+With a car mod installed, the game gets more memory than a PS2 has, so cars keep their models' triangles: up to 40,000,
+if the car's file stays under 2 MB in a race and 2.5 MB in the menus. Bigger ones are simplified until they fit. Textures
+are reduced to 256 pixels a side in a race and 512 in the menus.
+
+Paints with "metallic", "silver", "pearl" or "mica" in their name are lit as GT4 lights its own metallic paints. A
+`[material.<name>]` section with `diffuse`, `specular` or `shininess` overrides that.
 
 ### What isn't supported yet
 

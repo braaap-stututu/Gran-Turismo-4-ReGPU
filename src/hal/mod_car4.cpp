@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -149,11 +150,14 @@ struct Part // strips of one material
 {
     int texture, material;
     const Mesh* mesh;
+    float reflection = 0.5f; // of the Reflect pass: how much of it shows
 };
 
 void Unpack(Bytes& b, uint32_t command, uint32_t to, uint32_t n, bool plain) { Add(b, to | (plain ? 0xC000u : 0x8000u) | n << 16 | command << 24); }
 
-Bytes MakeShape(const std::vector<Part>& parts, Pass pass, float scale)
+// whole: 32 bit floats, as the disc's menu cars have. The packed kind's two passes come out at slightly different depths,
+// which a showroom's close cars show as patches with no reflection.
+Bytes MakeShape(const std::vector<Part>& parts, Pass pass, float scale, bool whole = false)
 {
     struct Packet
     {
@@ -175,15 +179,19 @@ Bytes MakeShape(const std::vector<Part>& parts, Pass pass, float scale)
             Unpack(d, 0x68, 0xC0, 1, true);
             Add<uint32_t>(d, n | 0x8000), Add<uint32_t>(d, 0x303E4000), Add<uint32_t>(d, 0x412);
             Add<uint32_t>(d, 0x05000000);
-            Unpack(d, 0x69, 0, n, false);
+            Unpack(d, whole ? 0x68 : 0x69, 0, n, whole);
             for (const Vertex& x : v)
-                for (float p : x.p) Add(d, int16_t(std::lround(std::clamp(p / scale, -32767.0f, 32767.0f))));
+                for (float p : x.p)
+                    if (whole) Add(d, p);
+                    else Add(d, int16_t(std::lround(std::clamp(p / scale, -32767.0f, 32767.0f))));
             Align(d, 4);
             Add<uint32_t>(d, 0x05000000);
             const auto normals = [&](uint32_t to) {
-                Unpack(d, 0x6A, to, n, false);
+                Unpack(d, whole ? 0x68 : 0x6A, to, n, whole);
                 for (const Vertex& x : v)
-                    for (float p : x.n) Add(d, int8_t(std::lround(std::clamp(p * 127, -127.0f, 127.0f))));
+                    for (float p : x.n)
+                        if (whole) Add(d, p);
+                        else Add(d, int8_t(std::lround(std::clamp(p * 127, -127.0f, 127.0f))));
                 Align(d, 4);
                 Add<uint32_t>(d, 0x05000000);
             };
@@ -194,16 +202,18 @@ Bytes MakeShape(const std::vector<Part>& parts, Pass pass, float scale)
                 float low[2] = { 1e9f, 1e9f };
                 for (const Vertex& x : v)
                     for (int k = 0; k < 2; k++) low[k] = std::min(low[k], x.uv[k]);
-                Unpack(d, 0x65, 0x40, n, false);
+                Unpack(d, whole ? 0x64 : 0x65, 0x40, n, whole);
                 for (const Vertex& x : v)
                     for (int k = 0; k < 2; k++)
-                        Add(d, int16_t(std::lround(std::clamp((x.uv[k] - std::floor(low[k])) * 4096, -32767.0f, 32767.0f))));
+                        if (const float t = x.uv[k] - std::floor(low[k]); whole) Add(d, t);
+                        else Add(d, int16_t(std::lround(std::clamp(t * 4096, -32767.0f, 32767.0f))));
                 Add<uint32_t>(d, 0x05000000);
             }
             else
             {
                 Unpack(d, 0x6E, 0x80, n, true);
-                for (uint32_t i = 0; i < n; i++) Add<uint32_t>(d, 0x80404040);
+                const uint32_t weight = uint32_t(std::lround(std::clamp(part.reflection, 0.0f, 1.0f) * 128)); // 128: all
+                for (uint32_t i = 0; i < n; i++) Add<uint32_t>(d, 0x80000000 | weight * 0x010101);
                 Add<uint32_t>(d, 0x05000000);
                 normals(0x40);
             }
@@ -236,8 +246,8 @@ Bytes MakeShape(const std::vector<Part>& parts, Pass pass, float scale)
         flush();
     }
     Bytes b(16);
-    Set(b, 4, scale);
-    Set<uint16_t>(b, 8, pass == Pass::Lit ? 0x40A1 : 0x40C2);
+    Set(b, 4, whole ? 0.0f : scale);
+    Set<uint16_t>(b, 8, (pass == Pass::Lit ? 0x4001 : 0x4002) | (whole ? 0 : pass == Pass::Lit ? 0xA0 : 0xC0));
     Set<uint16_t>(b, 10, uint16_t(packets.size()));
     Set<uint16_t>(b, 12, uint16_t(vertices)), Set<uint16_t>(b, 14, uint16_t(triangles));
     b.resize(16 + packets.size() * 8);
@@ -664,6 +674,7 @@ struct Build
 struct Kind
 {
     bool paint = false, glass = false, reflects = false, brake = false, tail = false, head = false;
+    float reflection = 0.5f;
 };
 Kind KindOf(const Material& m)
 {
@@ -676,6 +687,7 @@ Kind KindOf(const Material& m)
     k.brake = has({ "brake" }), k.tail = !k.brake && has({ "tail" });
     k.head = !k.brake && !k.tail && !k.glass && has({ "head", "lamp", "light" });
     k.reflects = k.paint || k.glass || has({ "chrome", "metal" });
+    if (!k.paint && !k.glass) k.reflection = 0.3f; // as most of the disc's cars have it, by GT4 Revisited's count
     return k;
 }
 
@@ -685,7 +697,9 @@ struct Palette
     std::vector<Texture> textures;
     std::vector<int> of; // by material
 };
-Palette MakePalette(const Model& model, uint32_t blocks, uint32_t side)
+// shiny: the opaque materials with a Reflect pass over them, by material. Such a pixel's alpha is 0x7F: the pass only
+// draws where it is under 0x80 and leaves 0x80, so that layers of a body on the same spot reflect once.
+Palette MakePalette(const Model& model, uint32_t blocks, uint32_t side, const std::vector<char>& shiny = {})
 {
     Palette out;
     std::vector<size_t> triangles(model.images.size());
@@ -726,8 +740,9 @@ Palette MakePalette(const Model& model, uint32_t blocks, uint32_t side)
         if (!used[i]) continue;
         const Material& m = model.materials[i];
         // opaque ones take no alpha from the picture: where it has any, a copy of the colours without
-        const int alpha = m.alpha == Material::Opaque ? -1 : m.alpha == Material::Mask ? 255 : int(std::lround(m.color[3] * 255));
-        if (m.image < 0 && alpha < 0) continue;
+        const bool shines = i < shiny.size() && shiny[i];
+        const int alpha = m.alpha == Material::Opaque ? (shines ? -2 : -1) : m.alpha == Material::Mask ? (shines ? 253 : 255) : int(std::lround(m.color[3] * 255));
+        if (m.image < 0 && alpha == -1) continue;
         const auto [it, fresh] = made.emplace(std::make_pair(m.image, alpha), int(out.textures.size()));
         out.of[i] = it->second;
         if (!fresh) continue;
@@ -744,7 +759,7 @@ Palette MakePalette(const Model& model, uint32_t blocks, uint32_t side)
             first[m.image] = it->second;
         }
         if (alpha < 0)
-            for (auto& c : t.image.palette) c[3] = 255;
+            for (auto& c : t.image.palette) c[3] = alpha == -2 ? 253 : 255; // 0x7F or 0x80 of the GS
         else
             t.alpha = alpha / 255.0f;
         out.textures.push_back(std::move(t));
@@ -825,12 +840,11 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
     if (!(reach > 0.1f && reach < 50))
         return fail("the model's size isn't a car's: it should be in metres");
     const float scale = reach / 32700;
-    const Palette palette = MakePalette(model, options.menu ? 900 : 600, options.menu ? 512 : 256);
 
     Build build{ set };
-    build.sets.push_back(MakeTextures(palette.textures));
     const uint32_t textures = set.sets;
     std::vector<Kind> kinds;
+    std::vector<std::function<std::array<float, 17>(const BodyOptions::Paint*)>> looks; // each material's, in a paint
     // materials: each one's colour, then the lit lamps'
     std::vector<int> plain, lit(model.materials.size(), -1);
     for (const Material& m : model.materials)
@@ -841,33 +855,30 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
         for (char& c : name) c = char(tolower((unsigned char)c));
         for (const MaterialSettings& s : options.materials)
             if (name.find(s.name) != std::string::npos && (!own || s.name.size() > own->name.size())) own = &s;
-        if (own && own->reflection) k.reflects = *own->reflection > 0.01f;
+        if (own && own->reflection) k.reflects = *own->reflection > 0.01f, k.reflection = *own->reflection;
         kinds.push_back(k);
-        std::array<float, 17> a{};
-        std::array<float, 3> c{ m.color[0], m.color[1], m.color[2] };
-        if (k.paint && !options.paints.empty())
-            for (int i = 0; i < 3; i++) c[i] = options.paints[0][i] / 255.0f;
-        const float dark = k.brake || k.tail ? 0.6f : 1;
-        for (int i = 0; i < 4; i++)
-            a[i] = a[4 + i] = i < 3 ? c[i] * dark : 1;
-        if (k.reflects)
-        {
-            for (int i = 8; i < 11; i++) a[i] = k.glass ? 1.0f : 0.5f;
-            a[16] = 8;
-        }
-        if (own)
-        {
+        const auto look = [k, own, c = std::array<float, 3>{ m.color[0], m.color[1], m.color[2] }](const BodyOptions::Paint* paint) mutable {
+            std::array<float, 17> a{};
+            if (k.paint && paint)
+                for (size_t i = 0; i < 3; i++) c[i] = paint->rgb[i] / 255.0f;
+            // the disc's cars have their colours in the texture, which the highlight goes through as well: here it takes
+            // the colour too. Only paint has one; the disc's metallic paints take half the direct light and have more of it.
+            const bool metallic = k.paint && paint && paint->metallic;
+            const float dark = k.brake || k.tail ? 0.6f : 1;
             for (size_t i = 0; i < 3; i++)
             {
-                if (own->ambient) a[i] *= (*own->ambient)[i];
-                if (own->diffuse) a[4 + i] *= (*own->diffuse)[i];
-                if (own->specular) a[8 + i] = (*own->specular)[i];
-                if (own->emission) a[12 + i] = (*own->emission)[i];
+                a[i] = c[i] * dark * (own && own->ambient ? (*own->ambient)[i] : 1);
+                a[4 + i] = c[i] * dark * (own && own->diffuse ? (*own->diffuse)[i] : metallic ? 0.5f : 1);
+                a[8 + i] = c[i] * (own && own->specular ? (*own->specular)[i] : metallic ? 1.5f : k.paint ? 1.0f : 0.0f);
+                if (own && own->emission) a[12 + i] = (*own->emission)[i];
             }
-            if (own->shininess) a[16] = *own->shininess;
-        }
+            a[3] = a[7] = 1;
+            a[16] = own && own->shininess ? *own->shininess : metallic ? 16.0f : k.paint ? 8.0f : 0.0f;
+            return a;
+        };
+        looks.push_back(look);
         plain.push_back(int(set.materials + build.materials.size()));
-        build.materials.push_back(a);
+        build.materials.push_back(looks.back()(options.paints.empty() ? nullptr : &options.paints[0]));
     }
     for (size_t i = 0; i < model.materials.size(); i++)
         if (kinds[i].brake || kinds[i].tail || kinds[i].head)
@@ -878,6 +889,11 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
             build.materials.push_back(a);
         }
 
+    std::vector<char> shiny;
+    for (const Kind& k : kinds) shiny.push_back(k.reflects && !k.glass);
+    const Palette palette = MakePalette(model, options.menu ? 900 : 600, options.menu ? 512 : 256, shiny);
+    build.sets.push_back(MakeTextures(palette.textures));
+
     // three levels, the mod's own where it has them
     size_t all = 0;
     for (const Mesh& m : model.meshes) all += m.level == 0 ? m.indices.size() / 3 : 0;
@@ -886,7 +902,9 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
     {
         Build tryThis = build;
         const int levels = options.menu ? 1 : 3;
-        const size_t targets[3] = { options.menu ? 24000u : 12000u, 3000, 700 };
+        // the PS2's memory: what the disc's cars have about twice over; else all of a sane model (a shape counts
+        // its vertices in 16 bits), and more of it further off
+        const size_t targets[3] = { options.roomy ? 40000u : options.menu ? 24000u : 12000u, options.roomy ? 9000u : 3000u, options.roomy ? 2000u : 700u };
         std::vector<Bytes> bodies;
         for (int level = 0; level < levels; level++)
         {
@@ -906,7 +924,7 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
                 if (m.indices.empty()) continue;
                 const size_t i = size_t(m.material);
                 const Kind& k = kinds[i];
-                const Part p{ palette.of[i], plain[i], &m }, on{ palette.of[i], lit[i], &m };
+                const Part p{ palette.of[i], plain[i], &m, k.reflection }, on{ palette.of[i], lit[i], &m };
                 if (k.brake) off[Brake].push_back(p), parts[Brake].push_back(on);
                 else if (k.tail) off[Tail].push_back(p), parts[Tail].push_back(on);
                 else if (k.head) off[Head].push_back(p), parts[Head].push_back(on);
@@ -914,7 +932,7 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
                 if (k.reflects && level < 2) (k.glass ? parts[GlassShine] : parts[Shine]).push_back(p);
             }
             const auto shape = [&](const std::vector<Part>& p, Pass pass) {
-                tryThis.shapes.push_back(MakeShape(p, pass, scale));
+                tryThis.shapes.push_back(MakeShape(p, pass, scale, options.menu));
                 return set.shapes + uint32_t(tryThis.shapes.size()) - 1;
             };
             Bytes b;
@@ -950,7 +968,13 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
             lamp(0, 2, 1, off[Brake], parts[Brake]);
             lamp(7, 2, 1, off[Tail], parts[Tail]);
             lamp(7, 2, 1, off[Head], parts[Head]);
-            if (!parts[Shine].empty()) shine(), Draw(b, shape(parts[Shine], Pass::Reflect)), opaque();
+            if (!parts[Shine].empty())
+            {
+                shine();
+                Add(b, { 0x1D, 0x1F, 2 }); // only where the alpha is under 0x80
+                Draw(b, shape(parts[Shine], Pass::Reflect));
+                Add(b, { 0x1E, 0x1F, 5 }), opaque();
+            }
             if (!parts[Glass].empty())
             {
                 Add(b, { 0x1B, 0x1C, 6, 0x20, 0x20, 0x44, 0, 0x25, 0x24, 0, 0, 0, 0xFF, 0x23 }), texturesOn();
@@ -991,8 +1015,9 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
         pat.assign({ 'P', 'a', 't', '0' });
         pat.resize(0x20);
         std::vector<uint32_t> targets_;
+        std::vector<size_t> which;
         for (size_t i = 0; i < model.materials.size(); i++)
-            if (kinds[i].paint) targets_.push_back(tryThis.materialAt[size_t(plain[i]) - set.materials]);
+            if (kinds[i].paint) which.push_back(i), targets_.push_back(tryThis.materialAt[size_t(plain[i]) - set.materials]);
         const size_t count = std::max<size_t>(1, options.paints.size());
         const size_t each = options.paints.empty() ? 0 : targets_.size();
         Set<uint16_t>(pat, 0x10, uint16_t(count)), Set<uint16_t>(pat, 0x12, uint16_t(each));
@@ -1001,9 +1026,8 @@ Bytes MakeCar(const Bytes& donor, const Model& source, const BodyOptions& option
             for (size_t t = 0; t < each; t++)
             {
                 Set<uint32_t>(pat, 0x20 + (p * each + t) * 4, uint32_t(pat.size()));
-                Add<uint32_t>(pat, targets_[t]), Add<uint32_t>(pat, 32);
-                for (int twice = 0; twice < 2; twice++)
-                    for (int k = 0; k < 4; k++) Add(pat, k < 3 ? options.paints[p][size_t(k)] / 255.0f : 1.0f);
+                Add<uint32_t>(pat, targets_[t]), Add<uint32_t>(pat, 68);
+                for (float f : looks[which[t]](&options.paints[p])) Add(pat, f);
             }
         Align(pat, 64);
 
@@ -1090,7 +1114,7 @@ Bytes MakeWheelOf(const Bytes& donor, const Model& source, double shrink, bool& 
     Build build{ set };
     build.sets.push_back(MakeTextures(palette.textures));
     for (const Material& m : model.materials)
-        build.materials.push_back({ m.color[0], m.color[1], m.color[2], 1, m.color[0], m.color[1], m.color[2], 1, 0.5f, 0.5f, 0.5f, 0, 0, 0, 0, 0, 8 });
+        build.materials.push_back({ m.color[0], m.color[1], m.color[2], 1, m.color[0], m.color[1], m.color[2], 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
     // the four models are the car's four wheels: one program for all of them
     const int levels = menu ? 1 : 3;
     std::vector<Bytes> draws;
@@ -1107,7 +1131,7 @@ Bytes MakeWheelOf(const Bytes& donor, const Model& source, double shrink, bool& 
         {
             if (have > want) Simplify(m, std::max<size_t>(2, m.indices.size() / 3 * want / have));
             if (m.indices.empty()) continue;
-            const Part p{ palette.of[size_t(m.material)], int(set.materials) + m.material, &m };
+            const Part p{ palette.of[size_t(m.material)], int(set.materials) + m.material, &m, KindOf(model.materials[size_t(m.material)]).reflection };
             parts.push_back(p);
             if (KindOf(model.materials[size_t(m.material)]).reflects) metal.push_back(p);
         }

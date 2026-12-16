@@ -195,7 +195,7 @@ uint64_t Hash(const Bytes& b, uint64_t h)
 Bytes Plain(const std::string& s) { return Bytes(s.begin(), s.end()); }
 uint64_t Hashed(std::initializer_list<const Bytes*> parts)
 {
-    uint64_t h = Hash(Plain("made models 7"), 14695981039346656037ull); // another number when the conversion changes
+    uint64_t h = Hash(Plain("made models 12"), 14695981039346656037ull); // another number when the conversion changes
     for (const Bytes* p : parts) h = Hash(*p, h);
     return h;
 }
@@ -284,12 +284,18 @@ Made MakeBody(const gt4r::db::ModCarDef& d, Made donor, const Bytes& rimRace, co
     const std::string raceFile = d.model_path(false, 0), menuFile = d.model_path(true, 0);
     const auto race = gt3r::read_host_file(raceFile), menu = gt3r::read_host_file(menuFile);
     if (!race || !menu) return donor.error = "cannot read " + (race ? menuFile : raceFile), donor;
-    const Bytes ini = Plain(Text(d.file));
+    const bool roomy = hal::GuestRamSize() > 0x2000000; // (memory.cpp)
+    const Bytes ini = Plain(Text(d.file) + (roomy ? "roomy" : ""));
     return Kept(cache, Hashed({ &donor.lod, &donor.menu, &*race, &*menu, &ini }), [&] {
         Made m;
         BodyOptions o;
+        o.roomy = roomy, o.most = roomy ? 0x200000 : 0x96000;
         o.lift = (d.ride_height_mm.value_or(0) + d.model_lower_mm) * 0.001f;
-        for (const auto& [name, rgb] : d.paints) o.paints.push_back(rgb);
+        for (const auto& [name, rgb] : d.paints)
+        {
+            const std::string n = gt3r::to_lower(name);
+            o.paints.push_back({ rgb, n.find("metallic") != n.npos || n.find("silver") != n.npos || n.find("pearl") != n.npos || n.find("mica") != n.npos });
+        }
         for (const auto& s : d.materials) o.materials.push_back({ gt3r::to_lower(s.name), s.ambient, s.diffuse, s.specular, s.emission, s.shininess, s.reflection });
         o.head = Lamps(d.lamps, 0), o.tail = Lamps(d.lamps, 1), o.brake = Lamps(d.lamps, 2);
         Model model;
@@ -302,7 +308,7 @@ Made MakeBody(const gt4r::db::ModCarDef& d, Made donor, const Bytes& rimRace, co
             if (!ReadGlb(*menu, model, m.error)) return m;
         }
         Bytes inside;
-        o.menu = true, o.most = 0xB4000;
+        o.menu = true, o.most = roomy ? 0x280000 : 0xB4000;
         m.menu = MakeCar(donor.menu, model, o, inside, m.error);
         return m;
     });
@@ -346,6 +352,8 @@ void AddToPack(Bytes& pack, std::map<std::string, Bytes> add)
     out.resize((out.size() + 15) & ~size_t(15));
     pack = std::move(out);
 }
+
+int g_room[2] = { 0x96000, 0xB4000 }; // gt4_car_room
 
 // ---- one start's work
 struct TextFile
@@ -832,10 +840,18 @@ std::map<std::string, Bytes> mods::BuildCars(const std::filesystem::path& dir, c
         return {};
     }
     size_t bytes = 0;
-    for (const auto& [path, f] : b.out) bytes += f.size();
+    for (const auto& [path, f] : b.out)
+    {
+        bytes += f.size();
+        for (int menu = 0; menu < 2; menu++)
+            if (path.rfind(menu ? "car/menu/" : "car/lod/", 0) == 0 && !path.ends_with(".pat")) g_room[menu] = std::max(g_room[menu], int((f.size() + 0xFFF) & ~size_t(0xFFF)));
+    }
     Log("mods: %zu files made for them (%zu KB) in %llu ms", b.out.size(), bytes / 1024, GetTickCount64() - started);
     return std::move(b.out);
 }
+
+// how big a car's file may be, in a race (0) or the menus (1): the size of the places the game keeps them in
+extern "C" int gt4_car_room(int menu) { return g_room[menu != 0]; }
 
 // ---- the game's side (src/game/override/race/unit_004271E8, ui/mProject/func_00229D40.cpp)
 // the program's list of makers (0) or tuners (1) with the mods' at its end, or null: no more than the disc's

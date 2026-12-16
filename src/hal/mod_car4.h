@@ -30,10 +30,16 @@ struct BodyOptions
 {
     bool menu = false;
     float lift = 0;                               // metres from the road to the model's own zero (the ride height)
-    std::vector<std::array<uint8_t, 3>> paints;   // none: the glTF's own paint colour
+    struct Paint
+    {
+        std::array<uint8_t, 3> rgb{};
+        bool metallic = false;
+    };
+    std::vector<Paint> paints;                    // none: the glTF's own paint colour
     std::vector<MaterialSettings> materials;
     std::vector<Lamp> head, tail, brake;          // in the mod's frame (z forward)
-    size_t most = 0x96000;                        // the biggest the file may be: a race's slots (the menus' hold 0xB4000)
+    size_t most = 0x96000;                        // the biggest the file may be (gt4_car_room)
+    bool roomy = false;                           // more RAM than the PS2's: the model keeps its triangles
 };
 // donor: a car's unpacked car/lod or car/menu file. paints: the Pat0 for car/lod/<model>.pat (in the menu file itself
 // the paints are inside). Empty, with why in error, when it can't be made.
