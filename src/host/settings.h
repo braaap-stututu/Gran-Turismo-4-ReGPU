@@ -233,6 +233,7 @@ struct Settings
 };
 
 Settings& GetSettings();
+bool OldRenderer(); // old_renderer = true: races drawn as before the native renderer (src/host/old_renderer.cpp)
 void LoadSettings(const std::filesystem::path& ini);
 // Writes the chase camera's keys into the gt4.ini LoadSettings read (other lines kept as they are)
 bool SaveChaseSettings();

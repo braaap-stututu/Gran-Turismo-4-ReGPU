@@ -584,14 +584,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     case WM_KEYDOWN:
-        if (wp == VK_F5 && !(lp & (1 << 30))) // the scene's lines: 2, 1.5, 1 in turn, kept in gt4.ini
+        if (wp == VK_F5 && !(lp & (1 << 30)) && !OldRenderer()) // the scene's lines: 2, 1.5, 1 in turn, kept in gt4.ini
         {
             float& v = GetSettings().sceneLines;
             v = v > 1.75f ? 1.5f : v > 1.25f ? 1.0f : 2.0f;
             Log("settings: scene lines %.1f (F5)", v);
             SaveSceneLines();
         }
-        if (wp == VK_F6 && !(lp & (1 << 30))) // sharper textures on and off, kept in gt4.ini
+        if (wp == VK_F6 && !(lp & (1 << 30)) && !OldRenderer()) // sharper textures on and off, kept in gt4.ini
         {
             GetSettings().sharpTextures = !GetSettings().sharpTextures;
             Log("settings: sharp textures %s (F6)", GetSettings().sharpTextures ? "on" : "off");

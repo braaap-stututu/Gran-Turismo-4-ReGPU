@@ -304,6 +304,11 @@ void LoadSettings(const std::filesystem::path& ini)
     }
     if (version < 3)
         s.clearSound = true;
+    if (OldRenderer())
+    {
+        s.nativeLines = s.sharpTextures = s.ssLighting = s.rtShadows = false, s.paintCoat = 0.0f, s.msaa = 0, s.sceneLines = 2.0f;
+        Log("settings: the old renderer (old_renderer = true): the native renderer and its effects are off");
+    }
     Log("settings: chase camera %s, orbit %d (0 rear, 1 middle, 2 front), fov %.0f, distance %.1f m, height %.1f m, tilt %.1f, swing %.0f %%, smoothing %.0f %%, look ahead %.2f m, speed fov %.0f, speed pull-back %.1f m, shake %.0f %%",
         s.chase.inCycle ? "in the view cycle" : "off", s.chase.orbit, s.chase.fov, s.chase.distance, s.chase.height, s.chase.tilt, s.chase.swing, s.chase.smoothing, s.chase.lookAhead, s.chase.speedFov,
         s.chase.speedDistance, s.chase.shake);

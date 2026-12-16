@@ -153,6 +153,10 @@
         <div><div class="toggle-title">Deflicker</div><div class="toggle-sub">The PS2's TV filter</div></div>
         <button class="switch" id="deflicker" role="switch"></button>
       </div>
+      <div class="toggle-row" data-tip="A fallback: draws races the way version 0.7.3 and earlier did. Turn it on if races crash, flicker or look wrong. Usually slower, and screen-space lighting, ray-traced shadows, clear-coat paint and sharper textures are off while it is on. Takes effect the next time the game starts.">
+        <div><div class="toggle-title">Older renderer</div><div class="toggle-sub">Only if races have problems</div></div>
+        <button class="switch" id="oldRenderer" role="switch"></button>
+      </div>
       <div class="toggle-row" data-tip="Gran Turismo 7's tone mapping (Polyphony Digital, SIGGRAPH 2025) as the picture's last step: GT7's contrast curve, and highlights that roll off towards white instead of clipping or shifting in colour. GT4's picture is SDR, so on an SDR screen this is a subtle grade.">
         <div><div class="toggle-title">GT7 tone mapping</div><div class="toggle-sub">GT7's contrast and highlight roll-off</div></div>
         <button class="switch" id="tonemap" role="switch"></button>
@@ -161,7 +165,7 @@
         <div><div class="toggle-title">HDR output</div><div class="toggle-sub">HDR10, GT7 tone mapped</div></div>
         <button class="switch" id="hdr" role="switch"></button>
       </div>
-      <div class="toggle-row" data-tip="Light that behaves more like path tracing, without ray tracing: soft shadows where surfaces meet (the road around and under the cars, wheel arches, the foot of walls, barriers and trees), worked out from the race's depth each frame. Leaves the HUD and menus alone. About a millisecond a frame.">
+      <div class="toggle-row new-renderer-only" data-tip="Light that behaves more like path tracing, without ray tracing: soft shadows where surfaces meet (the road around and under the cars, wheel arches, the foot of walls, barriers and trees), worked out from the race's depth each frame. Leaves the HUD and menus alone. About a millisecond a frame.">
         <div><div class="toggle-title">Screen-space lighting</div><div class="toggle-sub">Ambient occlusion in races</div></div>
         <button class="switch" id="ssLighting" role="switch"></button>
       </div>
@@ -177,7 +181,7 @@
         <div><div class="toggle-title">Ray-traced car shadows</div><div class="toggle-sub">Real shadows from the sun</div></div>
         <button class="switch" id="rtShadows" role="switch"></button>
       </div>
-      <label class="field range-field" data-tip="Car paint drawn like GT7's clear coat: reflections faint where you look straight at the paint and strong where it curves away (Fresnel), with a lacquer's depth (dark reflections deeper, the sky's brighter). Off: GT4's own even reflections.">
+      <label class="field range-field new-renderer-only" data-tip="Car paint drawn like GT7's clear coat: reflections faint where you look straight at the paint and strong where it curves away (Fresnel), with a lacquer's depth (dark reflections deeper, the sky's brighter). Off: GT4's own even reflections.">
         <span>Clear-coat paint <b id="paintCoat-v"></b></span>
         <input type="range" id="paintCoat" min="0" max="1" step="0.1">
       </label>
