@@ -6,7 +6,7 @@ decompilation, and the PlayStation 2's hardware is replaced with native PC code,
 renderer modelled on [ReGPU](https://github.com/zer0ducksgiven/ReGPU). It also runs the fan mod
 [Gran Turismo 4 Spec II](#gran-turismo-4-spec-ii).
 
-**Latest release: [0.7.2 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.7.2-beta)**
+**Latest release: [0.7.3 beta](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/releases/tag/v0.7.3-beta)**
 (16 December 2026). [Install it](#installing), or read the [known issues](#known-issues).
 
 Created by [zeroducksgiven](https://github.com/zer0ducksgiven), developed with Claude Code.
@@ -163,10 +163,11 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 
 ## Known issues
 
-- **Crashes at high internal resolutions:** on some cards (reported on RTX 2060, 3070 and 4070) the graphics driver
-  resets above 2x, usually as a race starts
-  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Lower the internal resolution, and
-  please send a report from the Report tab.
+- **Crashes at high internal resolutions:** on some NVIDIA cards (reported on GTX 1660 Ti, RTX 2060, 3050, 3070 and
+  4070) the graphics driver resets, usually above 2x as a race starts
+  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Every log so far is from a driver older
+  than 621.01, so update yours first if you can; a lower internal resolution may help too. If it still crashes, play
+  until it happens a second time and send a report from the Report tab: that log names the command the card stopped at.
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
