@@ -52,6 +52,17 @@ const uint8_t* Source(uint32_t address, bool spr)
     return reinterpret_cast<const uint8_t*>(uintptr_t(address));
 }
 
+// A chain's tag. At start-up the game sends channels 0 and 1 a packet it built on its stack, here a host thread's and
+// outside the game's RAM: wrapped at 32 MB like other addresses it named some other place each start, mostly below the RAM
+// (the chain stops, which does no harm), but at times the heap, whose bytes then ran as DMA tags and VIF commands: a start
+// in some dozens stayed black. So a tag outside the RAM is none.
+const uint8_t* TagSource(uint32_t address)
+{
+    if ((address & 0x70000000) != 0x70000000 && (address & 0x0FFFFFFF) >= hal::GuestRamSize())
+        return nullptr;
+    return Source(address, false);
+}
+
 // The data a tag refers to. The EE code region is not mapped in this build, so a transfer from
 // below it (GT4 uploads a movie texture from a null frame pointer while no movie plays) reads as
 // zeros: the quadwords still go out, which keeps the GIF packet stream in step as on hardware.
@@ -94,7 +105,7 @@ void CollectRefs(uint32_t tadr, int sp, bool tie)
     int n = 0;
     for (int guard = 0; guard < 1 << 20 && n < kMaxRefs; guard++)
     {
-        const uint8_t* tagp = Source(tadr, false);
+        const uint8_t* tagp = TagSource(tadr);
         if (!tagp)
             break;
         uint64_t tag;
@@ -285,7 +296,7 @@ void RunChannelLocked(int ch)
             CollectRefs(tadr, sp, (chcr >> 7) & 1), hal::Vif1Chain(true);
         for (int guard = 0; guard < 1 << 20; guard++)
         {
-            const uint8_t* tagp = Source(tadr, false);
+            const uint8_t* tagp = TagSource(tadr);
             if (!tagp)
             {
                 Log("dmac: channel %d tag address %08X outside RAM, stopping", ch, tadr);
