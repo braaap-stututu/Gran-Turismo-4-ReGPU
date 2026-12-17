@@ -1793,8 +1793,9 @@ bool GsReadbackDrawnOnly(const uint64_t regs[3], uint8_t* dst, uint32_t qwc)
     const uint32_t sx = uint32_t(pos & 0x7FF), sy = uint32_t((pos >> 16) & 0x7FF);
     const uint32_t w = uint32_t(reg & 0xFFF), h = uint32_t((reg >> 32) & 0xFFF);
     const GsReadbackRect rect{ sbp, sbw, spsm, sx, sy, w, h };
-    // (not the light flares' test nor a car's picture: GsReadback's own ways answer those, LampTest)
-    if (rect.Lamp() || rect.Car() || !(spsm == 0 || spsm == 1 || spsm == 2 || spsm == 0x0A) || std::find(g_rbRects.begin(), g_rbRects.end(), rect) == g_rbRects.end())
+    // (not the light flares' test nor a car's picture: GsReadback's own ways answer those, LampTest; nor a photo's
+    // 128 pictures, each waited for there: the last copy put a half-drawn one, or another tile, into the photo)
+    if (rect.Lamp() || rect.Car() || rect.Photo() || !(spsm == 0 || spsm == 1 || spsm == 2 || spsm == 0x0A) || std::find(g_rbRects.begin(), g_rbRects.end(), rect) == g_rbRects.end())
         return false;
     const RbDrawn* drawn = nullptr; // (the last of its buffer, as GsReadback)
     for (const RbDrawn& d : g_rbDrawn)
