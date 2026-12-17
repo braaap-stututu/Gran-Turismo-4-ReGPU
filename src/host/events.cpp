@@ -12,7 +12,7 @@
 #include "log.h"
 #include "settings.h"
 
-extern "C" double gt4_race_step_ago(void); // hal/gs.cpp: seconds since the last race step, -1 before the first
+extern "C" double GT4_GAME_ABI gt4_race_step_ago(void); // hal/gs.cpp: seconds since the last race step, -1 before the first
 
 namespace
 {
