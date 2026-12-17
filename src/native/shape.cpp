@@ -212,7 +212,14 @@ int AlphaMin(const ShapeCall& c, const Mesh& m)
                 return 0;
         a = (std::min)(a, l[8][3]);
         break;
-    case 5: a = 127.0f; break;
+    case 5: case 14: a = 127.0f; break;
+    case 11: case 12: case 13:
+        a = l[3][3];
+        for (int i = 4; i < 15; i++)
+            if ((i < 8 || i > 10) && !(l[i][3] >= 0.0f))
+                return 0;
+        a = (std::min)(a, l[15][3]);
+        break;
     case 6: case 9: a = lo * ((std::min)(l[4][3], l[4][3] - l[5][3])); break; // (the fresnel term is -1 to 0)
     case 7: a = (std::min)((std::min)(lo * l[0][3], hi * l[0][3]) + l[2][3], l[1][3]); break;
     case 8: a = l[4][3]; break;
@@ -271,7 +278,7 @@ bool TryShape(uint8_t* mem, hal::Vu1& vu, uint32_t entry)
     const Mesh& m = MeshFor(mem, c);
     if (Box(c, m, s))
     {
-        memcpy(s.k, c.k, 7 * 16), memcpy(s.k + 7, c.k + 8, 9 * 16);
+        memcpy(s.k, c.k, 7 * 16), memcpy(s.k + 7, c.k + 8, sizeof s.k - 7 * 16);
         s.k[6][0] = c.mix; // (the limits: only w's is used)
         s.mesh = m.at % (kMeshRing / 16) * 16, s.indices = m.indices;
         s.index = (s.mesh + (((c.pre >= 4 ? c.verts * 2 : c.verts) * kVertexBytes + 15) & ~15u)) / 2;

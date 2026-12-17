@@ -32,7 +32,8 @@ inline const uint8_t* Q(const uint8_t* mem, uint32_t a) { return mem + (a & 0x3F
 // the ITOP entry: a lighting routine, entered 0xA, 8 or 6 instructions early for a prefix
 inline bool DecodeItop(uint32_t itop, uint32_t& pre, uint32_t& light)
 {
-    static const struct { uint16_t at; uint8_t light; } kAt[] = { { 0x16, 0 }, { 0x23, 1 }, { 0x52, 2 }, { 0x83, 3 }, { 0x169, 4 }, { 0x1D4, 5 }, { 0x215, 6 }, { 0x2A1, 7 }, { 0x2C1, 8 }, { 0x259, 9 }, { 0x2DF, 10 } };
+    static const struct { uint16_t at; uint8_t light; } kAt[] = { { 0x16, 0 }, { 0x23, 1 }, { 0x52, 2 }, { 0x83, 3 }, { 0x169, 4 }, { 0x1D4, 5 }, { 0x215, 6 }, { 0x2A1, 7 }, { 0x2C1, 8 }, { 0x259, 9 }, { 0x2DF, 10 },
+                                                             { 0xB6, 11 }, { 0xF1, 12 }, { 0x12C, 13 }, { 0x195, 14 } };
     for (const auto& a : kAt)
     {
         const uint32_t d = a.at - itop;

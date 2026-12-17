@@ -17,7 +17,7 @@ constexpr uint32_t kMeshGuard = 16u << 20; // what may still be uploaded over wi
 
 struct alignas(16) ShapeDraw
 {
-    float k[16][4];     // shape_math.inl's constants: 0..6, then the lighting block's 9
+    float k[23][4];     // shape_math.inl's constants: 0..6, then the lighting block's 16 (9 but for the routines with eight lights)
     uint32_t mesh = 0;   // its vertices, bytes into the ring
     uint32_t index = 0;  // its indices, in 16-bit units into the ring
     uint32_t indices = 0;
@@ -28,7 +28,7 @@ struct alignas(16) ShapeDraw
     uint16_t verts = 0;
     uint8_t alphaMin = 0, pad = 0; // no vertex's alpha is under this (0x80 = 1.0)
 };
-static_assert(sizeof(ShapeDraw) == 304);
+static_assert(sizeof(ShapeDraw) == 416);
 
 constexpr uint32_t kVertexBytes = 40; // position xyz, texture xyz, colour xyzw as VU1 data memory holds them
 

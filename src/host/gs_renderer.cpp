@@ -399,9 +399,9 @@ ByteAddressBuffer meshes : register(t8);
 // (GT4_SHAPE_MERGE: many shapes in one draw, each index carrying its shape's number in its top 16 bits: the constants
 // read from the picture's buffer of them)
 ByteAddressBuffer shapeK : register(t9);
-static float4 sk[16];
+static float4 sk[23];
 #else
-cbuffer S2 : register(b2) { float4 sk[16]; };
+cbuffer S2 : register(b2) { float4 sk[23]; };
 #endif
 #define SH_OUT(n) out float n
 #define SH_K(i, j) sk[(i) < 4 ? (i) : (i) - 1][j]
@@ -416,7 +416,7 @@ struct NV { P v; float2 cd : SV_ClipDistance0; };
 NV vsn(uint vid : SV_VertexID) {
 #ifdef MERGED
     const uint slot = vid >> 16, id = vid & 0xFFFFu;
-    [unroll] for (uint k = 0; k < 16; k++) sk[k] = asfloat(shapeK.Load4(slot * 256u + k * 16u));
+    [unroll] for (uint k = 0; k < 23; k++) sk[k] = asfloat(shapeK.Load4(slot * 512u + k * 16u));
 #else
     const uint id = vid;
 #endif
@@ -5413,6 +5413,7 @@ D3D12_GPU_VIRTUAL_ADDRESS ShapeConstants(ID3D12GraphicsCommandList* list, ID3D12
     return o.buf->GetGPUVirtualAddress();
 }
 
+constexpr size_t kShapeBytes = 512; // a shape's constants in the picture's upload memory (a constant buffer starts at a multiple of 256)
 // A shape's constants for the vertex shader (vsn), into the picture's upload memory: PrimVertices' arithmetic on
 // the matrix instead of on each vertex
 void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeDraw& s, const VertexRun& r, float* out)
@@ -5425,7 +5426,7 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     const float xx = s.k[4][0] * sx, xw = (s.k[5][0] - ox + 0.5f - cut) * sx - 1.0f;
     const float yy = -s.k[4][1] * sy, yw = 1.0f - (s.k[5][1] - oy + 0.5f - cut + dy) * sy;
     const float zz = s.k[4][2] * iz, zw = s.k[5][2] * iz;
-    alignas(16) float k[16][4];
+    alignas(16) float k[23][4];
     for (int i = 0; i < 4; i++)
     {
         const float* m = s.k[i];
@@ -5437,9 +5438,10 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     k[5][0] = r.fbW > 0 ? tw / r.fbW : 1.0f, k[5][1] = r.fbW > 0 ? th / r.fbH : 1.0f, memcpy(&k[5][2], &s.mesh, 4);
     const uint32_t flags = s.pre | uint32_t(s.light) << 8 | uint32_t(s.clips) << 16 | ((p.prim >> 5) & 1) << 17 | uint32_t(s.verts & 127) << 18 | uint32_t(textured) << 25;
     memcpy(&k[5][3], &flags, 4);
-    memcpy(k[7], s.k[7], 9 * 16);
-    static_assert(sizeof k == 256);
-    memcpy(out, k, sizeof k);
+    const size_t lights = s.light >= 11 ? 16 : 9; // (the routines with eight lights)
+    memcpy(k[7], s.k[7], lights * 16);
+    static_assert(sizeof k <= kShapeBytes);
+    memcpy(out, k, (7 + lights) * 16);
 }
 void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& r, Vertex* vb)
 {
@@ -7354,11 +7356,11 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     PhaseMark("textures");
     native::Allow(!ShapesInBetween()); // (the in-between pictures of menus still need triangles)
     UploadMeshes(list);
-    uint8_t* shapeMem = nullptr; // the constants of the frame's shapes, 256 bytes each, filled in as their runs are recorded
+    uint8_t* shapeMem = nullptr; // the constants of the frame's shapes, kShapeBytes each, filled in as their runs are recorded
     D3D12_GPU_VIRTUAL_ADDRESS shapeGpu = 0;
     if (have && !f.shapes.empty())
     {
-        const UINT64 bytes = UINT64(f.shapes.size()) * 256;
+        const UINT64 bytes = UINT64(f.shapes.size()) * kShapeBytes;
         const auto [from, off] = RingAlloc(bytes, shapeMem);
         shapeGpu = ShapeConstants(list, from, off, bytes);
     }
@@ -7654,7 +7656,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                         const native::ShapeDraw& sd = f.shapes[at];
                                         if (sd.cull != cull)
                                             cull = sd.cull, list->SetPipelineState(PsoFor(0, gr.ztst, true, 0, NativeKey(cull)));
-                                        list->SetGraphicsRootConstantBufferView(6, shapeGpu + UINT64(at) * 256);
+                                        list->SetGraphicsRootConstantBufferView(6, shapeGpu + UINT64(at) * kShapeBytes);
                                         g_cnt.draws++, Noted(list, __LINE__)->DrawIndexedInstanced(sd.indices, 1, sd.index, 0, 0);
                                     }
                                     continue;
@@ -8474,9 +8476,9 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                 const uint32_t at = f.prims[k].v[2].rgba;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (!g_depthFirst.merged)
-                                    g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * 256, sd.indices, sd.index);
+                                    g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * kShapeBytes, sd.indices, sd.index);
                                 else if (mergedUsed + sd.indices <= mergedCap) // (else left to the colour draw, which writes its own depths)
-                                    g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * 256, sd.indices, UINT(appendMerged(at, sd)));
+                                    g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * kShapeBytes, sd.indices, UINT(appendMerged(at, sd)));
                             }
                     }
                     if (shapes)
@@ -8533,7 +8535,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (sd.cull != cull)
                                     cull = sd.cull, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(cull) | msBit | noTest | (sharp ? kSharpBit : 0)));
-                                list->SetGraphicsRootConstantBufferView(6, shapeGpu + UINT64(at) * 256);
+                                list->SetGraphicsRootConstantBufferView(6, shapeGpu + UINT64(at) * kShapeBytes);
                                 Noted(list, __LINE__)->DrawIndexedInstanced(sd.indices, 1, sd.index, 0, 0);
                             }
                             g_cnt.worked = true, g_cnt.draws += j - i;
@@ -8612,7 +8614,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 const VertexJob& jb = g_vertexJobs[x];
                 const hal::GsPrim& p = f.prims[jb.prim];
                 if (jb.at == kShapeJob)
-                    BakeShape(f, p, f.shapes[p.v[2].rgba], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.v[2].rgba) * 256));
+                    BakeShape(f, p, f.shapes[p.v[2].rgba], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.v[2].rgba) * kShapeBytes));
                 else
                     PrimVertices(f, p, g_vertexRuns[jb.run], vb + jb.at);
             }
