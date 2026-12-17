@@ -113,11 +113,20 @@ struct Race
     int64_t start = 0;
 };
 
+struct Party // co-op's (PresenceParty); id empty: none
+{
+    std::string id, secret;
+    int size = 0, max = 0;
+};
+
 struct State
 {
     std::string area, mode, page; // area: AreaOf's ("": starting up)
     Race race;
+    Party party;
     int64_t gameStart = UnixNow();
+    bool joinable = false;        // PresenceAllowJoin
+    std::string joined;           // a join secret Discord handed over, until taken
 };
 
 std::mutex g_lock;
@@ -143,6 +152,7 @@ struct Activity
 {
     std::string details, state, large;
     int64_t start = 0;
+    Party party;
 };
 
 // The menus' part of the game from a project's name (/<name>.mproject); unknown ones (quick-freerun, labomode) keep the one before
@@ -231,6 +241,7 @@ Activity Describe(const State& s, ULONGLONG now)
 {
     Activity a;
     a.large = "Gran Turismo 4: ReGPU";
+    a.party = s.party;
     a.start = s.gameStart;
     const Race& r = s.race;
     const bool racing = r.at && now - r.at < 3000 && s.mode != "autodemo";
@@ -286,6 +297,14 @@ std::string ActivityJson(const Activity& a, uint32_t nonce)
     if (a.start)
         act += ",\"timestamps\":{\"start\":" + std::to_string(a.start) + "}";
     act += ",\"assets\":{\"large_image\":\"logo\",\"large_text\":" + Json(a.large) + "}";
+    // a party with a join secret: Discord shows its size and a Join (Ask to Join) button to friends
+    if (!a.party.id.empty() && a.party.max > 0)
+    {
+        act += ",\"party\":{\"id\":" + Json(a.party.id) + ",\"size\":[" + std::to_string(std::max(1, a.party.size)) + "," +
+               std::to_string(a.party.max) + "]}";
+        if (!a.party.secret.empty() && a.party.size < a.party.max)
+            act += ",\"secrets\":{\"join\":" + Json(a.party.secret) + "}";
+    }
     act += "}";
     return "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"" + std::to_string(nonce) + "\",\"args\":{\"pid\":" +
            std::to_string(GetCurrentProcessId()) + ",\"activity\":" + act + "}}";
@@ -582,14 +601,77 @@ private:
     bool refused_ = false;
 };
 
+// A string field's value in Discord's JSON ("name":"value", the first after `after`), unescaped; empty: none
+std::string Field(const std::string& json, const char* name, size_t after = 0)
+{
+    const std::string key = std::string("\"") + name + "\":\"";
+    size_t at = json.find(key, after);
+    if (at == std::string::npos)
+        return "";
+    std::string v;
+    for (at += key.size(); at < json.size() && json[at] != '"'; at++)
+    {
+        if (json[at] == '\\' && at + 1 < json.size())
+            at++;
+        v += json[at];
+    }
+    return v;
+}
+
+// So Discord can start the game for a friend who pressed Join when it isn't running: the discord-<app> URL scheme
+// under HKCU\Software\Classes (as Discord's own SDKs register it), opening the launcher's --play (the installed
+// layout: launcher\GT4Launcher.exe beside the game), else this game as it was started.
+void RegisterLaunch(const std::string& app)
+{
+    wchar_t exe[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, exe, MAX_PATH))
+        return;
+    std::wstring dir = exe, command;
+    dir.resize(dir.find_last_of(L"\\/") + 1);
+    const std::wstring launcher = dir + L"launcher\\GT4Launcher.exe";
+    if (GetFileAttributesW(launcher.c_str()) != INVALID_FILE_ATTRIBUTES)
+        command = L"\"" + launcher + L"\" --play";
+    else
+        command = GetCommandLineW();
+    const std::wstring key = L"Software\\Classes\\discord-" + std::wstring(app.begin(), app.end());
+    auto set = [](const std::wstring& path, const wchar_t* name, const std::wstring& value) {
+        HKEY k;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+            return false;
+        const bool ok = RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE*>(value.c_str()),
+                                       DWORD((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+        RegCloseKey(k);
+        return ok;
+    };
+    const bool ok = set(key, nullptr, L"URL:Run game " + std::wstring(app.begin(), app.end()) + L" protocol") &&
+                    set(key, L"URL Protocol", L"") && set(key + L"\\DefaultIcon", nullptr, std::wstring(exe)) &&
+                    set(key + L"\\shell\\open\\command", nullptr, command);
+    if (!ok)
+        Log("discord: couldn't register the game for Discord's Join");
+}
+
 void Run()
 {
     const std::string app = EnvOr("GT4_DISCORD_APP", GetSettings().discordAppId);
+    // GT4_DISCORD_PARTY=id,size,max,secret (a test switch): a party as co-op would set it, joining on
+    if (const std::string t = EnvOr("GT4_DISCORD_PARTY", ""); !t.empty())
+    {
+        std::string f[4];
+        for (size_t i = 0, at = 0; i < 4; i++)
+        {
+            const size_t end = i < 3 ? t.find(',', at) : std::string::npos;
+            f[i] = t.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            at = end == std::string::npos ? t.size() : end + 1;
+        }
+        std::lock_guard lock(g_lock);
+        g_state.party = Party{ f[0], f[3], atoi(f[1].c_str()), atoi(f[2].c_str()) };
+        g_state.joinable = true;
+    }
     Pipe pipe;
     ULONGLONG nextTry = 0, sentAt = 0;
     std::string sent;
     uint32_t nonce = 0;
-    bool told = false;
+    bool told = false, registered = false, subscribed = false;
     for (;; Sleep(1000))
     {
         const ULONGLONG now = GetTickCount64();
@@ -604,13 +686,49 @@ void Run()
             }
             if (!told)
                 Log("discord: connected; the status shows what you're doing"), told = true;
-            sent.clear();
+            sent.clear(), subscribed = false;
+        }
+        bool joinable, partied;
+        {
+            std::lock_guard lock(g_lock);
+            joinable = g_state.joinable, partied = !g_state.party.id.empty();
+        }
+        if (joinable && !registered)
+            RegisterLaunch(app), registered = true;
+        if (joinable && !subscribed) // Join pressed on this player's status (ACTIVITY_JOIN), or a friend asks to (..._REQUEST)
+        {
+            for (const char* evt : { "ACTIVITY_JOIN", "ACTIVITY_JOIN_REQUEST" })
+                pipe.Write(1, std::string("{\"cmd\":\"SUBSCRIBE\",\"evt\":\"") + evt + "\",\"nonce\":\"" + std::to_string(++nonce) + "\"}");
+            subscribed = true;
         }
         uint32_t op;
         std::string reply;
         while (pipe.Read(op, reply))
-            if (reply.find("\"evt\":\"ERROR\"") != std::string::npos)
+        {
+            const std::string evt = Field(reply, "evt");
+            if (evt == "ERROR")
                 Log("discord: %s", Utf8Of(reply.c_str(), 300).c_str());
+            else if (evt == "ACTIVITY_JOIN")
+            {
+                const std::string secret = Field(reply, "secret");
+                Log("discord: joining a friend's co-op session from Discord");
+                std::lock_guard lock(g_lock);
+                g_state.joined = secret;
+            }
+            else if (evt == "ACTIVITY_JOIN_REQUEST")
+            {
+                // A friend asked to join: anyone with the code may (co-op has no host approval), so accept while
+                // there's a party with room
+                const size_t user = reply.find("\"user\"");
+                const std::string id = Field(reply, "id", user == std::string::npos ? 0 : user);
+                if (partied && !id.empty())
+                {
+                    pipe.Write(1, "{\"cmd\":\"SEND_ACTIVITY_JOIN_INVITE\",\"args\":{\"user_id\":" + Json(id) + "},\"nonce\":\"" +
+                                      std::to_string(++nonce) + "\"}");
+                    Log("discord: a friend asked to join the co-op session: invited");
+                }
+            }
+        }
         if (!pipe.IsOpen())
         {
             nextTry = now + 15000;
@@ -621,7 +739,8 @@ void Run()
             std::lock_guard lock(g_lock);
             a = Describe(g_state, now);
         }
-        const std::string key = a.details + "\n" + a.state + "\n" + std::to_string(a.start);
+        const std::string key = a.details + "\n" + a.state + "\n" + std::to_string(a.start) + "\n" + a.party.id + "\n" +
+                                std::to_string(a.party.size) + "/" + std::to_string(a.party.max) + "\n" + a.party.secret;
         if (key == sent || (sentAt && now - sentAt < 5000))
             continue;
         if (!pipe.Write(1, ActivityJson(a, ++nonce)))
@@ -689,3 +808,28 @@ extern "C" void gt4_presence_race(const char* course, const char* car, const cha
     r.runMode = runMode, r.rank = rank, r.cars = cars, r.lap = lap, r.laps = laps, r.at = now;
 }
 
+
+void PresenceParty(const std::string& id, int size, int max, const std::string& joinSecret)
+{
+    std::lock_guard lock(g_lock);
+    g_state.party = Party{ id, joinSecret, size, max };
+}
+
+void PresenceAllowJoin()
+{
+    if (!On())
+        return;
+    Start();
+    std::lock_guard lock(g_lock);
+    g_state.joinable = true;
+}
+
+bool PresenceTakeJoin(std::string& secret)
+{
+    std::lock_guard lock(g_lock);
+    if (g_state.joined.empty())
+        return false;
+    secret.swap(g_state.joined);
+    g_state.joined.clear();
+    return true;
+}
