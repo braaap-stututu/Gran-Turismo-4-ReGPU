@@ -113,6 +113,11 @@ float gt4port_hfr_t = 0.0f;  /* added to the race render's t (func_0033EAB8) */
 s32 gt4port_hfr_race = 0;    /* the race world was drawn (func_0033EAB8) */
 int gt4port_hfr_steps = 0;   /* simulation steps (RaceBase__updateRace) */
 unsigned gt4port_hfr_serial = 0; /* every simulation step's number (the same) */
+/* the later pictures of a step (and triple/VR views past the first) are being drawn: no simulation
+   step then (RaceBase__updateRace). A replay behind a menu page (the licence pages' demo) is stepped
+   from the render list, not the update list, so every extra picture stepped it again: at 360 Hz
+   physics, uncapped, it ran about eight times too fast. */
+int gt4port_hfr_between = 0;
 }
 
 /* Pictures a step. A race step is drawn n times, as GT3 Revisited draws between its fixed steps:
@@ -302,6 +307,7 @@ extern "C" void func_001016E8(void) {
                 /* the later pictures of the step, each shown k/n of a frame on; none once the
                    next VBLANK has come (they would be late) */
                 int shown = 1;
+                gt4port_hfr_between = 1;
                 for (int k = 1; k < n && !missed && D_00617D84 == 0 && gt4_hfr_vsyncs() == vs && gt4_hfr_render_wait(k, n); k++) {
                     gt4port_hfr_t = gt4_hfr_test_flat() ? 0.0f : (float)(n - 1 - k) / (float)n;
                     func_004A0690();
@@ -315,6 +321,7 @@ extern "C" void func_001016E8(void) {
                     gt4_hfr_shown(k, n);
                     shown++;
                 }
+                gt4port_hfr_between = 0;
                 g_shown = shown;
                 gt4_hfr_stats(shown, slack, missed, g_load, gt4port_hfr_steps);
             }
@@ -329,6 +336,7 @@ extern "C" void func_001016E8(void) {
                     for (int k = 0; k < missed && k < 2; k++) /* catch-up steps, as above */
                         func_00100E40((s32)D_00617CB8);
                 int shown = 1;
+                gt4port_hfr_between = 1;
                 while (stepped && !missed && D_00617D84 == 0 && gt4_race_free_wait(vs)) {
                     gt4port_hfr_t = gt4_hfr_test_flat() ? 0.0f : gt4_race_free_t();
                     func_004A0690();
@@ -342,6 +350,7 @@ extern "C" void func_001016E8(void) {
                     gt4_race_free_shown(0);
                     shown++;
                 }
+                gt4port_hfr_between = 0;
                 gt4_hfr_stats(shown, slack, missed, gt4_hfr_load_us(), gt4port_hfr_steps);
             }
             if (!hfr) g_lastVs = 0, g_shown = 1; /* a gap outside the race world is no miss */
@@ -353,6 +362,7 @@ extern "C" void func_001016E8(void) {
                 const int stepped = gt4port_hfr_steps;
                 triLastVs = vs;
                 gt4_triple_shown(0, 1);
+                gt4port_hfr_between = 1;
                 /* the other screens or eye: the same step, the render list again */
                 for (int view = 1; view < views && D_00617D84 == 0; view++) {
                     gt4port_view = view;
@@ -394,6 +404,7 @@ extern "C" void func_001016E8(void) {
                     }
                     gt4_views_free_done();
                 }
+                gt4port_hfr_between = 0;
             } else {
                 triLastVs = 0;
             }
