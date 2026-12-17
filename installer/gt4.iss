@@ -75,6 +75,7 @@ Filename: "{app}\launcher\GT4Launcher.exe"; Description: "Open the launcher"; Fl
 Type: files; Name: "{app}\version.txt"
 Type: files; Name: "{app}\gt4.log"
 Type: files; Name: "{app}\gt4_shaders.cache"
+Type: files; Name: "{app}\gt4_shaders64.cache"
 Type: files; Name: "{app}\launcher\*.old"
 Type: files; Name: "{app}\*.old"
 

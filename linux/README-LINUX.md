@@ -52,6 +52,9 @@ Add `gt4pc.exe` as a non-Steam game, then in its Properties:
 
 ## Controllers
 
+Discord status (Windows) is left out: the game under Proton can't reach Linux Discord's socket by itself. With a
+Wine Discord IPC bridge in the prefix, `discord_status = 1` in `gt4.ini` turns it on.
+
 Xbox-style pads and keyboards work as on Windows. A DualSense's trigger effects need Proton to hand the pad
 over as a raw HID device: `PROTON_ENABLE_HIDRAW=0x054C/0x0CE6` (DualSense; `0x054C/0x0DF2` for the Edge) and
 read access to `/dev/hidraw*` (a udev rule). Wheels go through Wine's DirectInput.

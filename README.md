@@ -390,9 +390,12 @@ before starting the game, and set it up on the launcher's Wheel tab. F9 saves th
 
 ### Linux
 
-Not officially supported. The port has booted and run races under Wine with VKD3D-Proton in WSL2, on a software
-Vulkan driver; it hasn't been tried on a real Linux graphics driver. `tools/wine/setup.sh` prepares a Wine prefix
-and `tools/wine/run.sh` runs a build in it.
+A beta since 0.8.0: `GT4-ReGPU-Linux-<version>.tar.gz` on the release page holds the same 64-bit game, run through
+Proton (or Wine), and the launcher built for Linux. `README-LINUX.md` inside says what it needs and what is Windows
+only (the 32-bit fallback, HDR, ray-traced shadows, VR, triple screens, Spec II, Discord status). It has run menus and
+races under Wine with VKD3D-Proton in WSL2, on a software Vulkan driver; it hasn't been tried on a real Linux graphics
+driver yet. `tools/make_linux.py` builds the package; `tools/wine/setup.sh` and `tools/wine/run.sh` run a build in a
+Wine prefix.
 
 ## Licence
 

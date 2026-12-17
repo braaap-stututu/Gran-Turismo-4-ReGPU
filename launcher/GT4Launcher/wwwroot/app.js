@@ -432,7 +432,7 @@ $("open-log").onclick = () => guarded(() => call("log"))
 async function loadReport() {
   const r = await call("report.preview")
   const s = r.system
-  $("bug-system").textContent = "Also sent: the game version, " + [s.os, s.gpu, s.driver && "driver " + s.driver].filter(Boolean).join(", ") + "."
+  $("bug-system").textContent = "Also sent: " + ["the game version", s.os, s.gpu, s.driver && "driver " + s.driver].filter(Boolean).join(", ") + "."
   const log = r.log
   // the end matters most (where it went wrong); the whole log (up to 4 MB) is sent
   $("log-preview").textContent = log ? (log.length > 60000 ? "…\n" + log.slice(-60000) : log) : "No gt4.log yet: it's written when the game runs."
@@ -601,7 +601,7 @@ async function loadSaves() {
   await guarded(async () => { saves = await call("saves.list"); state = await call("state"); render(); renderSaves() })
 }
 function selectedCard() { return saves && saves.cards.find((x) => x.name === cardSel) }
-function specCard(x) { return (x.specii || (x.speciiActive && !x.active)) && !x.gt4 }
+function specCard(x) { return !(state && state.platform === "linux") && (x.specii || (x.speciiActive && !x.active)) && !x.gt4 } // (no Spec II on Linux)
 const CHEATS = { "cheat-money": "money", "cheat-licenses": "licenses", "cheat-arcade": "arcade" }
 function cheatsOn(x) { return !!x.cheats && Object.values(CHEATS).some((k) => x.cheats[k]) }
 function when(d) { return d ? new Date(d).toLocaleString() : "never" }

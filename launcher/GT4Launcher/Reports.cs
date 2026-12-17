@@ -75,6 +75,8 @@ public static class Reports
         // launcher.log's tail goes after the game's log (or alone when the game never wrote one)
         var launcher = LauncherLog.Tail();
         var tail = launcher is null ? "" : "\n---- launcher.log ----\n" + launcher;
+        // Linux: what Proton or Wine said last (why a game closed straight away is there, not in gt4.log)
+        if (Platform.Linux && ProtonTail() is { } proton) { tail += "\n---- proton.log ----\n" + proton; launcher ??= ""; }
         // the gt4.log of the game played last: the retail game's, or Spec II's (specii\gt4.log)
         var log = Paths.Log;
         if (File.Exists(SpecII.Log) && (!File.Exists(log) || File.GetLastWriteTimeUtc(SpecII.Log) > File.GetLastWriteTimeUtc(log))) log = SpecII.Log;
@@ -84,6 +86,17 @@ public static class Reports
         if (f.Length > MaxLogBytes - tail.Length) f.Seek(-(MaxLogBytes - tail.Length), SeekOrigin.End);
         using var r = new StreamReader(f, Encoding.UTF8);
         return Redact(r.ReadToEnd() + tail);
+    }
+
+    static string? ProtonTail()
+    {
+        try
+        {
+            if (!File.Exists(Paths.RunnerLog)) return null;
+            var lines = File.ReadAllLines(Paths.RunnerLog);
+            return string.Join('\n', lines.Skip(Math.Max(0, lines.Length - 40)));
+        }
+        catch (IOException) { return null; }
     }
 
     static string Gzip64(string text)

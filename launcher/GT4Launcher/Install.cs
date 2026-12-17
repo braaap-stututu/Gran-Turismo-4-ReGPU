@@ -952,7 +952,7 @@ public static class Game
             // Linux: the exit code is Proton's or Wine's, and what went wrong is in their output
             if (Platform.Linux)
                 throw new InvalidOperationException(fatal is not null ? $"{game} stopped: {fatal}"
-                    : $"{game} closed straight away (exit code {p.ExitCode}). What Proton or Wine said is in proton.log beside gt4pc.exe{RunnerTail(runnerLog)}");
+                    : $"{game} closed straight away (exit code {p.ExitCode}). What Proton or Wine said is in proton.log beside gt4pc.exe{RunnerTail(runnerLog)}\n\nIf it keeps happening, try Older renderer on the Graphics tab.");
             var message = fatal is not null ? $"{game} stopped: {fatal}" : code switch
             {
                 0xC0000135 => $"{game} couldn't start: a Windows component it needs is missing (exit code 0xC0000135).",
