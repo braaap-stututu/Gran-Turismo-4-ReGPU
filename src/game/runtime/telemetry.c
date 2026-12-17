@@ -82,3 +82,57 @@ void gt4_telemetry_step(char *conductor, unsigned step, int runMode)
     }
     gt4_telemetry_out(&t);
 }
+
+/* Discord's status (src/host/discord.cpp): about once a second while a race runs, the course, the player's car, the race's
+   label (its kind), laps and place. The race (RaceBase +0x6C, func_003B7850's): +0 its laps (0: against the clock), +0x60
+   its entries (an entry's +0x20 is its car's 64-bit id), +0x70 its spec (+0xA0 the course's 64-bit id). The names by the
+   database's own lookups: COURSE_NAME (table 0x28, func_00447FD8) the course's, CAR_NAME (table 0x27) +0 the car's
+   (as func_00445370). */
+extern int gt4_presence_on(void);
+extern void gt4_presence_race(const char *course, const char *car, const char *label, int runMode, int rank, int cars,
+                              int lap, int laps);
+extern const char *func_00447FD8(unsigned long long course);
+extern char *SPEC_DATABASE__RaceSpec__getRaceLabel(void *spec);
+extern long long func_004454C0(void *id);
+extern int SPEC_DATABASE__DatabaseStorage__getRow_2(void *db, int key, int table, void *row);
+extern const char *func_00449CD8(int pool, int string);
+extern char D_006235A8[];
+
+typedef struct { int count, pad; char **items; } Gt4Entries;
+
+void gt4_presence_step(char *conductor, char *race, unsigned step, int runMode)
+{
+    static unsigned last;
+    int count, i, player = -1, rank = 0, lap = 0;
+    const char *course = 0, *car = 0, *label = 0;
+    void *spec;
+    if (!conductor || !race || step - last < 60u || !gt4_presence_on())
+        return;
+    last = step;
+    count = I(conductor, 0xF8A0);
+    for (i = 0; i < count && i < 32; i++) {
+        const u8 *c = (const u8 *)gt4_grid_slot(conductor, 0x6698, 0x10A0, i);
+        if (c[0x56A] == 0) { /* the player's (as gt4_telemetry_step) */
+            player = i;
+            rank = (signed char)c[0x5B3];
+            lap = *(const short *)(c + 0x5B0);
+            break;
+        }
+    }
+    spec = *(void **)(race + 0x70);
+    if (spec) {
+        course = func_00447FD8(*(const unsigned long long *)((char *)spec + 0xA0));
+        label = SPEC_DATABASE__RaceSpec__getRaceLabel(spec);
+    }
+    {
+        const Gt4Entries *l = *(const Gt4Entries **)(race + 0x60);
+        const int pick = player >= 0 ? player : 0;
+        if (l && pick < l->count && l->items[pick]) {
+            int row[16];
+            const long long id = func_004454C0(l->items[pick] + 0x20);
+            if (SPEC_DATABASE__DatabaseStorage__getRow_2(D_006235A8, (int)id, 0x27, row))
+                car = func_00449CD8(I(D_006235A8, 0x1E4), row[0]);
+        }
+    }
+    gt4_presence_race(course, car, label, runMode, rank, count, lap, I(race, 0));
+}

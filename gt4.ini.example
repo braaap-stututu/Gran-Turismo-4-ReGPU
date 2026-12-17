@@ -126,6 +126,9 @@ rt_shadows = false
 telemetry = false
 telemetry_target = 127.0.0.1:5300
 telemetry_format = fm7
+# Discord status: what you are doing (the menu, or the race's course, car, lap and place) shown under your name in
+# Discord, while Discord runs on this PC. discord_app_id: the Discord application it shows as (empty: off)
+discord_status = true
 # True triple screen (src/hal/triple.h): three 16:9 screens side by side, each drawn from its own angle
 # (not one picture stretched). Make the window span them: an Eyefinity/Surround group, or fullscreen
 # (Alt+Enter) spans the row of monitors. The HUD and mirror are on the centre screen.

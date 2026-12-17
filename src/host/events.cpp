@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "discord.h"
 #include "log.h"
 #include "settings.h"
 
@@ -60,6 +61,7 @@ void Event(const char* tag, const char* fmt, ...)
     g_last.store(last + 1, std::memory_order_release);
     g_writing.clear(std::memory_order_release);
     Log("event: %s: %s", tag, text);
+    PresenceNote(tag, text);
 }
 
 void EventsDump()
