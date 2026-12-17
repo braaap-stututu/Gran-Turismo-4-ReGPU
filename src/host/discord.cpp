@@ -705,7 +705,8 @@ void Run()
         std::string reply;
         while (pipe.Read(op, reply))
         {
-            const std::string evt = Field(reply, "evt");
+            // (events come as DISPATCH; a SUBSCRIBE's answer names its event in data and has "evt":null)
+            const std::string evt = Field(reply, "cmd") == "DISPATCH" || Field(reply, "evt") == "ERROR" ? Field(reply, "evt") : "";
             if (evt == "ERROR")
                 Log("discord: %s", Utf8Of(reply.c_str(), 300).c_str());
             else if (evt == "ACTIVITY_JOIN")
