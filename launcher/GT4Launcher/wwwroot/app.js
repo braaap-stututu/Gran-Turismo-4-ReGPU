@@ -528,9 +528,10 @@ function renderMods() {
     const it = el("div", "item" + (m.on ? "" : " off"))
     const main = el("div", "main")
     const title = el("div", "title", m.title)
-    const facts = [m.author && "by " + m.author, m.version && "version " + m.version, `${m.files} file${m.files === 1 ? "" : "s"}`, size(m.bytes)].filter(Boolean).join(" · ")
+    const facts = [m.author && "by " + m.author, m.version && "version " + m.version, (m.files || !m.adds.length) && `${m.files} file${m.files === 1 ? "" : "s"}`, size(m.bytes)].filter(Boolean).join(" · ")
     main.append(title, el("div", "meta", facts))
     if (m.about) main.append(el("div", "meta", m.about))
+    if (m.adds.length) main.append(el("div", "meta", "Adds " + m.adds.map((a) => ({ car: "the car ", maker: "the maker ", rim: "the rim " })[a.kind] + a.name).join(", ") + "."))
     if (m.beaten) main.append(el("div", "meta", `${m.beaten === m.files ? "Not used" : `${m.beaten} of its files not used`}: ${m.by} changes the same ${m.beaten === 1 ? "file" : "files"}.`))
     const sw = el("button", "switch" + (m.on ? " on" : ""))
     sw.setAttribute("role", "switch")
@@ -542,7 +543,7 @@ function renderMods() {
     const del = el("button", "ghost small danger", "Remove")
     del.disabled = stop
     del.onclick = () => guarded(async () => {
-      if (!await confirmBox(`Remove ${m.title}?`, "Its files are deleted from the mods folder, and GT4's own come back. To use it again, install it again.", "Remove")) return
+      if (!await confirmBox(`Remove ${m.title}?`, m.adds.some((a) => a.kind === "car") ? "Its files are deleted from the mods folder, and its cars leave the game. One that is in your garage stays there, with the looks of one of GT4's own cars until you install the mod again." : "Its files are deleted from the mods folder, and GT4's own come back. To use it again, install it again.", "Remove")) return
       mods = await call("mods.remove", { name: m.name })
       renderMods()
       toast(`${m.title} removed.`, true)
@@ -573,7 +574,7 @@ async function addMod(folder) {
     }
     if (r) {
       const left = r.leftCount ? ` Left out, not files of GT4's: ${r.left.join(", ")}${r.leftCount > r.left.length ? ` and ${r.leftCount - r.left.length} more` : ""}.` : ""
-      modsSaid = [`Installed ${r.installed.join(", ")}. Used from the next start.${left}`, "done"]
+      modsSaid = [`Installed ${r.installed.join(", ")}. Used from the next start.${left}${(r.warnings || []).map((w) => " " + w).join("")}`, "done"]
     } else modsSaid = ["", ""]
   } catch (e) { modsSaid = [e.message, "error"] }
   try { mods = await call("mods.state") } catch { }

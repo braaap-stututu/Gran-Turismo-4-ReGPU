@@ -8,7 +8,8 @@ namespace GT4Launcher;
 /// Mods: files that take the place of the disc's GT4.VOL files (docs/MODS.md; src/hal/disc_volume.cpp uses them). Each
 /// one is a folder in mods beside gt4pc.exe, its files in the volume's own folders; one switched off is moved to
 /// mods_off. Installed from a zip, a folder or loose files: each file's place is found from the disc's own list of
-/// files (gt4pc --list-files), so nothing is ever written outside the mod's folder.
+/// files (gt4pc --list-files), so nothing is ever written outside the mod's folder. Mods that add cars, in the form
+/// GT3 and GT4 Revisited use, go in as they are (CarMods.cs).
 /// </summary>
 public static class Mods
 {
@@ -16,9 +17,9 @@ public static class Mods
     public static string Off => Path.Combine(Paths.GameDir, "mods_off");
 
     /// <summary>A mod. Beaten: how many of its files another mod's take the place of, and By: that mod (or mods).</summary>
-    public sealed record Mod(string Name, string Title, string Author, string Version, string About, bool On, int Files, long Bytes, int Beaten, string By);
+    public sealed record Mod(string Name, string Title, string Author, string Version, string About, bool On, int Files, long Bytes, int Beaten, string By, CarMods.Item[] Adds);
     /// <summary>What an install did, or (dry) would do: each file's place, and what is odd about it.</summary>
-    public sealed record Report(string Name, string Folder, bool Replaces, Placed[] Files, string[] Left, string[] Warnings);
+    public sealed record Report(string Name, string Folder, bool Replaces, Placed[] Files, string[] Left, string[] Warnings, CarMods.Item[] Adds);
     public sealed record Placed(string From, string To, long Bytes);
 
     /// <summary>GT4.VOL's top folders: one of these straight in mods holds files put there by hand, not a mod.</summary>
@@ -40,8 +41,8 @@ public static class Mods
         int loose = 0;
         if (Directory.Exists(Root))
         {
-            // as the game goes: folders by name, the later one wins, and files straight in mods win over all
-            foreach (var dir in Folders(Root))
+            // as the game goes: the higher priority (mod.ini) wins, then the later name, and files straight in mods win over all
+            foreach (var dir in Folders(Root).OrderBy(d => Priority(d.FullName)))
             {
                 files[dir.Name] = Places(dir);
                 foreach (var f in files[dir.Name]) owner[f] = dir.Name;
@@ -73,6 +74,12 @@ public static class Mods
     static List<string> Places(DirectoryInfo dir)
     {
         var list = new List<string>();
+        if (CarMods.Read(dir).Adds.Length > 0) // (one that adds cars: what is in its files folder, if it has one)
+        {
+            var files = new DirectoryInfo(Path.Combine(dir.FullName, "files"));
+            if (files.Exists) list.AddRange(files.EnumerateFiles("*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(files.FullName, f.FullName).Replace('\\', '/')));
+            return list;
+        }
         foreach (var f in dir.EnumerateFiles("*", SearchOption.AllDirectories))
         {
             var parts = Path.GetRelativePath(dir.FullName, f.FullName).Split('\\', '/');
@@ -85,18 +92,25 @@ public static class Mods
     static Mod Read(DirectoryInfo dir, bool on, int files, int beaten, string by)
     {
         var i = Info(dir.FullName);
-        return new Mod(dir.Name, i.Title, i.Author, i.Version, i.About, on, files, dir.EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length), beaten, by);
+        return new Mod(dir.Name, i.Title, i.Author, i.Version, i.About, on, files, dir.EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length), beaten, by, CarMods.Read(dir).Adds);
     }
 
     /// <summary>mod.ini: name, author, version, description (key = value). All of it optional.</summary>
     static (string Title, string Author, string Version, string About) Info(string dir)
     {
+        var v = Ini(dir);
+        return (v.GetValueOrDefault("name", "") is { Length: > 0 } n ? n : Path.GetFileName(dir), v.GetValueOrDefault("author", ""), v.GetValueOrDefault("version", ""), v.GetValueOrDefault("description", ""));
+    }
+
+    static int Priority(string dir) => int.TryParse(Ini(dir).GetValueOrDefault("priority", ""), out int n) ? n : 0;
+
+    static Dictionary<string, string> Ini(string dir)
+    {
         var file = Path.Combine(dir, "mod.ini");
         string text = "";
         try { if (File.Exists(file) && new FileInfo(file).Length < 64 << 10) text = File.ReadAllText(file); }
         catch (Exception x) when (x is IOException or UnauthorizedAccessException) { }
-        var v = Values(text);
-        return (v.GetValueOrDefault("name", "") is { Length: > 0 } n ? n : Path.GetFileName(dir), v.GetValueOrDefault("author", ""), v.GetValueOrDefault("version", ""), v.GetValueOrDefault("description", ""));
+        return Values(text);
     }
 
     static Dictionary<string, string> Values(string ini)
@@ -107,7 +121,9 @@ public static class Mods
             var t = line.Trim().TrimStart('\uFEFF');
             int eq = t.IndexOf('=');
             if (eq <= 0 || t[0] is '#' or ';') continue;
-            var value = t[(eq + 1)..].Trim();
+            var value = t[(eq + 1)..];
+            if (value.IndexOf(" ;", StringComparison.Ordinal) is >= 0 and int note) value = value[..note];
+            value = value.Trim();
             v[t[..eq].Trim()] = value.Length > 300 ? value[..300] : value;
         }
         return v;
@@ -152,7 +168,9 @@ public static class Mods
     {
         public string Source = "";            // the zip or folder, or "" for loose files
         public string Name = "";
+        public string Folder = "";            // a mod that adds cars: its own, kept as it is
         public bool Named, Replace;
+        public bool Rest;                     // what else was beside such mods: nothing wrong if it's of no use
         public List<(string Path, long Bytes, Func<Stream> Open)> Files = [];
         public Dictionary<string, string> Picked = []; // a file here: its place in GT4.VOL
         public void Dispose() { _zip?.Dispose(); _zip = null; }
@@ -234,6 +252,29 @@ public static class Mods
         else throw new ArgumentException("Unknown answer.");
     }
 
+    /// <summary>A package that holds mods which add cars: one for each of them, and one for whatever else is there.</summary>
+    static void Split(Package p)
+    {
+        var roots = CarMods.Roots(p.Files.Select(f => f.Path.Replace('\\', '/')));
+        if (roots.Length == 0) return;
+        var found = roots.ToDictionary(r => r, _ => new List<(string Path, long Bytes, Func<Stream> Open)>(), StringComparer.OrdinalIgnoreCase);
+        var rest = new List<(string Path, long Bytes, Func<Stream> Open)>();
+        foreach (var f in p.Files)
+        {
+            var path = f.Path.Replace('\\', '/');
+            var root = roots.FirstOrDefault(r => path.StartsWith(r, StringComparison.OrdinalIgnoreCase)); // (the deepest first)
+            if (root is null) rest.Add(f);
+            else found[root].Add((path[root.Length..], f.Bytes, f.Open));
+        }
+        foreach (var (root, files) in found.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var name = root.TrimEnd('/').Split('/')[^1] is { Length: > 0 } n ? n : p.Name;
+            Waiting.Enqueue(new Package { Source = p.Source, Name = name, Folder = FolderName(name), Named = true, Files = files });
+        }
+        p.Files = rest;
+        p.Rest = true;
+    }
+
     /// <summary>Installs what can be: { ask } with a question for Answer, or { installed, left } when all of it is done.</summary>
     public static async Task<object> Continue()
     {
@@ -242,10 +283,17 @@ public static class Mods
             var (all, byName) = await Volume();
             while (Waiting.TryPeek(out var p))
             {
+                if (p is { Folder: "", Rest: false, Source.Length: > 0 }) Split(p);
+                if (p.Rest && Waiting.Count > 1 && Waiting.Any(w => w.Folder.Length > 0)) // its zip stays open for the others: they go first
+                {
+                    Waiting.Dequeue();
+                    Waiting.Enqueue(p);
+                    continue;
+                }
                 if (Install(p, all, byName) is { } ask) return new { ask };
                 Waiting.Dequeue().Dispose();
             }
-            var r = new { installed = Done.ToArray(), left = Left.Take(12).ToArray(), leftCount = Left.Count };
+            var r = new { installed = Done.ToArray(), warnings = Reports.SelectMany(x => x.Warnings).Distinct().Take(12).ToArray(), left = Left.Take(12).ToArray(), leftCount = Left.Count };
             Cancel();
             return r;
         }
@@ -255,6 +303,7 @@ public static class Mods
     static object? Install(Package p, Dictionary<string, string> all, ILookup<string, string> byName)
     {
         var what = p.Source.Length > 0 ? p.Source : "These files";
+        if (p.Folder.Length > 0) return InstallCars(p, what);
         // each file's place: its path there with the folders above it (the zip's, the mod's) passed over; else by its
         // name and as many of its folders as agree
         var place = new Dictionary<string, (string From, long Bytes, Func<Stream> Open)>(StringComparer.OrdinalIgnoreCase);
@@ -293,6 +342,7 @@ public static class Mods
             if (!place.TryAdd(to, (path, bytes, open)))
                 throw new InvalidDataException($"{what}: there are two files for {to} ({place[to].From} and {path}). If it holds several versions of the mod, unpack it and add the folder of the one you want.");
         }
+        if (place.Count == 0 && p.Rest) { Left.AddRange(left); return null; }
         if (place.Count == 0) throw new InvalidDataException(What(p, what));
 
         if (!p.Named && keep.FirstOrDefault(k => k.Name.Equals("mod.ini", StringComparison.OrdinalIgnoreCase)) is { Name: not null } ini)
@@ -303,6 +353,32 @@ public static class Mods
         if (p.Name.Length == 0) return new { kind = "name", file = "", name = Path.GetFileNameWithoutExtension(place.Values.First().From) };
         var folder = FolderName(p.Name);
 
+        return Put(p, what, folder, place.ToDictionary(f => f.Key, f => f.Value), keep, left, Odd(place), []);
+    }
+
+    /// <summary>A mod that adds cars: every file of it as it is, in a folder of its own name.</summary>
+    static object? InstallCars(Package p, string what)
+    {
+        var place = new Dictionary<string, (string From, long Bytes, Func<Stream> Open)>(StringComparer.OrdinalIgnoreCase);
+        var left = new List<string>();
+        foreach (var (path, bytes, open) in p.Files)
+            if (CarMods.Place(path) is { } to) { if (!place.TryAdd(to, (path, bytes, open))) throw new InvalidDataException($"{what}: there are two files for {to}."); }
+            else left.Add(path.Split('/')[^1]);
+        if (place.TryGetValue("mod.ini", out var ini))
+        {
+            using var r = new StreamReader(ini.Open(), Encoding.UTF8);
+            if (Values(r.ReadToEnd()).GetValueOrDefault("name", "") is { Length: > 0 } n) p.Name = n;
+        }
+        var rims = Waiting.Where(w => w.Folder.Length > 0).SelectMany(w => w.Files).Where(f => f.Path.StartsWith("wheels/", StringComparison.OrdinalIgnoreCase)).Select(f => Path.GetFileNameWithoutExtension(f.Path))
+            .Concat(Reports.SelectMany(r => r.Adds).Where(a => a.Kind == "rim").Select(a => a.Label))
+            .Concat(Directory.Exists(Root) ? Folders(Root).SelectMany(d => CarMods.Read(d).Adds).Where(a => a.Kind == "rim").Select(a => a.Label) : [])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var has = CarMods.Read(place.ToDictionary(f => f.Key, f => f.Value.Open, StringComparer.OrdinalIgnoreCase), rims.Contains);
+        return Put(p, what, p.Folder, place, [], left, [.. has.Warnings, .. CarMods.Unused(p.Files.Select(f => f.Path))], has.Adds);
+    }
+
+    static object? Put(Package p, string what, string folder, Dictionary<string, (string From, long Bytes, Func<Stream> Open)> place, List<(string Name, long Bytes, Func<Stream> Open)> keep, List<string> left, string[] odd, CarMods.Item[] adds)
+    {
         var was = new[] { Root, Off }.Select(r => Path.Combine(r, folder)).FirstOrDefault(Directory.Exists);
         if (was is not null && !p.Replace && !_dry) return new { kind = "replace", file = "", name = folder };
 
@@ -310,7 +386,7 @@ public static class Mods
         var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(Paths.GameDir))!);
         if (drive.AvailableFreeSpace < need + (64 << 20)) throw new IOException($"{what} needs {need >> 20} MB, more than drive {drive.Name} has free.");
 
-        Reports.Add(new Report(p.Name, folder, was is not null, [.. place.Select(f => new Placed(f.Value.From, f.Key, f.Value.Bytes))], [.. left], Odd(place)));
+        Reports.Add(new Report(p.Name, folder, was is not null, [.. place.Select(f => new Placed(f.Value.From, f.Key, f.Value.Bytes))], [.. left], odd, adds));
         if (_dry)
         {
             Done.Add(p.Name);
@@ -365,6 +441,9 @@ public static class Mods
     {
         var ext = p.Files.Select(f => Path.GetExtension(f.Path).ToLowerInvariant()).ToHashSet();
         var start = p.Source.Length > 0 ? $"{what} has no files" : "None of these are files";
+        if (ext.Contains(".glb")) return $"{start} of GT4's. A mod that adds a car has a cars folder with the car's .ini in it, which this one doesn't.";
+        if (p.Files.Any(f => f.Path.Replace('\\', '/').Split('/') is [.., "events", _]) && ext.Contains(".ini")) return $"{start} of GT4's. Mods with events of their own aren't supported yet.";
+        if (p.Files.Any(f => f.Path.Replace('\\', '/').Contains("liveries/"))) return $"{start} of GT4's. Mods with liveries and paint colours aren't supported yet.";
         if (ext.Overlaps([".dds", ".png"])) return $"{start} of GT4's. It looks like a texture pack: put its folder in the textures folder (Graphics page).";
         if (ext.Contains(".mp3")) return $"{start} of GT4's. Songs go in the mp3 folder (Enhancements, Sound).";
         if (ext.Contains(".xdelta") || ext.Contains(".iso")) return $"{start} of GT4's: it's a disc image or a patch for one, which can't be installed here.";

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 #include <utility>
@@ -61,6 +62,25 @@ uint32_t GridCarsEarly()
     return 6;
 }
 
+// Is there a mod that adds a car (docs/MODS.md)? Their models can be far bigger than the disc's, and every car of a race has
+// a place as big as the biggest (gt4_car_room, mod_cars.cpp).
+bool ModCarsEarly()
+{
+#ifndef GT4_SPECII
+    wchar_t path[MAX_PATH];
+    std::filesystem::path dir;
+    if (const DWORD n = GetEnvironmentVariableW(L"GT4_MODS_DIR", path, MAX_PATH); n && n < MAX_PATH)
+        dir = path;
+    else
+        GetModuleFileNameW(nullptr, path, MAX_PATH), dir = std::filesystem::path(path).parent_path() / L"mods";
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(dir, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+        if (_wcsicmp(it->path().extension().c_str(), L".ini") == 0 && _wcsicmp(it->path().parent_path().filename().c_str(), L"cars") == 0)
+            return true;
+#endif
+    return false;
+}
+
 uint32_t g_ramSize = 0;
 
 // Memory inside the guest RAM's range that isn't ours. Kaspersky, for one, puts a few 4 KB blocks into every new 32-bit
@@ -98,8 +118,14 @@ uint32_t GuestRamSize()
         if (GetEnvironmentVariableA("GT4_GUEST_RAM_MB", buf, sizeof(buf)))
             mb = strtoul(buf, nullptr, 10);
     }
-    else if (const uint32_t cars = GridCarsEarly(); cars > 8)
-        mb = 32 + ((std::min(cars, 32u) - 8) * 2 + 15) / 16 * 16; // 2 MB a car past eight, in 16 MB steps
+    else
+    {
+        const uint32_t cars = std::clamp(GridCarsEarly(), 6u, 32u);
+        uint32_t more = cars > 8 ? (cars - 8) * 2 : 0; // 2 MB a car past eight
+        if (ModCarsEarly())
+            more += 10 + cars * 3 / 2; // 1.5 MB a car, and the menus' and the longer display lists
+        mb = std::min(32 + (more + 15) / 16 * 16, 128u); // in 16 MB steps
+    }
     if (mb < 32 || mb > 128)
         mb = 32;
     return g_ramSize = mb << 20;
@@ -294,6 +320,12 @@ BOOL StartSuspended(const wchar_t* exe, bool wine, PROCESS_INFORMATION& pi)
     si.StartupInfo.cb = sizeof(STARTUPINFOW);
     DWORD64 policy = 0;
     char buf[32];
+#if GT4_X64
+    // Windows hands out addresses from the bottom up, and for a program that can't be moved (/FIXED) it starts at 0: the
+    // host's own memory, the renderer's most of all, then fills the 2 GB that game code can reach, until a thread of the
+    // game finds no room for its stack and it stops. With both of these it starts far above.
+    policy = PROCESS_CREATION_MITIGATION_POLICY_BOTTOM_UP_ASLR_ALWAYS_ON | PROCESS_CREATION_MITIGATION_POLICY_HIGH_ENTROPY_ASLR_ALWAYS_ON;
+#endif
     if (GetEnvironmentVariableA("GT4_TEST_ASLR", buf, sizeof(buf)))
         policy = strtoull(buf, nullptr, 16);
     if (!(policy & kCfgBits))

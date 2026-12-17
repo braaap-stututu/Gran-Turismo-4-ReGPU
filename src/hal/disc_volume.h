@@ -21,8 +21,11 @@ int DiscVolumeCopyOut(const std::string& path, const std::filesystem::path& outD
 
 // Mods (docs/MODS.md): files in this folder, by the volume's own paths, take the place of the volume's files of
 // those names, at any size: mods/<a mod's folder>/projects/slide/slide.adc, or mods/projects/slide/slide.adc. Two
-// mods with the same file: the folder later in the alphabet wins, and files straight in mods win over all. Set the folder at start-up; the disc's server puts them in place
-// once the image is open (DiscModsStart), before the game reads.
+// mods with the same file: the higher priority in their mod.ini wins, then the folder later in the alphabet, and files
+// straight in mods win over all. New cars, makers and rims: hal/mod_cars.h. Set the folder at start-up; the disc's
+// server puts them in place once the image is open (DiscModsStart), before the game reads.
 void DiscModsFolder(const std::filesystem::path& dir);
 void DiscModsStart();
+// The files the mods add to the volume (new cars' and so on) written to a folder, to look at. Their paths.
+std::vector<std::string> DiscModsCopyOut(const std::filesystem::path& outDir);
 }

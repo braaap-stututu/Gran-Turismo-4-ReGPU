@@ -11,5 +11,6 @@ HANDLE CreateGameThread(size_t stack, LPTHREAD_START_ROUTINE entry, void* param)
 #if defined(_M_X64)
 void* LowAlloc(size_t n);
 void LowFree(void* p);
+void LogLowMemory(const char* when); // how much is free below 2 GB, for the log
 #endif
 }

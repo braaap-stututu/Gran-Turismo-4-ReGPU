@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "hal/low_memory.h"
 #include "hal/game_abi.h"
 #include "host/log.h"
@@ -39,6 +40,19 @@ void LowFree(void* p)
         HeapFree(LowHeap(), 0, p);
 }
 
+void LogLowMemory(const char* when)
+{
+    size_t all = 0, largest = 0;
+    MEMORY_BASIC_INFORMATION mbi{};
+    for (uintptr_t a = 0x10000; a < kTop && VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)); a = uintptr_t(mbi.BaseAddress) + mbi.RegionSize)
+        if (mbi.State == MEM_FREE)
+        {
+            const size_t n = std::min(uintptr_t(mbi.BaseAddress) + mbi.RegionSize, kTop) - a;
+            all += n, largest = std::max(largest, n);
+        }
+    Log("low memory: %zu MB free below 2 GB, the largest block %zu MB (%s)", all >> 20, largest >> 20, when);
+}
+
 HANDLE CreateGameThread(size_t stack, LPTHREAD_START_ROUTINE entry, void* param)
 {
     // CreateThread has no say in where the stack goes. Its own system call does: ZeroBits, as a mask of the
@@ -53,6 +67,7 @@ HANDLE CreateGameThread(size_t stack, LPTHREAD_START_ROUTINE entry, void* param)
     if (status < 0)
     {
         Log("low memory: no thread with a stack below 2 GB (status %08lX)", status);
+        LogLowMemory("now");
         return nullptr;
     }
     return h;

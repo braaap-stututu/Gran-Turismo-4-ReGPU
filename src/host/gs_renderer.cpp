@@ -798,6 +798,7 @@ struct Target
     // (ViewHistory: a view reading another view's picture as its last one)
     uint64_t writeNum = ~0ull;
     int writeView = -1;
+    UINT pages = 0; uint64_t pagesAt = 0; // GS pages from its FBP on the last picture that drew into it covered (NotePages)
     UINT usedW = 0, usedH = 0; // GS pixels anything was drawn to lately (NoteUsed): the rest is margin (ExtentW), black
     UINT lateW = 0, lateH = 0;
     uint64_t usedAt = 0;
@@ -825,6 +826,7 @@ struct Depth
     UINT dsv = 0;
     UINT w = 0, h = 0; // GS pixels held, as Target
     uint64_t lastUse = 0; // the last frame that drew or read it (TrimTargets)
+    UINT pages = 0; uint64_t pagesAt = 0; // as Target's
     // MSAA: as Target's (MsDepthResolve brings tex up to date)
     ComPtr<ID3D12Resource> ms;
     UINT msDsv = 0, msSrv = 0;
@@ -2445,6 +2447,56 @@ void NoteNewTarget()
         LogTargetMemory("made");
 }
 
+// What GT4 still has in GS memory. It takes its buffers for a picture's passes from wherever there is room, so one pass is at
+// another FBP every few pictures: a race draws full-size pictures at some 120 of them, when 4 MB hold seven at most. A
+// target (or Z buffer) was kept for each, 5 GB of them at render scale 6 with 1 GB in use. One whose pages have mostly been
+// drawn over since it was last used holds nothing the GS still has: the next new one takes it over, and TrimTargets lets go
+// of those nothing took. GT4_TARGET_PAGES=0: never.
+bool PagesOn()
+{
+    static const bool on = !getenv("GT4_TARGET_PAGES") || atoi(getenv("GT4_TARGET_PAGES")) != 0;
+    return on;
+}
+uint64_t g_pageAt[512]; // by GS page (8 KB): the last picture that drew into it
+// x (a Target or a Depth at page `first`) is used (written: drawn into) down to line h, `fbw` pages wide, in pixel format psm
+template <class X> void NotePages(X& x, uint32_t first, uint32_t fbw, uint32_t psm, UINT h, bool written = true)
+{
+    const UINT rows = psm & 2 ? 64 : 32, n = std::max(1u, fbw) * ((h + rows - 1) / rows);
+    const uint32_t end = std::min(512u, first + n);
+    if (x.pagesAt != g_r.number || x.pages < n)
+        x.pages = x.pagesAt == g_r.number ? std::max(x.pages, n) : n, x.pagesAt = g_r.number;
+    if (written && end > first && (g_pageAt[first] != g_r.number || g_pageAt[end - 1] != g_r.number))
+        for (uint32_t i = first; i < end; i++)
+            g_pageAt[i] = g_r.number;
+}
+// (unused for a few pictures, too: in-between ones and other views draw what the first drew)
+template <class X> bool DrawnOver(const X& x, uint32_t first)
+{
+    if (!PagesOn() || !x.pages || x.lastUse + 4 >= g_r.number)
+        return false;
+    UINT over = 0, all = 0;
+    for (uint32_t i = first; i < std::min(512u, first + x.pages); i++)
+        all++, over += g_pageAt[i] > x.lastUse;
+    return all && over * 2 >= all;
+}
+
+// What the draws at an FBP asked of its target's grid (Target::tallAt and on), for the next target there
+struct FbpNotes { uint64_t tallAt = 0, wideAt = 0, wholeAt = 0; };
+FbpNotes g_fbpNotes[512];
+void KeepNotes(uint32_t fbp, const Target& t)
+{
+    if (PagesOn() && fbp / 32 < 512)
+        g_fbpNotes[fbp / 32] = { t.tallAt, t.wideAt, t.wholeAt };
+}
+void GiveNotes(uint32_t fbp, Target& t)
+{
+    if (PagesOn() && fbp / 32 < 512)
+        t.tallAt = g_fbpNotes[fbp / 32].tallAt, t.wideAt = g_fbpNotes[fbp / 32].wideAt, t.wholeAt = g_fbpNotes[fbp / 32].wholeAt;
+}
+}
+Grid GridFor(const Target& t);
+namespace
+{
 // (a new one made to hold w x h GS pixels: the draw that makes it would grow it at once, a second
 // pair of resources)
 Target& RealTargetFor(uint32_t fbp, ID3D12GraphicsCommandList* list, UINT w = 0, UINT h = 0)
@@ -2456,14 +2508,25 @@ Target& RealTargetFor(uint32_t fbp, ID3D12GraphicsCommandList* list, UINT w = 0,
     // buffer) every few frames, 3.5 to 4.5 ms each. GT4_TARGET_REUSE=0: never.
     static const bool reuse = !getenv("GT4_TARGET_REUSE") || atoi(getenv("GT4_TARGET_REUSE")) != 0;
     const UINT ew = ExtentW(std::max(64u, w + 1) - 1), eh = ExtentH(std::max(32u, h + 1) - 1);
+    Target noted;
+    GiveNotes(fbp, noted);
+    const Grid made = noted.tallAt || noted.wideAt || noted.wholeAt ? GridFor(noted) : g_makeGrid.y ? g_makeGrid : Grid{ float(Scale()), float(ScaleY()) };
+    auto take = g_r.targets.end(); // (one drawn over, the last used, at the same grid; else any unused for long)
     for (auto it = g_r.targets.begin(); reuse && it != g_r.targets.end(); ++it)
     {
-        Target& o = it->second;
-        if (o.lastUse + 600 >= g_r.number || o.w != ew || o.h != eh || !o.tex || !o.ab)
+        const Target& o = it->second;
+        if (o.w != ew || o.h != eh || !o.tex || !o.ab)
             continue;
+        const bool over = Grid{ o.sx, o.sy } == made && DrawnOver(o, it->first / 32);
+        if (over ? take == g_r.targets.end() || o.lastUse > take->second.lastUse : take == g_r.targets.end() && o.lastUse + 600 < g_r.number)
+            take = it;
+    }
+    if (auto it = take; it != g_r.targets.end())
+    {
         if (const uint32_t i = SlotIndex(it->first, true); i < 512)
             g_r.targetAt[i] = nullptr, g_r.snapTargetAt[i] = nullptr, g_r.shadowTargetAt[i] = nullptr;
         const uint32_t was = it->first;
+        KeepNotes(was, it->second);
         auto node = g_r.targets.extract(it);
         node.key() = fbp;
         Target& t = g_r.targets.insert(std::move(node)).position->second;
@@ -2471,7 +2534,8 @@ Target& RealTargetFor(uint32_t fbp, ID3D12GraphicsCommandList* list, UINT w = 0,
         Transition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET), AbTransition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
         Noted(list, __LINE__)->ClearRenderTargetView(Rtv(t.rtv), black, 0, nullptr), Noted(list, __LINE__)->ClearRenderTargetView(Rtv(t.abRtv), none, 0, nullptr);
         t.msLive = t.msSynced = false; // (cleared: the copy starts again from it)
-        t.writeNum = ~0ull, t.writeView = -1, t.usedW = t.usedH = t.lateW = t.lateH = 0, t.usedAt = 0, t.tallAt = t.wideAt = t.wholeAt = 0;
+        t.writeNum = ~0ull, t.writeView = -1, t.usedW = t.usedH = t.lateW = t.lateH = 0, t.usedAt = 0, t.tallAt = t.wideAt = t.wholeAt = 0, t.pages = 0, t.pagesAt = 0;
+        GiveNotes(fbp, t);
         g_bound.Forget();
         static int told = 0;
         if (told < 6 || told % 100 == 0)
@@ -2481,7 +2545,11 @@ Target& RealTargetFor(uint32_t fbp, ID3D12GraphicsCommandList* list, UINT w = 0,
     }
     Log("gs renderer: new frame buffer target for FBP %u", fbp);
     NoteNewTarget();
+    const Grid asked = g_makeGrid;
+    g_makeGrid = made;
     Target& t = g_r.targets.emplace(fbp, MakeTarget(list, std::max(64u, w + 1), std::max(32u, h + 1))).first->second;
+    g_makeGrid = asked;
+    GiveNotes(fbp, t);
     return t.lastUse = g_r.number, t;
 }
 
@@ -2715,11 +2783,19 @@ Depth& RealDepthFor(uint32_t zbp, ID3D12GraphicsCommandList* list, UINT w, UINT 
         return d->lastUse = g_r.number, *d;
     static const bool reuse = !getenv("GT4_TARGET_REUSE") || atoi(getenv("GT4_TARGET_REUSE")) != 0; // (RealTargetFor)
     const UINT ew = ExtentW(w), eh = ExtentH(h);
+    const Grid made = g_makeGrid.y ? g_makeGrid : Grid{ float(Scale()), float(ScaleY()) };
+    auto take = g_r.depths.end();
     for (auto it = g_r.depths.begin(); reuse && it != g_r.depths.end(); ++it)
     {
-        Depth& o = it->second;
-        if (o.lastUse + 600 >= g_r.number || o.w != ew || o.h != eh || !o.tex)
+        const Depth& o = it->second;
+        if (o.w != ew || o.h != eh || !o.tex)
             continue;
+        const bool over = Grid{ o.sx, o.sy } == made && DrawnOver(o, it->first);
+        if (over ? take == g_r.depths.end() || o.lastUse > take->second.lastUse : take == g_r.depths.end() && o.lastUse + 600 < g_r.number)
+            take = it;
+    }
+    if (auto it = take; it != g_r.depths.end())
+    {
         if (const uint32_t i = SlotIndex(it->first, false); i < 512)
             g_r.depthAt[i] = nullptr, g_r.snapDepthAt[i] = nullptr, g_r.shadowDepthAt[i] = nullptr;
         auto node = g_r.depths.extract(it);
@@ -2727,7 +2803,7 @@ Depth& RealDepthFor(uint32_t zbp, ID3D12GraphicsCommandList* list, UINT w, UINT 
         Depth& d = g_r.depths.insert(std::move(node)).position->second;
         Noted(list, __LINE__)->ClearDepthStencilView(Dsv(d.dsv), D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
         d.msLive = false;
-        d.usedW = d.usedH = d.lateW = d.lateH = 0, d.usedAt = 0;
+        d.usedW = d.usedH = d.lateW = d.lateH = 0, d.usedAt = 0, d.pages = 0, d.pagesAt = 0;
         g_bound.Forget();
         return d.lastUse = g_r.number, d;
     }
@@ -2741,17 +2817,18 @@ void DepthBarrier(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESO
 // d holds at least w x h GS pixels. A depth buffer cannot be copied in part, so the old depths are
 // drawn into the new one. The caller sets its own pipeline, targets, viewport and tables after.
 // to: with other samples a GS pixel from here on
-void GrowDepth(ID3D12GraphicsCommandList* list, Depth& d, UINT w, UINT h, Grid to = {})
+void GrowDepth(ID3D12GraphicsCommandList* list, Depth& d, UINT w, UINT h, Grid to = {}, bool shrink = false)
 {
     const bool rescale = to.y && to != Grid{ d.sx, d.sy };
-    if (!rescale && d.w >= std::min(w, kTargetW) && d.h >= std::min(h, kTargetH))
+    if (!rescale && !shrink && d.w >= std::min(w, kTargetW) && d.h >= std::min(h, kTargetH))
         return;
     static int told = 0;
     MsDepthDrop(list, d);
     const Depth old = d;
-    d = MakeDepth(list, std::max(d.w, ExtentW(w)), std::max(d.h, ExtentH(h)), d.dsv, rescale ? to : Grid{ d.sx, d.sy }); // the slot passes on (descriptors already recorded were read)
+    d = MakeDepth(list, shrink ? ExtentW(w) : std::max(d.w, ExtentW(w)), shrink ? ExtentH(h) : std::max(d.h, ExtentH(h)), d.dsv, rescale ? to : Grid{ d.sx, d.sy }); // the slot passes on (descriptors already recorded were read)
+    d.lastUse = old.lastUse, d.pages = old.pages, d.pagesAt = old.pagesAt;
     if (told < 40)
-        told++, Log("gs renderer: Z buffer grows %ux%u -> %ux%u GS pixels", old.w, old.h, d.w, d.h);
+        told++, Log("gs renderer: Z buffer resized %ux%u -> %ux%u GS pixels", old.w, old.h, d.w, d.h);
     const UINT srv = AllocSrv();
     D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = DXGI_FORMAT_R32_FLOAT;
@@ -4795,6 +4872,101 @@ void TrimTextures()
     ReleaseLater(std::move(dead));
 }
 
+uint64_t DropTarget(Target& t)
+{
+    if (!t.tex)
+        return 0;
+    const uint64_t n = uint64_t(t.w) * t.h * UINT(t.sx * t.sy + 0.5f) * 5;
+    g_r.uploads[g_r.frame].push_back(std::move(t.tex)); // (released once the frame retires)
+    g_r.uploads[g_r.frame].push_back(std::move(t.ab));
+    g_r.deadSrv[g_r.frame].push_back(t.srv);
+    g_r.deadSrv[g_r.frame].push_back(t.abSrv);
+    g_r.freeRtv.push_back(t.rtv);
+    g_r.freeRtv.push_back(t.abRtv);
+    MsTargetDrop(t);
+    return n;
+}
+uint64_t DropDepth(Depth& d)
+{
+    if (!d.tex)
+        return 0;
+    const uint64_t n = uint64_t(d.w) * d.h * UINT(d.sx * d.sy + 0.5f) * 4;
+    g_r.uploads[g_r.frame].push_back(std::move(d.tex));
+    g_r.freeDsv.push_back(d.dsv);
+    MsDepthDrop(nullptr, d);
+    return n;
+}
+// The target at FBP key, or the Z buffer at ZBP key, and its in-between copies let go: their bytes
+uint64_t DropAt(uint32_t key, bool z)
+{
+    uint64_t n = 0;
+    const uint32_t i = SlotIndex(key, !z);
+    if (!z)
+    {
+        auto it = g_r.targets.find(key);
+        KeepNotes(key, it->second);
+        n += DropTarget(it->second);
+        g_r.targets.erase(it);
+        for (auto* m : { &g_r.snapTargets, &g_r.shadowTargets })
+            if (auto c = m->find(key); c != m->end())
+                n += DropTarget(c->second.t), m->erase(c);
+        if (i < 512)
+            g_r.targetAt[i] = nullptr, g_r.snapTargetAt[i] = nullptr, g_r.shadowTargetAt[i] = nullptr;
+    }
+    else
+    {
+        auto it = g_r.depths.find(key);
+        n += DropDepth(it->second);
+        g_r.depths.erase(it);
+        for (auto* m : { &g_r.snapDepths, &g_r.shadowDepths })
+            if (auto c = m->find(key); c != m->end())
+                n += DropDepth(c->second.d), m->erase(c);
+        if (i < 512)
+            g_r.depthAt[i] = nullptr, g_r.snapDepthAt[i] = nullptr, g_r.shadowDepthAt[i] = nullptr;
+    }
+    return n;
+}
+// Those drawn over (DrawnOver) that nothing has taken over, last used before picture `before`; and the in-between copies
+// of 300 pictures ago, which nothing reads (a race of whole pictures makes none: the menus' stayed for all of it)
+void DropDrawnOver(uint64_t before)
+{
+    static std::vector<std::pair<uint32_t, bool>> gone;
+    gone.clear();
+    for (const auto& [k, t] : g_r.targets)
+        if (t.lastUse < before && DrawnOver(t, k / 32))
+            gone.push_back({ k, false });
+    for (const auto& [k, d] : g_r.depths)
+        if (d.lastUse < before && DrawnOver(d, k))
+            gone.push_back({ k, true });
+    for (const auto& [k, z] : gone)
+        DropAt(k, z);
+    const auto stale = [](uint64_t gen, uint64_t now, uint64_t held) { return gen + 300 < now && gen != held; };
+    const auto targets = [&](auto& copies, auto& at, uint64_t now, uint64_t held) {
+        for (auto it = copies.begin(); it != copies.end();)
+            if (stale(it->second.gen, now, held))
+            {
+                if (const uint32_t i = SlotIndex(it->first, true); i < 512)
+                    at[i] = nullptr;
+                DropTarget(it->second.t), it = copies.erase(it);
+            }
+            else
+                ++it;
+    };
+    const auto depths = [&](auto& copies, auto& at, uint64_t now, uint64_t held) {
+        for (auto it = copies.begin(); it != copies.end();)
+            if (stale(it->second.gen, now, held))
+            {
+                if (const uint32_t i = SlotIndex(it->first, false); i < 512)
+                    at[i] = nullptr;
+                DropDepth(it->second.d), it = copies.erase(it);
+            }
+            else
+                ++it;
+    };
+    targets(g_r.snapTargets, g_r.snapTargetAt, g_r.snapGen, g_r.heldGen), depths(g_r.snapDepths, g_r.snapDepthAt, g_r.snapGen, g_r.heldGen);
+    targets(g_r.shadowTargets, g_r.shadowTargetAt, g_r.shadowGen, 0), depths(g_r.shadowDepths, g_r.shadowDepthAt, g_r.shadowGen, 0);
+}
+
 // Targets and Z buffers are made for each FBP and ZBP the game draws at, and GT4 moves its buffers
 // about between menus, movies and races: kept for the session, the boot and menus alone made 131
 // of them, 8 GB at render scale 6 on a 3440x1440 screen, and a race on top went past the video
@@ -4806,9 +4978,22 @@ void TrimTextures()
 void TrimTargets()
 {
     static uint64_t checked = 0;
-    if (g_r.number < checked + 30) // (twice a second at 60 pictures)
+    static auto checkedAt = std::chrono::steady_clock::now();
+    const auto nowAt = std::chrono::steady_clock::now();
+    if (g_r.number < checked + 30 && nowAt < checkedAt + std::chrono::seconds(1)) // (twice a second at 60 pictures)
         return;
-    checked = g_r.number;
+    checked = g_r.number, checkedAt = nowAt;
+    // The pictures shown over 1 and 5 s ago: a game slowed to a few pictures a second, as by too little video memory, would
+    // wait minutes for the 600 pictures below
+    static std::vector<std::pair<std::chrono::steady_clock::time_point, uint64_t>> times;
+    times.push_back({ nowAt, g_r.number });
+    while (times.size() > 1 && times[1].first + std::chrono::seconds(5) < nowAt)
+        times.erase(times.begin());
+    const uint64_t five = times[0].first + std::chrono::seconds(5) < nowAt ? times[0].second : 0;
+    uint64_t one = 0;
+    for (const auto& [at, n] : times)
+        if (at + std::chrono::seconds(1) < nowAt)
+            one = n;
     if (static const bool mem = getenv("GT4_MEM_LOG") != nullptr; mem) // (test runs: every 10 s)
     {
         static auto last = std::chrono::steady_clock::now();
@@ -4824,73 +5009,31 @@ void TrimTargets()
     const uint64_t kKeep = kMax * 3 / 4;
     TrimBigHeaps(budget / 16);
     const bool views = (g_r.nextRtv + 16 > kRtvs && g_r.freeRtv.size() < 16) || (g_r.nextDsv + 8 > kDsvs && g_r.freeDsv.size() < 8);
+    // (after 5 s, 1 s when they hold half their share: let go sooner, a race made five times as many anew)
+    if (PagesOn())
+        DropDrawnOver(std::min(CountTargetBytes().All() > kMax / 2 ? one : five, g_r.number - std::min<uint64_t>(g_r.number, 30)));
     const TargetBytes b = CountTargetBytes();
     if (b.All() <= kMax && !views)
         return;
     const uint64_t idle = 600; // pictures (2-10 s: in-between pictures count too; in-flight frames are far fewer)
-    const uint64_t px = uint64_t(Scale()) * ScaleY();
     struct Old { uint64_t use; uint32_t key; bool z; };
     static std::vector<Old> order;
     order.clear();
     for (const auto& [k, t] : g_r.targets)
-        if (t.lastUse + idle < g_r.number)
+        if (t.lastUse + idle < g_r.number || (PagesOn() && t.lastUse < five && t.lastUse + 20 < g_r.number))
             order.push_back({ t.lastUse, k, false });
     for (const auto& [k, d] : g_r.depths)
-        if (d.lastUse + idle < g_r.number)
+        if (d.lastUse + idle < g_r.number || (PagesOn() && d.lastUse < five && d.lastUse + 20 < g_r.number))
             order.push_back({ d.lastUse, k, true });
     std::sort(order.begin(), order.end(), [](const Old& x, const Old& y) { return x.use < y.use; });
     const uint64_t before = b.All();
     size_t gone = 0;
-    auto dropTarget = [&](Target& t) {
-        if (!t.tex)
-            return uint64_t(0);
-        const uint64_t n = uint64_t(t.w) * t.h * px * 5;
-        g_r.uploads[g_r.frame].push_back(std::move(t.tex)); // (released once the frame retires)
-        g_r.uploads[g_r.frame].push_back(std::move(t.ab));
-        g_r.deadSrv[g_r.frame].push_back(t.srv);
-        g_r.deadSrv[g_r.frame].push_back(t.abSrv);
-        g_r.freeRtv.push_back(t.rtv);
-        g_r.freeRtv.push_back(t.abRtv);
-        MsTargetDrop(t);
-        return n;
-    };
-    auto dropDepth = [&](Depth& d) {
-        if (!d.tex)
-            return uint64_t(0);
-        const uint64_t n = uint64_t(d.w) * d.h * px * 4;
-        g_r.uploads[g_r.frame].push_back(std::move(d.tex));
-        g_r.freeDsv.push_back(d.dsv);
-        MsDepthDrop(nullptr, d);
-        return n;
-    };
     uint64_t now = before;
     for (const Old& o : order)
     {
         if (now <= kKeep && !(views && gone < 16))
             break;
-        const uint32_t i = SlotIndex(o.key, !o.z);
-        if (!o.z)
-        {
-            auto it = g_r.targets.find(o.key);
-            now -= dropTarget(it->second);
-            g_r.targets.erase(it);
-            for (auto* m : { &g_r.snapTargets, &g_r.shadowTargets })
-                if (auto c = m->find(o.key); c != m->end())
-                    now -= dropTarget(c->second.t), m->erase(c);
-            if (i < 512)
-                g_r.targetAt[i] = nullptr, g_r.snapTargetAt[i] = nullptr, g_r.shadowTargetAt[i] = nullptr;
-        }
-        else
-        {
-            auto it = g_r.depths.find(o.key);
-            now -= dropDepth(it->second);
-            g_r.depths.erase(it);
-            for (auto* m : { &g_r.snapDepths, &g_r.shadowDepths })
-                if (auto c = m->find(o.key); c != m->end())
-                    now -= dropDepth(c->second.d), m->erase(c);
-            if (i < 512)
-                g_r.depthAt[i] = nullptr, g_r.snapDepthAt[i] = nullptr, g_r.shadowDepthAt[i] = nullptr;
-        }
+        now -= DropAt(o.key, o.z);
         gone++;
     }
     static int told = 0;
@@ -4992,12 +5135,16 @@ bool SameGrids(uint32_t scene, uint32_t display)
     return a->sx == x && b->sx == x && a->sy * 2.0f == b->sy && b->sy == float(g_native.h) / 224.0f && !whole(*a) && !whole(*b);
 }
 // x (a Target or a Depth) is drawn to up to w x h GS pixels: usedW, usedH, the most in the last few hundred pictures
-template <class X> void NoteUsed(X& x, UINT w, UINT h)
+// Returns whether x is held at more than twice that (the boot and the menus' display buffer, 1024 x 1024, is 640 x 224 in a
+// race): known every 300 pictures.
+template <class X> bool NoteUsed(X& x, UINT w, UINT h)
 {
+    const bool known = x.usedAt && g_r.number - x.usedAt > 300;
     if (g_r.number - x.usedAt > 300)
         x.usedW = x.lateW, x.usedH = x.lateH, x.lateW = x.lateH = 0, x.usedAt = g_r.number;
     x.lateW = std::max(x.lateW, w), x.lateH = std::max(x.lateH, h);
     x.usedW = std::max(x.usedW, w), x.usedH = std::max(x.usedH, h);
+    return known && PagesOn() && !g_r.shadow && !g_r.snapshot && UINT64(ExtentW(x.usedW)) * ExtentH(x.usedH) * 2 <= UINT64(x.w) * x.h;
 }
 // The smaller levels: each texel the mean of four, weighted by alpha (what is cut out leaves no dark rim). A
 // cut-out's alpha is then scaled so that as much of it passes the test at half as in the full size: a tree or a
@@ -7588,7 +7735,14 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             Target& t = TargetFor(fbp, list, needW, needH);
             g_makeGrid = {};
             GrowTarget(list, t, needW, needH);
-            NoteUsed(t, needW, needH);
+            if (NoteUsed(t, needW, needH))
+            {
+                static int told = 0;
+                if (told++ < 20)
+                    Log("gs renderer: the target at FBP %u, %ux%u, is made %ux%u: no more of it is used", fbp, t.w, t.h, ExtentW(t.usedW), ExtentH(t.usedH));
+                ResizeTarget(list, t, ExtentW(t.usedW), ExtentH(t.usedH), true);
+            }
+            NotePages(t, fbp / 32, uint32_t(p0.frame >> 16) & 0x3F, uint32_t(p0.frame >> 24) & 0x3F, needH);
             // a race's scene (3D shapes over more lines than a display buffer has, not shown itself): SceneSy's lines
             if (!g_r.shadow && !g_r.snapshot)
             {
@@ -8088,8 +8242,9 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     was.usedW = zb.usedW, was.usedH = zb.usedH, was.lateW = zb.lateW, was.lateH = zb.lateH, was.usedAt = zb.usedAt;
                     GrowDepth(list, zb, needW, needH);
                     zb.usedW = was.usedW, zb.usedH = was.usedH, zb.lateW = was.lateW, zb.lateH = was.lateH, zb.usedAt = was.usedAt;
-                    if (zte && (ztst > 1 || zwrite))
-                        NoteUsed(zb, needW, needH);
+                    if (zte && (ztst > 1 || zwrite) && NoteUsed(zb, needW, needH))
+                        GrowDepth(list, zb, zb.usedW, zb.usedH, {}, true), zb.usedW = needW, zb.usedH = needH, zb.usedAt = g_r.number;
+                    NotePages(zb, uint32_t(p0.zbuf & 0x1FF), uint32_t(p0.frame >> 16) & 0x3F, uint32_t(p0.zbuf >> 24) & 0xF, needH, zte && zwrite);
                 }
                 const bool usesZ = zte && (ztst > 1 || zwrite);
                 if (usesZ && (zb.sx != t.sx || zb.sy != t.sy)) // (its target's lines)
@@ -8408,7 +8563,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         Depth& zd = DepthFor(uint32_t(p0.frame & 0x1FF), list, needW, needH);
                         // (with its own lines a GS line, those of the targets it is drawn with, not this run's: made anew each
                         // time the wet tracks' spray found it empty, and the headlights shone through everything)
-                        GrowDepth(list, zd, needW, needH), NoteUsed(zd, zd.w, zd.h); // (sets its own pipeline, targets, viewport and table 1)
+                        GrowDepth(list, zd, needW, needH), NoteUsed(zd, zd.w, zd.h), NotePages(zd, uint32_t(p0.frame & 0x1FF), uint32_t(p0.frame >> 16) & 0x3F, fpsm, needH); // (sets its own pipeline, targets, viewport and table 1)
                         Depth& zs = DepthFor(uint32_t(p0.fbTex) / 32, list, needW, needH);
                         MsDepthResolve(list, zd), MsDepthResolve(list, zs); // (read, and drawn into, as they are)
                         const UINT zsrv = AllocSrv();

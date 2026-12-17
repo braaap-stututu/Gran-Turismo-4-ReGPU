@@ -48,6 +48,7 @@
 #include "hal/texpack.h"
 #include "hal/iop.h"
 #include "hal/kernel.h"
+#include "hal/low_memory.h"
 #include "hal/vu0.h"
 #include "hal/memory.h"
 #if GT4_HAVE_GAME
@@ -1084,7 +1085,7 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
             logged++;
             const DWORD* sp = reinterpret_cast<const DWORD*>(uintptr_t(c->Esp));
             std::string code;
-            for (int k = 0; k < 160; k++)
+            for (int k = 0; k < 160 && sp + k < static_cast<const DWORD*>(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase); k++)
                 if (sp[k] >= 0x60001000 && sp[k] < 0x64000000)
                 {
                     char b[24];
@@ -1402,6 +1403,9 @@ int wmain(int argc, wchar_t** argv)
                     if (quiet == 2)
                     {
                         Log("boot: the game has drawn almost nothing for 10 s (stuck?): its threads follow");
+#if defined(_M_X64)
+                        hal::LogLowMemory("now");
+#endif
                         EventsDump();
                         std::thread([] { gt4_heap_summary(); hal::KernelDescribe(); LogFlush(); }).detach();
                     }
@@ -1514,6 +1518,24 @@ int wmain(int argc, wchar_t** argv)
             LogFlush();
             TerminateProcess(GetCurrentProcess(), UINT(rc)); // (as the wheel questions above)
             return rc;
+        }
+#endif
+#ifndef GT4_SPECII
+        // --mod-files <image> <folder>: what the mods folder's new cars, makers and rims come to, as files of GT4.VOL;
+        // the log says what was left out and why. Nothing is shown and the game doesn't run.
+        if (wcscmp(argv[i], L"--mod-files") == 0)
+        {
+            if (i + 2 >= argc)
+            {
+                Log("usage: gt4pc --mod-files <disc image> <folder to write to>");
+                return 1;
+            }
+            const bool open = hal::LoadGame(argv[i + 1]);
+            const size_t made = open ? hal::DiscModsCopyOut(argv[i + 2]).size() : 0;
+            Log("mods: %zu file(s) written", made);
+            LogFlush();
+            TerminateProcess(GetCurrentProcess(), open ? 0u : 1u); // (as the questions above)
+            return open ? 0 : 1;
         }
 #endif
         if (wcscmp(argv[i], L"--check-disc") == 0)
