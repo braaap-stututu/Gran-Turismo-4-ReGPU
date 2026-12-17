@@ -86,7 +86,7 @@ public static class SpecII
         bool exe = File.Exists(Exe), bundled = File.Exists(Bundled), download = latest?.SpecIIUrl is not null;
         // what Play does about the exe: ready (run it), copy (from beside gt4pc.exe), download, or none (no way to get it)
         var game = BundledNewer() ? "copy"
-            : !bundled && download && (!exe || version is null || Updater.IsNewer(latest!.Version, version)) ? "download"
+            : !bundled && download && (!exe || version is null || Updater.IsNewer(latest!.SpecIIVersion, version)) ? "download"
             : exe ? "ready" : "none";
         return new
         {
@@ -103,7 +103,7 @@ public static class SpecII
             // GitHub was asked (else offline, or the startup check hasn't answered yet)
             releaseKnown = latest is not null,
             downloadBytes = latest?.SpecIIBytes ?? 0,
-            downloadVersion = download ? latest!.Version : null,
+            downloadVersion = download ? latest!.SpecIIVersion : null,
             discBytes = DiscBytes,
             discMd5 = DiscMd5,
             make = MakeState(),
@@ -307,7 +307,7 @@ public static class SpecII
         if (BundledNewer()) { progress(1, "Setting up Spec II"); await Task.Run(() => InstallExe(Bundled)); return; }
         if (File.Exists(Bundled)) return;
         var version = ExeVersion();
-        if (latest?.SpecIIUrl is not null && (!File.Exists(Exe) || version is null || Updater.IsNewer(latest.Version, version)))
+        if (latest?.SpecIIUrl is not null && (!File.Exists(Exe) || version is null || Updater.IsNewer(latest.SpecIIVersion, version)))
         {
             try { await DownloadAsync(latest, progress); }
             catch when (File.Exists(Exe)) { LauncherLog.Note("specii: update failed; playing the installed exe"); }
@@ -342,7 +342,7 @@ public static class SpecII
     {
         if (release.SpecIIUrl is null) throw new InvalidOperationException("The latest release has no Spec II download yet.");
         if (Game.Running) throw new InvalidOperationException("Close the game first: its files are about to be replaced.");
-        var zipPath = Path.Combine(Path.GetTempPath(), $"GT4-SpecII-{release.Version}.zip");
+        var zipPath = Path.Combine(Path.GetTempPath(), $"GT4-SpecII-{release.SpecIIVersion}.zip");
         try
         {
             await Updater.DownloadAsync(release.SpecIIUrl, release.SpecIIBytes, zipPath, progress);

@@ -12,7 +12,7 @@
 # The version is gt4pc.exe's (project(gt4pc VERSION ...) in CMakeLists.txt): raise it there for each release, rebuild,
 # then run this. The launcher updates when a release's version is newer than the installed gt4pc.exe's.
 # Nothing from the game goes in: the port's own files only (the installer asks for the user's disc image).
-param([string]$Name = "", [string]$Exe32 = "")
+param([string]$Name = "", [string]$Exe32 = "", [string]$SpecII = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root "build\Release\gt4pc.exe"
@@ -25,7 +25,7 @@ if ((Get-Machine $exe) -ne 0x8664) { throw "build\Release\gt4pc.exe is not the 6
 if (-not $Exe32 -or -not (Test-Path $Exe32)) { throw "No 32-bit game: pass -Exe32 (the same commit built with GT4_ARCH=x86)." }
 if ((Get-Machine $Exe32) -ne 0x14C) { throw "$Exe32 is not a 32-bit build." }
 $v32 = (Get-Item $Exe32).VersionInfo.ProductVersion.Trim()
-if ($v32 -ne $Version) { throw "$Exe32 is version $v32, gt4pc.exe $Version: build both from the same commit." }
+if ($v32 -ne $Version) { throw "$Exe32 is version $v32, gt4pc.exe ${Version}: build both from the same commit." }
 $xr64 = Join-Path $root "third_party\openxr\bin64\openxr_loader.dll"
 
 $payload = Join-Path $PSScriptRoot "payload"
@@ -85,12 +85,13 @@ try {
 finally { $zip.Dispose() }
 
 # Spec II's game: gt4pc-specii.exe alone (the launcher's Spec II tab downloads it; the player's own disc supplies
-# Spec II's code). Built with build\specii\build_specii.cmd; it must carry the same version.
-$specExe = Join-Path $root "build\Release\gt4pc-specii.exe"
-if (-not (Test-Path $specExe)) { throw "No build\Release\gt4pc-specii.exe: build it first (build\specii\build_specii.cmd)." }
+# Spec II's code). Built with build\specii\build_specii.cmd, or -SpecII: an earlier release's build, carried unchanged.
+# The zip is named by its own version, which the launcher (0.8.0 on) compares with the installed one.
+$specExe = if ($SpecII) { $SpecII } else { Join-Path $root "build\Release\gt4pc-specii.exe" }
+if (-not (Test-Path $specExe)) { throw "No ${specExe}: build it first (build\specii\build_specii.cmd) or pass -SpecII." }
 $specVersion = (Get-Item $specExe).VersionInfo.ProductVersion.Trim()
-if ($specVersion -ne $Version) { throw "gt4pc-specii.exe is version $specVersion, gt4pc.exe ${Version}: rebuild it." }
-$spec = Join-Path $dist "GT4-SpecII-$Version.zip"
+if ($specVersion -ne $Version) { Write-Warning "gt4pc-specii.exe is version $specVersion (gt4pc.exe $Version): it goes in as GT4-SpecII-$specVersion.zip." }
+$spec = Join-Path $dist "GT4-SpecII-$specVersion.zip"
 Remove-Item $spec -ErrorAction SilentlyContinue
 $zip = [System.IO.Compression.ZipFile]::Open($spec, "Create")
 try { [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $specExe, "gt4pc-specii.exe", "Optimal") }

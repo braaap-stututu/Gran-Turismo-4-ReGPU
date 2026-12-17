@@ -13,9 +13,15 @@ namespace GT4Launcher;
 public static class Updater
 {
     public const string Repo = "zer0ducksgiven/Gran-Turismo-4-ReGPU";
-    /// <summary>A release; SpecIIUrl: its GT4-SpecII-x.y.z.zip (gt4pc-specii.exe), when the release has one (SpecII.cs).</summary>
+    /// <summary>A release; SpecIIUrl: its GT4-SpecII-x.y.z.zip (gt4pc-specii.exe), when the release has one (SpecII.cs).
+    /// SpecIIVersion: the x.y.z in that name, which can be older than the release's own (from 0.8.0 a release can
+    /// carry Spec II's last build unchanged).</summary>
     public sealed record Release(string Version, string Name, string Notes, string Page, string? PatchUrl, long PatchBytes, DateTime Published,
-        string? SpecIIUrl = null, long SpecIIBytes = 0);
+        string? SpecIIUrl = null, long SpecIIBytes = 0, string? SpecIIName = null)
+    {
+        public string SpecIIVersion => SpecIIName is { } n && n.Length > "GT4-SpecII-.zip".Length
+            ? n["GT4-SpecII-".Length..^".zip".Length] : Version;
+    }
 
     static readonly HttpClient Http = MakeClient();
 
@@ -49,7 +55,7 @@ public static class Updater
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var r = doc.RootElement;
         string tag = r.GetProperty("tag_name").GetString() ?? "";
-        string? url = null, specii = null;
+        string? url = null, specii = null, speciiName = null;
         long bytes = 0, speciiBytes = 0;
         foreach (var a in r.GetProperty("assets").EnumerateArray())
         {
@@ -63,12 +69,13 @@ public static class Updater
             {
                 specii = a.GetProperty("browser_download_url").GetString();
                 speciiBytes = a.GetProperty("size").GetInt64();
+                speciiName = name;
             }
         }
         return new Release(tag.TrimStart('v', 'V'), r.GetProperty("name").GetString() ?? tag, r.GetProperty("body").GetString() ?? "",
             r.GetProperty("html_url").GetString() ?? $"https://github.com/{Repo}/releases", url, bytes,
             r.TryGetProperty("published_at", out var p) && p.ValueKind == JsonValueKind.String ? p.GetDateTime() : DateTime.MinValue,
-            specii, speciiBytes);
+            specii, speciiBytes, speciiName);
     }
 
     public static bool IsNewer(string latest, string installed) =>
