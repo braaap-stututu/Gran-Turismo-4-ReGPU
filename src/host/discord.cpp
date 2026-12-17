@@ -1,4 +1,5 @@
 #include "discord.h"
+#include "hal/game_abi.h"
 
 #include <windows.h>
 
@@ -781,7 +782,7 @@ void PresenceNote(const char* tag, const char* text)
 }
 
 // --- from the game's code (src/game/runtime/telemetry.c)
-extern "C" int gt4_presence_on(void)
+extern "C" int GT4_GAME_ABI gt4_presence_on(void)
 {
     if (!On())
         return 0;
@@ -789,7 +790,7 @@ extern "C" int gt4_presence_on(void)
     return 1;
 }
 
-extern "C" void gt4_presence_race(const char* course, const char* car, const char* label, int runMode, int rank, int cars,
+extern "C" void GT4_GAME_ABI gt4_presence_race(const char* course, const char* car, const char* label, int runMode, int rank, int cars,
                                   int lap, int laps)
 {
     const ULONGLONG now = GetTickCount64();
