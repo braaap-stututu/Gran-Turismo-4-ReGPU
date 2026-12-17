@@ -17,7 +17,8 @@ int GranTurismo4__MenuGameObject__startProject(struct Obj *self, int a, int b);
    Nurburgring race (kBlock, logged there: the opponents Honda Today, Midget II, Mercedes SL 500,
    Fiat Panda, Karmann Ghia), or for a Dirt & Snow course as they leave them for Grand Canyon
    (kDirtBlock: two cars; the race code is "sample_entry_6" there too), then the list's own course,
-   race, car and camera. func_001119A0's override
+   race, car and camera, and an optional fifth field, the mode (default single_race; time_trial
+   for Arcade time trial with its ghost). func_001119A0's override
    then skips the pre-race screen and the course introduction (gt4_direct_racing). */
 extern char *D_00622F4C;
 int gt4_direct_race(int entry, int field, char *out, int n);
@@ -126,13 +127,14 @@ static int direct_race(void)
 {
     static int entry = 0;
     static char car[64];
-    char course[64], race[64], cam[16];
+    char course[64], race[64], cam[16], seq[32];
     char *b = D_00622F4C;
     if (!gt4_direct_race(entry, 0, course, sizeof course))
         return gt4_direct_racing = 0;
     gt4_direct_race(entry, 1, car, sizeof car);
     gt4_direct_race(entry, 2, race, sizeof race);
     gt4_direct_race(entry, 3, cam, sizeof cam);
+    gt4_direct_race(entry, 4, seq, sizeof seq); /* the mode: empty = "single_race"; "time_trial" */
     entry++;
     gt4_dbg("direct race %d: course %s car %s race %s camera %s", entry, course, car, race, cam);
     str_copy(b + 4, course, 0x40);
@@ -145,7 +147,7 @@ static int direct_race(void)
       if (gt4_grid_on() && src == kBlock) *(int *)(b + 0xC4) = gt4_grid_cars(); }
     func_004307D0((long long *)(b + 0xD8), car);
     *(int *)(b + 0x39DA4) = to_int(cam);
-    func_0042FBB0(b + 0x3A368, "single_race");
+    func_0042FBB0(b + 0x3A368, seq[0] ? seq : "single_race");
     return gt4_direct_racing = 1;
 }
 
