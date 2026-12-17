@@ -86,12 +86,12 @@ void gt4_telemetry_step(char *conductor, unsigned step, int runMode)
 /* Discord's status (src/host/discord.cpp): about once a second while a race runs, the course, the player's car, the race's
    label (its kind), laps and place. The race (RaceBase +0x6C, func_003B7850's): +0 its laps (0: against the clock), +0x60
    its entries (an entry's +0x20 is its car's 64-bit id), +0x70 its spec (+0xA0 the course's 64-bit id). The names by the
-   database's own lookups: COURSE_NAME (table 0x28, func_00447FD8) the course's, CAR_NAME (table 0x27) +0 the car's
+   database's own lookups: the course's code (func_004472A0; discord.cpp has the names: COURSE_NAME has few), CAR_NAME (table 0x27) +0 the car's
    (as func_00445370). */
 extern int gt4_presence_on(void);
 extern void gt4_presence_race(const char *course, const char *car, const char *label, int runMode, int rank, int cars,
                               int lap, int laps);
-extern const char *func_00447FD8(unsigned long long course);
+extern char *func_004472A0(void *spec);
 extern char *SPEC_DATABASE__RaceSpec__getRaceLabel(void *spec);
 extern long long func_004454C0(void *id);
 extern int SPEC_DATABASE__DatabaseStorage__getRow_2(void *db, int key, int table, void *row);
@@ -121,7 +121,7 @@ void gt4_presence_step(char *conductor, char *race, unsigned step, int runMode)
     }
     spec = *(void **)(race + 0x70);
     if (spec) {
-        course = func_00447FD8(*(const unsigned long long *)((char *)spec + 0xA0));
+        course = func_004472A0(spec);
         label = SPEC_DATABASE__RaceSpec__getRaceLabel(spec);
     }
     {

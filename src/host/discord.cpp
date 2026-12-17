@@ -7,10 +7,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "log.h"
 #include "settings.h"
@@ -289,6 +291,207 @@ std::string ActivityJson(const Activity& a, uint32_t nonce)
            std::to_string(GetCurrentProcessId()) + ",\"activity\":" + act + "}}";
 }
 
+// The courses' names, by code: GT4's own (the Arcade project's text, projects/arcade/US/rtext.rt2); the database's
+// COURSE_NAME table names only a few old courses
+const char* CourseName(const std::string& code)
+{
+    static const struct { const char* code; const char* name; } kCourses[] = {
+    { "20r60r", "Beginner Course" },
+    { "akasaka", "Tokyo R246" },
+    { "apricot", "Apricot Hill Raceway" },
+    { "assisi", "Citta di Aria" },
+    { "autumn", "Autumn Ring" },
+    { "capri", "Costa di Amalfi" },
+    { "deepforest", "Deep Forest Raceway" },
+    { "fisco", "Fuji Speedway '90s" },
+    { "fisco_old", "Fuji Speedway '80s" },
+    { "fisco_slalom", "Fuji Speedway" },
+    { "grandcanyon", "Grand Canyon" },
+    { "grandvalley", "Grand Valley Speedway" },
+    { "grandvalley_east", "Grand Valley East" },
+    { "gymkhana", "Gymkhana" },
+    { "gymkhana_free", "Gymkhana - OPEN" },
+    { "gymkhana_maze", "Gymkhana - MAZE" },
+    { "gymkhana_spiral_r", "Gymkhana - SPIRAL REVERSE" },
+    { "gymkhana_spral", "Gymkhana - SPIRAL" },
+    { "gymkhana_super", "Gymkhana - ADVANCED" },
+    { "highspeedring", "High-Speed Ring" },
+    { "hongkong", "Hong Kong" },
+    { "icerace", "Ice Arena" },
+    { "infineon", "Infineon Raceway - Sports Car Course" },
+    { "infineon_nascar", "Infineon Raceway - Stock Car Course" },
+    { "kashiwa", "Motorland" },
+    { "laguna", "Mazda Raceway Laguna Seca" },
+    { "lasvegas", "Las Vegas Drag Strip" },
+    { "midfield", "Mid-Field Raceway" },
+    { "mini", "Autumn Ring Mini" },
+    { "montecarlo", "C\xC3\xB4""te d'Azur" },
+    { "motegi", "Twin Ring Motegi - Road Course" },
+    { "motegi_east", "Twin Ring Motegi - East Short Course" },
+    { "motegi_west", "Twin Ring Motegi - West Short Course" },
+    { "new_fisco", "Fuji Speedway 2005" },
+    { "new_fisco_gt", "Fuji Speedway 2005 GT" },
+    { "newyork", "New York" },
+    { "nurburgring", "N\xC3\xBC""rburgring Nordschleife" },
+    { "nursnow", "Chamonix" },
+    { "oval", "Twin Ring Motegi Super Speedway" },
+    { "paris_rally", "George V Paris" },
+    { "paris_tarmac", "Opera Paris" },
+    { "r_20r60r", "Beginner Course Reverse" },
+    { "r_akasaka", "Tokyo R246 Reverse" },
+    { "r_apricot", "Apricot Hill Raceway Reverse" },
+    { "r_assisi", "Citta di Aria Reverse" },
+    { "r_autumn", "Autumn Ring Reverse" },
+    { "r_capri", "Costa di Amalfi Reverse" },
+    { "r_deepforest", "Deep Forest Raceway Reverse" },
+    { "r_grandcanyon", "Grand Canyon Reverse" },
+    { "r_grandvalley", "Grand Valley Speedway Reverse" },
+    { "r_grandvalley_east", "Grand Valley East Reverse" },
+    { "r_highspeedring", "High-Speed Ring Reverse" },
+    { "r_hongkong", "Hong Kong Reverse" },
+    { "r_icerace", "Ice Arena Reverse" },
+    { "r_kashiwa", "Motorland Reverse" },
+    { "r_midfield", "Mid-Field Raceway Reverse" },
+    { "r_mini", "Autumn Ring Mini Reverse" },
+    { "r_newyork", "New York Reverse" },
+    { "r_nursnow", "Chamonix Reverse" },
+    { "r_paris_rally", "George V Paris Reverse" },
+    { "r_paris_tarmac", "Opera Paris Reverse" },
+    { "r_route5", "Special Stage Route 5 Reverse" },
+    { "r_route5_club", "Clubman Stage Route 5 Reverse" },
+    { "r_seattle", "Seattle Circuit Reverse" },
+    { "r_seoul", "Seoul Central Reverse" },
+    { "r_smtsouth", "Swiss Alps Reverse" },
+    { "r_tahiti_maze", "Tahiti Maze Reverse" },
+    { "r_trialmt", "Trial Mountain Reverse" },
+    { "r_yosemite", "El Capitan Reverse" },
+    { "r_yosemite_dirt", "Cathedral Rocks Trail I Reverse" },
+    { "r_yosemite_dirt_short", "Cathedral Rocks Trail II Reverse" },
+    { "route5", "Special Stage Route 5" },
+    { "route5_club", "Clubman Stage Route 5" },
+    { "sarthe", "Circuit de la Sarthe I" },
+    { "sarthe24", "Circuit de la Sarthe I" },
+    { "sarthe_old", "Circuit de la Sarthe II" },
+    { "sarthe_old24", "Circuit de la Sarthe II" },
+    { "seattle", "Seattle Circuit" },
+    { "seoul", "Seoul Central" },
+    { "smtsouth", "Swiss Alps" },
+    { "ss_brooklyn", "Brooklyn" },
+    { "ss_forum", "Marunouchi" },
+    { "ss_fremont", "Las Vegas" },
+    { "ss_gion", "Gion" },
+    { "ss_grandcanyon", "Grand Canyon" },
+    { "ss_louisburg", "Beacon Hill" },
+    { "ss_nanzenji", "Nanzenji Temple" },
+    { "ss_rialt", "Ponte di Rialto" },
+    { "ss_sagano", "Sagano" },
+    { "ss_sanmarco", "Piazza San Marco" },
+    { "ss_shibuya", "Shibuya" },
+    { "ss_snow", "Togakushi Highlands" },
+    { "ss_times", "Times Square" },
+    { "ss_tsukiji", "Fish Market" },
+    { "ss_tsumago", "Tsumago" },
+    { "suzuka", "Suzuka Circuit" },
+    { "suzuka_east", "Suzuka Circuit East Course" },
+    { "suzuka_west", "Suzuka Circuit West Course" },
+    { "tahiti_maze", "Tahiti Maze" },
+    { "testcourse", "Test Course" },
+    { "testcourse_1000m", "Test Course - 1000m" },
+    { "testcourse_100m", "Test Course - 100m" },
+    { "testcourse_200m", "Test Course - 200m" },
+    { "testcourse_500m", "Test Course - 500m" },
+    { "trialmt", "Trial Mountain Circuit" },
+    { "tsukuba", "Tsukuba Circuit" },
+    { "tsukuba_wet", "Tsukuba Circuit - WET" },
+    { "yosemite", "El Capitan" },
+    { "yosemite_dirt", "Cathedral Rocks Trail I" },
+    { "yosemite_dirt_short", "Cathedral Rocks Trail II" },
+    };
+    for (const auto& c : kCourses)
+        if (code == c.code)
+            return c.name;
+    return nullptr;
+}
+
+// A car's name short enough for Discord's card: "Nissan SKYLINE GT-R (R33) '97" as "Nissan GT-R R33". No year; a chassis
+// code in brackets kept at the end (others, as "(PaceCar)", dropped); capitals of long words lowered; the maker's name
+// not twice; "Skyline GT-R" as "GT-R"; then words off the end until it fits.
+std::string ShortCar(std::string n)
+{
+    for (size_t at; (at = n.find("\xEF\xBD\xA5")) != std::string::npos;) // (GT4's half-width middle dot: "V･spec")
+        n.replace(at, 3, " ");
+    std::vector<std::string> words;
+    std::string code;
+    for (size_t at = 0; at < n.size();)
+    {
+        if (n[at] == ' ')
+        {
+            at++;
+            continue;
+        }
+        if (n[at] == '(')
+        {
+            const size_t end = n.find(')', at);
+            const std::string in = n.substr(at + 1, (end == std::string::npos ? n.size() : end) - at - 1);
+            bool plain = in.size() >= 2 && in.size() <= 6; // (not "(J)", the Japanese car's mark)
+            for (const char ch : in)
+                plain = plain && (isdigit(static_cast<unsigned char>(ch)) || isupper(static_cast<unsigned char>(ch)));
+            if (plain && code.empty())
+                code = in;
+            at = end == std::string::npos ? n.size() : end + 1;
+            continue;
+        }
+        const size_t end = std::min(n.find(' ', at), n.size());
+        words.push_back(n.substr(at, end - at));
+        at = end;
+    }
+    if (!words.empty()) // the year: '97, also stuck on ("Ltd.'97")
+    {
+        std::string& w = words.back();
+        if (w.size() >= 3 && w[w.size() - 3] == '\'' && isdigit(static_cast<unsigned char>(w[w.size() - 2])) &&
+            isdigit(static_cast<unsigned char>(w.back())))
+            w.resize(w.size() - 3);
+        if (w.empty())
+            words.pop_back();
+    }
+    auto lower = [](std::string w) {
+        for (char& ch : w)
+            ch = char(tolower(static_cast<unsigned char>(ch)));
+        return w;
+    };
+    std::vector<std::string> out;
+    for (size_t i = 0; i < words.size(); i++)
+    {
+        std::string w = words[i];
+        bool caps = w.size() >= 4, vowel = false; // (a word, not letters: SKYLINE, not GTSR)
+        for (const char ch : w)
+            caps = caps && isupper(static_cast<unsigned char>(ch)), vowel = vowel || strchr("AEIOU", ch);
+        caps = caps && vowel;
+        if (caps)
+            w = w.substr(0, 1) + lower(w.substr(1));
+        if (i && !out.empty() && lower(w) == lower(out[0]))
+            continue;
+        if (lower(w) == "skyline" && i + 1 < words.size() && lower(words[i + 1]) == "gt-r")
+            continue;
+        out.push_back(w);
+    }
+    auto joined = [&] {
+        std::string j;
+        for (const std::string& w : out)
+            j += (j.empty() ? "" : " ") + w;
+        return j;
+    };
+    if (joined().size() > 24)
+    {
+        while (out.size() > 2 && joined().size() > 24)
+            out.pop_back();
+        while (out.size() > 2 && (out.back() == "Race" || out.back() == "Le" || out.back() == "Type" || out.back() == "&"))
+            out.pop_back();
+    }
+    const std::string j = joined();
+    return code.empty() ? j : j + " " + code;
+}
+
 // --- the pipe
 class Pipe
 {
@@ -475,12 +678,14 @@ extern "C" void gt4_presence_race(const char* course, const char* car, const cha
     Race& r = g_state.race;
     // (GT4 writes an apostrophe as a backquote: "Ka `01")
     auto name = [](const char* n) { std::string o = Utf8Of(n); for (char& ch : o) if (ch == '`') ch = '\''; return o; };
-    const std::string c = name(course), l = label ? label : "";
+    const char* known = course ? CourseName(course) : nullptr;
+    const std::string c = known ? std::string(known) : name(course), l = label ? label : "";
     const bool fresh = !r.at || now - r.at > 5000 || c != r.course || l != r.label || (runMode >= 2) != (r.runMode >= 2) ||
                        lap < r.lap;
     if (fresh)
         r.start = UnixNow();
-    r.course = c, r.label = l, r.car = name(car);
+    r.course = c, r.label = l, r.car = ShortCar(name(car));
     if (getenv("GT4_DISCORD_LOG")) Log("discord: race %s %s run %d rank %d of %d lap %d/%d", c.c_str(), l.c_str(), runMode, rank, cars, lap, laps);
     r.runMode = runMode, r.rank = rank, r.cars = cars, r.lap = lap, r.laps = laps, r.at = now;
 }
+
