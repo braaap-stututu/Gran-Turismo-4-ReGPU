@@ -934,8 +934,11 @@ $("about").addEventListener("click", (e) => {
 })
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { $("about").hidden = true; $("card-modal").hidden = true } })
 
-const startTab = document.querySelector(`#tabs [data-tab="${location.hash.slice(1)}"]`)
-if (startTab) startTab.click()
+// (once every script is in: wheelmap.js, after this one, has the Wheel tab's wheelTab)
+document.addEventListener("DOMContentLoaded", () => {
+  const startTab = document.querySelector(`#tabs [data-tab="${location.hash.slice(1)}"]`)
+  if (startTab) startTab.click()
+})
 refresh().then(() => { loadChime(true); checkUpdates(true) })
 setInterval(() => {
   if (document.hidden || saveTimer || !$("confirm").hidden || !$("about").hidden || !$("card-modal").hidden || document.activeElement.tagName === "SELECT") return

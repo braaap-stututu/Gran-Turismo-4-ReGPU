@@ -105,10 +105,11 @@ function wmEvent(m) {
 
 function wmOnDevices(list) {
   const was = JSON.stringify(wmDevices)
+  const first = !wheels // (an empty first list matches the empty start: drawn anyway, or "Looking for wheels" stays)
   wmDevices = list
   wheels = { devices: list }
   for (const d of list) if (d.name) wmNames[d.id] = d.name
-  if (JSON.stringify(list) === was) return
+  if (!first && JSON.stringify(list) === was) return
   if (!wmShown || !list.some((d) => d.id === wmShown)) {
     const pick = list.find((d) => d.wheel && d.forceFeedback) || list.find((d) => d.wheel) || list[0]
     wmShown = pick ? pick.id : null

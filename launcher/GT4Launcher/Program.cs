@@ -55,6 +55,10 @@ internal static class Program
         // setenv, not Environment.SetEnvironmentVariable: .NET keeps its own copy that native code never sees.
         if (Platform.Linux && Environment.GetEnvironmentVariable("WEBKIT_DISABLE_DMABUF_RENDERER") == null)
             setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+        // and without a working GPU path (WSL, some NVIDIA drivers) its compositing leaves the window blank: the
+        // pages are plain enough to draw without it (set it to 0 to have it back)
+        if (Platform.Linux && Environment.GetEnvironmentVariable("WEBKIT_DISABLE_COMPOSITING_MODE") == null)
+            setenv("WEBKIT_DISABLE_COMPOSITING_MODE", "1", 0);
         if (Platform.Linux) Platform.DesktopEntry();
         Photino.NET.PhotinoWindow window;
         // GT4_LAUNCHER_TAB=graphics: open on that tab (screenshots, tests)
