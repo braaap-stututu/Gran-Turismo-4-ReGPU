@@ -212,7 +212,7 @@ function render() {
   fill($("startType"), o.startTypes, set.startType)
   fill($("drivingAids"), o.drivingAids, set.drivingAids)
   if (!o.fps.includes(set.maxFps)) { const x = el("option", "", fpsName(set.maxFps)); x.value = String(set.maxFps); $("maxFps").append(x); $("maxFps").value = String(set.maxFps) }
-  for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry"]) $(k).classList.toggle("on", !!set[k])
+  for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry", "discordStatus"]) $(k).classList.toggle("on", !!set[k])
   fill($("telemetryFormat"), [{ value: "fm7", name: "Forza Motorsport 7" }, { value: "horizon", name: "Forza Horizon 4 / 5" }], set.telemetryFormat)
   if (document.activeElement !== $("telemetryTarget")) $("telemetryTarget").value = set.telemetryTarget
   for (const id of ["telemetryFormat-field", "telemetryTarget-field"]) $(id).classList.toggle("off", !set.telemetry)
@@ -360,7 +360,7 @@ $("stickDeadzones").onclick = () => {
 }
 for (const k of ["stickDeadzoneLeft", "stickDeadzoneRight"]) $(k).oninput = (e) => change({ [k]: +e.target.value })
 $("display").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ fullscreen: b.dataset.full === "1" }) }
-for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
+for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry", "discordStatus"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
 $("telemetryFormat").onchange = (e) => change({ telemetryFormat: e.target.value })
 $("telemetryTarget").onchange = (e) => change({ telemetryTarget: e.target.value })
 $("ssLightingStrength").oninput = (e) => change({ ssLightingStrength: +e.target.value })

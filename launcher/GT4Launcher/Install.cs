@@ -175,6 +175,8 @@ public sealed class GameSettings
     public bool Telemetry { get; set; }
     public string TelemetryTarget { get; set; } = "127.0.0.1:5300";
     public string TelemetryFormat { get; set; } = "fm7";
+    /// <summary>Discord status (src/host/discord.cpp): what the player is doing, shown under their name in Discord.</summary>
+    public bool DiscordStatus { get; set; } = true;
     /// <summary>The VR tab (src/host/xr.h): likewise on only for runs started there (GT4_VR, GT4_RESOLUTION; gt4.ini keeps
     /// vr = off). Mode stereo or screen; the desktop window's resolution; vr_* (the virtual screen, eye distance, eye scale).</summary>
     public string VrMode { get; set; } = "stereo";
@@ -271,6 +273,7 @@ public sealed class GameSettings
                 case "triple_bezel_mm": s.TripleBezelMm = Num(v, 0, 100, 0); break;
                 case "triple_car_size": s.TripleCarSize = Num(v, 0, 100, 100); break;
                 case "telemetry": s.Telemetry = Bool(v); break;
+                case "discord_status": s.DiscordStatus = Bool(v); break;
                 case "telemetry_target": if (TelemetryTargetOf(v) is { } tt) s.TelemetryTarget = tt; break;
                 case "telemetry_format": s.TelemetryFormat = v is "horizon" or "fh" or "fh4" or "fh5" ? "horizon" : "fm7"; break;
                 case "triple_gap_mm": s.TripleGapMm = Num(v, 0, 300, 0); break;
@@ -380,6 +383,7 @@ public sealed class GameSettings
             ("triple_angle_right", N(Math.Clamp(TripleAngleRight, 0, 89))),
             ("triple_car_size", N(Math.Clamp(TripleCarSize, 0, 100))),
             ("telemetry", B(Telemetry)),
+            ("discord_status", B(DiscordStatus)),
             ("telemetry_target", TelemetryTargetOf(TelemetryTarget) ?? "127.0.0.1:5300"),
             ("telemetry_format", TelemetryFormat == "horizon" ? "horizon" : "fm7"),
             ("vr", "off"),

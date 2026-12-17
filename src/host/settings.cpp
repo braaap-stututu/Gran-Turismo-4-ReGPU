@@ -196,6 +196,8 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "game_32bit") {} // the launcher's: which build it starts (gt4pc-x86.exe, the 32-bit fallback)
         else if (key == "telemetry") s.telemetry = ParseBool(value);
         else if (key == "telemetry_target") s.telemetryTarget = value;
+        else if (key == "discord_status") s.discordStatus = ParseBool(value);
+        else if (key == "discord_app_id") s.discordAppId = value;
         else if (key == "telemetry_format") s.telemetryHorizon = value == "horizon" || value == "fh" || value == "fh4" || value == "fh5";
         else if (key == "memory_card") s.memoryCard = value;
         else if (key == "gt3_camera") s.gt3Camera = ParseBool(value);

@@ -210,6 +210,10 @@ struct Settings
     bool telemetry = false;
     std::string telemetryTarget = "127.0.0.1:5300";
     bool telemetryHorizon = false;
+    // discord_status: what the player is doing shown in Discord (src/host/discord.cpp); discord_app_id: the Discord
+    // application it shows as (its name and pictures are set on Discord's developer site). Empty: off
+    bool discordStatus = true;
+    std::string discordAppId = "1583192548493500458"; // the project's own application ("Gran Turismo 4: ReGPU")
     // hud_<name> = true | false: each race HUD element shown or hidden (the Race HUD pages of the game's own
     // Options; src/game/include/hud_show.h names them, kHudKeys the keys)
     bool hud[16] = { true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true };
