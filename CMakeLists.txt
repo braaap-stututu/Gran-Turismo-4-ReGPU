@@ -117,7 +117,9 @@ endif()
 # the bundled text font (Enhancements, PC font: TeX Gyre Adventor, GUST Font License) in fonts beside the exe
 add_custom_command(TARGET gt4pc POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/fonts" "$<TARGET_FILE_DIR:gt4pc>/fonts")
 # VR (src/host/xr.h): the OpenXR loader (Khronos, 32-bit; loaded at run time, not linked) beside the exe
-if(NOT GT4_X64) # (the 64-bit build needs a 64-bit loader: without one VR is off)
+if(GT4_X64) # the 64-bit loader (bin64) under the same name; the 32-bit build's is bin's
+    add_custom_command(TARGET gt4pc POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/openxr/bin64/openxr_loader.dll" "$<TARGET_FILE_DIR:gt4pc>/openxr_loader.dll")
+else()
     add_custom_command(TARGET gt4pc POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/openxr/bin/openxr_loader.dll" "$<TARGET_FILE_DIR:gt4pc>/openxr_loader.dll")
 endif()
 # The executable loads at 0x60000000, clear of the PS2 RAM map at 0x00100000-0x3FFFFFFF

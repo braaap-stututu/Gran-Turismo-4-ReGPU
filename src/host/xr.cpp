@@ -214,7 +214,8 @@ struct Session
         if (!d3d12)
         {
             if (!quiet)
-                Log("vr: the OpenXR runtime has no Direct3D 12 support (%u extensions; is a 32-bit runtime installed and active?)", count);
+                Log("vr: the OpenXR runtime has no Direct3D 12 support (%u extensions; is a %s runtime installed and active?)", count,
+                    sizeof(void*) == 8 ? "64-bit" : "32-bit");
             return false;
         }
         const char* enabled[] = { XR_KHR_D3D12_ENABLE_EXTENSION_NAME };
