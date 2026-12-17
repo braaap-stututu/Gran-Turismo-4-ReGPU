@@ -107,6 +107,9 @@ wide_gamut = 0.6
 # The older renderer, a fallback: races drawn as up to version 0.7.3, for a PC the new one has trouble on (crashes,
 # flicker, wrong pictures). Usually slower; ss_lighting, rt_shadows, paint_coat and sharp_textures are off with it.
 old_renderer = false
+# The launcher starts the 32-bit build (gt4pc-x86.exe, beside gt4pc.exe) instead of the 64-bit one: another fallback,
+# for a PC the 64-bit game won't run on. The game itself ignores this line.
+game_32bit = false
 # Screen-space lighting (src/host/sslight.h): a path-traced look without ray tracing. In races, from the world's
 # depth each frame: ambient occlusion (soft shading where surfaces meet: around and under the cars, the foot of
 # walls, barriers and trees; ss_lighting_strength 0..2, ss_lighting_radius in metres) and contact shadows under

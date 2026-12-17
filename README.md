@@ -128,6 +128,9 @@ What works:
 ### Launcher
 
 - Graphics, enhancement, wheel and game settings in one place.
+- **Fallbacks** (Graphics tab): the game is a 64-bit program from 0.8.0, with a new renderer. If either gives you
+  trouble on your PC, **32-bit game** starts the 32-bit build the earlier releases had (`gt4pc-x86.exe`, installed
+  beside `gt4pc.exe`, with the same settings, saves and mods), and **Older renderer** draws races the way 0.7.3 did.
 - **Memory cards** (Saves tab): any number of cards, with backups, export, and copying a save from card to card.
   It imports PCSX2 memory cards and `.psu` saves, so a save from PCSX2 or a real PS2 carries on here.
 - **Cheats** (Saves tab): infinite money, all licenses complete and everything unlocked in Arcade, switched on for
@@ -221,7 +224,8 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 ## How it works
 
 - **Game code:** gt4-decomp's C and C++ (`src/game`, imported at the revision in
-  [src/game/decomp.lock](src/game/decomp.lock)), compiled with clang-cl for 32-bit Windows. Functions the decomp
+  [src/game/decomp.lock](src/game/decomp.lock)), compiled with clang-cl for 64-bit Windows, with the 32-bit build
+  of the same code beside it as a fallback ([docs/X64.md](docs/X64.md)). Functions the decomp
   doesn't have in C yet are recompiled from the PS2 code. Where the PS2
   and the PC disagree (calling conventions, float maths, 64-bit values) the fix is a per-function override in
   `src/game/override`; checkers in `tools/check_*.py` find each class of mismatch.
@@ -285,9 +289,11 @@ Python 3. The launcher needs the .NET 10 SDK.
    ```
 2. Build the game library and the executable:
    ```bat
-   build.cmd Release
+   build64.cmd Release
    ```
-   GAME-BUILD.md covers the game library steps (`tools/port_import.py`, `port_build.py`, `port_link.py`).
+   GAME-BUILD.md covers the game library steps (`tools/port_import.py`, `port_build.py`, `port_link.py`). The
+   32-bit build is the same steps in a second checkout with `GT4_ARCH=x86` set and `build.cmd`
+   ([docs/X64.md](docs/X64.md)); a release packs both (`installer\build-release.ps1 -Exe32 <its gt4pc.exe>`).
 3. Build the launcher:
    ```bat
    dotnet build -c Release launcher\GT4Launcher

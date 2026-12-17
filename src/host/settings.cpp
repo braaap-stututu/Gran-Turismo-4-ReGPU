@@ -192,6 +192,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "ui_upscale") s.uiUpscale = ParseUiUpscale(value);
         else if (key == "ui_font") s.uiFont = value;
         else if (key == "disc") s.disc = value;
+        else if (key == "old_renderer") {} // read before the renderer starts (old_renderer.cpp)
         else if (key == "game_32bit") {} // the launcher's: which build it starts (gt4pc-x86.exe, the 32-bit fallback)
         else if (key == "telemetry") s.telemetry = ParseBool(value);
         else if (key == "telemetry_target") s.telemetryTarget = value;
