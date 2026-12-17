@@ -23,7 +23,12 @@ HANDLE LowHeap()
         using Create = PVOID(NTAPI*)(ULONG, PVOID, SIZE_T, SIZE_T, PVOID, PVOID);
         const auto alloc = reinterpret_cast<Alloc2>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "VirtualAlloc2"));
         const auto create = reinterpret_cast<Create>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlCreateHeap"));
-        void* base = alloc ? alloc(GetCurrentProcess(), nullptr, kHeapSize, MEM_RESERVE, PAGE_READWRITE, &p, 1) : nullptr;
+        // Wine (Linux): RtlCreateHeap on a block of the caller's takes all of it as committed and writes its header
+        // straight in (a crash at the block's start + 0x10 as the game starts), where Windows commits it as it fills:
+        // committed up front there (untouched pages cost nothing)
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const bool wine = ntdll && GetProcAddress(ntdll, "wine_get_version");
+        void* base = alloc ? alloc(GetCurrentProcess(), nullptr, kHeapSize, MEM_RESERVE | (wine ? MEM_COMMIT : 0), PAGE_READWRITE, &p, 1) : nullptr;
         const HANDLE h = base && create ? create(0, base, kHeapSize, 0, nullptr, nullptr) : nullptr;
         if (!h)
             Log("low memory: no heap below 2 GB (block %p, error %lu)", base, GetLastError());
