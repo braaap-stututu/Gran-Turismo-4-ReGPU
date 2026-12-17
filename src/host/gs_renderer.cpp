@@ -1584,7 +1584,12 @@ std::wstring CachePath()
     const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
     std::wstring w(path, n);
     const size_t slash = w.find_last_of(L"\\/");
+    // the 64-bit game has its own: the two builds share an install folder (the 32-bit one as a fallback, gt4pc-x86.exe)
+#ifdef _WIN64
+    return (slash == std::wstring::npos ? std::wstring() : w.substr(0, slash + 1)) + L"gt4_shaders64.cache";
+#else
     return (slash == std::wstring::npos ? std::wstring() : w.substr(0, slash + 1)) + L"gt4_shaders.cache";
+#endif
 }
 
 uint64_t Fnv(const void* p, size_t n, uint64_t h = 0xCBF29CE484222325ull)
