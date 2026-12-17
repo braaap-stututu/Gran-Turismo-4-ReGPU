@@ -26,6 +26,49 @@ extern "C" void gt4port_wheel_history_reset(void) throw() {
     }
 }
 
+/* A ghost (Arcade time trial) restarts each lap from the car state the game kept at the player's
+   line crossing (func_0035AB08 keeps it, func_0035ABA8 puts it in the ghost). The history of that
+   car's wheels goes with it: saved by the wheel's place in the car block and by how many ticks old
+   it was, put back on the ghost's wheels as of the same age. */
+struct WheelSnap { unsigned off, age; int count, head; float pos[16], vel[16], acc[16]; };
+extern "C" int gt4port_wheel_history_save(const u8 *car, unsigned size, WheelSnap *out, int max) throw() {
+    int n = 0;
+    for (int i = 0; i < GT4_GRID_MAX * 4 && n < max; i++) {
+        const WheelHistory &h = g_wheel[i];
+        if (!h.st || h.st < car || h.st >= car + size || !h.count)
+            continue;
+        WheelSnap &s = out[n++];
+        s.off = (unsigned)(h.st - car);
+        s.age = gt4port_phys_serial - h.serial;
+        s.count = h.count;
+        s.head = h.head;
+        for (int j = 0; j < 16; j++)
+            s.pos[j] = h.pos[j], s.vel[j] = h.vel[j], s.acc[j] = h.acc[j];
+    }
+    return n;
+}
+static WheelHistory *wheel_history(u8 *st);
+extern "C" void gt4port_wheel_history_load(u8 *car, unsigned size, const WheelSnap *in, int n) throw() {
+    for (int i = 0; i < GT4_GRID_MAX * 4; i++) /* the ghost's own history ends here */
+        if (g_wheel[i].st >= car && g_wheel[i].st < car + size)
+            g_wheel[i].count = 0;
+    for (int k = 0; k < n; k++) {
+        WheelHistory *h = wheel_history(car + in[k].off);
+        h->serial = gt4port_phys_serial - in[k].age;
+        h->count = in[k].count;
+        h->head = in[k].head;
+        for (int j = 0; j < 16; j++)
+            h->pos[j] = in[k].pos[j], h->vel[j] = in[k].vel[j], h->acc[j] = in[k].acc[j];
+    }
+}
+/* the ghost's catch-up frame (a solitary step inside the frame's step, func_0034DB30) ticks on
+   serials of its own: its wheels are made as of the tick before `serial` again */
+extern "C" void gt4port_wheel_history_rebase(unsigned from, unsigned serial) throw() {
+    for (int i = 0; i < GT4_GRID_MAX * 4; i++)
+        if (g_wheel[i].st && g_wheel[i].serial >= from)
+            g_wheel[i].serial = serial - 1;
+}
+
 static WheelHistory *wheel_history(u8 *st)
 {
     int i, free = -1;

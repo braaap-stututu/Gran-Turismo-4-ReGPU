@@ -207,6 +207,7 @@ static inline f32 pair(Conductor *self, Info *a, Info *b, f32 f) {
     return ((f32 (*)(char *, Info *, Info *, f32))e->fn)((char *)self + e->delta, a, b, f);
 }
 
+extern "C" void gt4port_wheel_history_rebase(unsigned from, unsigned serial) throw();
 extern "C" void func_0034DB30(Conductor *self, int solitary) {
     int i;
     int n;
@@ -226,8 +227,14 @@ extern "C" void func_0034DB30(Conductor *self, int solitary) {
     } else {
         gt4port_replay_div = div;
     }
-    if (solitary || div < 1 || func_003C0E78(self->race))
+    /* port: the solitary step (func_003F58B0: a time trial's ghost, one frame on at its line) runs
+       at the rate the lap it replays was driven at, on tick serials of its own */
+    if (div < 1 || func_003C0E78(self->race))
         div = 1;
+    const unsigned solo_serial = gt4port_phys_serial;
+    const int solo_ai_div = gt4port_phys_ai_div;
+    if (solitary)
+        gt4port_phys_serial = solo_serial - 1; /* its first tick is the serial of the tick it is in */
 
     gt4port_phys_ai_div = div;
     if (self->count > GT4_GRID_GAME && div > 1 && !solitary && gt4_phys_car_div_env())
@@ -458,6 +465,8 @@ extern "C" void func_0034DB30(Conductor *self, int solitary) {
                 if (car->state->type == 3)
                     func_00355868(car);
             }
+            if (solitary && div > 1)
+                set_dt_cars(self, first, div); /* back to the tick's step: the frame's tick goes on */
             gt4port_phys_div = saved_div;
             gt4port_phys_tick = saved_tick;
             gt4port_phys_last = saved_last;
@@ -465,6 +474,11 @@ extern "C" void func_0034DB30(Conductor *self, int solitary) {
     next:
         func_0034C0E0(self);
         func_004146E8(self->grid);
+    }
+    if (solitary) {
+        gt4port_wheel_history_rebase(solo_serial, solo_serial);
+        gt4port_phys_serial = solo_serial;
+        gt4port_phys_ai_div = solo_ai_div;
     }
 }
 

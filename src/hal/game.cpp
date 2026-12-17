@@ -72,7 +72,7 @@ extern "C" int gt4port_cross_min_out_frames()
     return frames;
 }
 
-// GT4_DIRECT_RACE=course[,car[,race[,camera]]][;course...] (the test hook in the override of
+// GT4_DIRECT_RACE=course[,car[,race[,camera[,mode]]]][;course...] (the test hook in the override of
 // func_0010B290: Arcade races straight from boot, one after another; a lone "1" is the default
 // race). Field `field` of race `entry` into out (n bytes; an empty field gets the default); 0 when
 // the variable is not set or the list is done. Defaults: the --race route's race (nurburgring,

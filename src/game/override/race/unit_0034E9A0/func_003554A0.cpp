@@ -56,6 +56,23 @@ static float *carry_for(void *car) {
     return g_carry[free].rest;
 }
 
+/* a ghost takes the carry of the car whose lap it replays (func_0035AB08 / func_0035ABA8) */
+extern "C" int gt4port_carry_get(void *car, float out[2]) throw() {
+    for (int i = 0; i < GT4_GRID_MAX; i++)
+        if (g_carry[i].car == car) {
+            out[0] = g_carry[i].rest[0];
+            out[1] = g_carry[i].rest[1];
+            return 1;
+        }
+    out[0] = out[1] = 0.0f;
+    return 0;
+}
+extern "C" void gt4port_carry_set(void *car, const float in[2]) throw() {
+    float *r = carry_for(car);
+    r[0] = in[0];
+    r[1] = in[1];
+}
+
 extern "C" float func_003554A0(Self *self, float input) {
     float scratch[4];
     St *st = &self->st;
