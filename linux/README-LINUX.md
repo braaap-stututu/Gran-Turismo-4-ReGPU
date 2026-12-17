@@ -13,7 +13,7 @@ v1.01)**, as an `.iso` or a `.chd`, the same one the Windows installer asks for.
   "Proton Experimental", Install. Without Proton, `wine` on the PATH is used (Wine 9 or newer, with
   vkd3d-proton in its prefix for Direct3D 12).
 - A Vulkan GPU driver (Mesa for AMD and Intel, the proprietary driver for NVIDIA).
-- For the launcher: WebKitGTK 4.1 and GTK 3 (`libwebkit2gtk-4.1`, on most desktops already). Optional:
+- For the launcher: WebKitGTK 4.1 and GTK 3 and libnotify (`libwebkit2gtk-4.1-0 libnotify4` on Ubuntu and Debian; on most desktops already). Optional:
   `xdg-utils` (Open folder buttons), `zenity` (error boxes), `xrandr` (the resolution list),
   `fontconfig` (the font list).
 
