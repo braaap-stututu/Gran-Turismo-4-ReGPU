@@ -27,6 +27,11 @@
 #define SH_LIGHT_TINT 7    // 2A1: the colour scaled, offset, limited
 #define SH_LIGHT_PROJECT 8 // 2C1: texture coordinates projected from the position
 #define SH_LIGHT_SIDES 9   // 259: as 215, the reflection looked up in the four sides of a box laid out in a row
+// (10 is 2DF, which shape_decode.h makes 7)
+#define SH_LIGHT_FULL4 11  // B6: four lights and four more, specular ^4 (the second four's block after the first's)
+#define SH_LIGHT_FULL8 12  // F1
+#define SH_LIGHT_FULL16 13 // 12C
+#define SH_LIGHT_GLINT8 14 // 195: as 1D4, ^8
 
 float ShMax0(float a) { return a > 0.0f ? a : 0.0f; }
 float ShMin(float a, float b) { return a < b ? a : b; }
@@ -74,17 +79,40 @@ void ShShape(uint pre, uint light, uint px, uint py, uint pz, uint tx, uint ty, 
         B = ShMin(ShMax0(SH_L(3, 2) + SH_L(4, 2) * d0 + SH_L(5, 2) * d1 + SH_L(6, 2) * d2 + SH_L(7, 2) * d3), SH_L(8, 2));
         A = ShMin(ShMax0(SH_L(3, 3) + SH_L(4, 3) * d0 + SH_L(5, 3) * d1 + SH_L(6, 3) * d2 + SH_L(7, 3) * d3), SH_L(8, 3));
     }
-    else if (light == SH_LIGHT_GLINT || light == SH_LIGHT_REFLECT || light == SH_LIGHT_SIDES)
+    else if (light >= SH_LIGHT_FULL4 && light <= SH_LIGHT_FULL16)
+    {
+        float d0 = ShMax0(ShDot3(SH_L(0, 0), SH_L(1, 0), SH_L(2, 0), n0, n1, n2));
+        float d1 = ShMax0(ShDot3(SH_L(0, 1), SH_L(1, 1), SH_L(2, 1), n0, n1, n2));
+        float d2 = ShMax0(ShDot3(SH_L(0, 2), SH_L(1, 2), SH_L(2, 2), n0, n1, n2));
+        float d3 = ShMax0(ShDot3(SH_L(0, 3), SH_L(1, 3), SH_L(2, 3), n0, n1, n2));
+        float s0 = ShMax0(ShDot3(SH_L(8, 0), SH_L(9, 0), SH_L(10, 0), n0, n1, n2));
+        float s1 = ShMax0(ShDot3(SH_L(8, 1), SH_L(9, 1), SH_L(10, 1), n0, n1, n2));
+        float s2 = ShMax0(ShDot3(SH_L(8, 2), SH_L(9, 2), SH_L(10, 2), n0, n1, n2));
+        float s3 = ShMax0(ShDot3(SH_L(8, 3), SH_L(9, 3), SH_L(10, 3), n0, n1, n2));
+        s0 *= s0; s0 *= s0; s1 *= s1; s1 *= s1; s2 *= s2; s2 *= s2; s3 *= s3; s3 *= s3;
+        if (light >= SH_LIGHT_FULL8) { s0 *= s0; s1 *= s1; s2 *= s2; s3 *= s3; }
+        if (light == SH_LIGHT_FULL16) { s0 *= s0; s1 *= s1; s2 *= s2; s3 *= s3; }
+        R = SH_L(3, 0) + SH_L(4, 0) * d0 + SH_L(5, 0) * d1 + SH_L(6, 0) * d2 + SH_L(7, 0) * d3;
+        G = SH_L(3, 1) + SH_L(4, 1) * d0 + SH_L(5, 1) * d1 + SH_L(6, 1) * d2 + SH_L(7, 1) * d3;
+        B = SH_L(3, 2) + SH_L(4, 2) * d0 + SH_L(5, 2) * d1 + SH_L(6, 2) * d2 + SH_L(7, 2) * d3;
+        A = SH_L(3, 3) + SH_L(4, 3) * d0 + SH_L(5, 3) * d1 + SH_L(6, 3) * d2 + SH_L(7, 3) * d3;
+        R = ShMin(ShMax0(R + SH_L(11, 0) * s0 + SH_L(12, 0) * s1 + SH_L(13, 0) * s2 + SH_L(14, 0) * s3), SH_L(15, 0));
+        G = ShMin(ShMax0(G + SH_L(11, 1) * s0 + SH_L(12, 1) * s1 + SH_L(13, 1) * s2 + SH_L(14, 1) * s3), SH_L(15, 1));
+        B = ShMin(ShMax0(B + SH_L(11, 2) * s0 + SH_L(12, 2) * s1 + SH_L(13, 2) * s2 + SH_L(14, 2) * s3), SH_L(15, 2));
+        A = ShMin(ShMax0(A + SH_L(11, 3) * s0 + SH_L(12, 3) * s1 + SH_L(13, 3) * s2 + SH_L(14, 3) * s3), SH_L(15, 3));
+    }
+    else if (light == SH_LIGHT_GLINT || light == SH_LIGHT_GLINT8 || light == SH_LIGHT_REFLECT || light == SH_LIGHT_SIDES)
     {
         float vx = x - SH_L(3, 0), vy = y - SH_L(3, 1), vz = z - SH_L(3, 2);
         float dn = ShDot3(vx, vy, vz, n0, n1, n2);
         float il = 1.0f / sqrt(ShDot3(vx, vy, vz, vx, vy, vz));
         float rx = vx - 2.0f * dn * n0, ry = vy - 2.0f * dn * n1, rz = vz - 2.0f * dn * n2;
         float ex = ShDot3(SH_L(0, 0), SH_L(1, 0), SH_L(2, 0), rx, ry, rz) * il;
-        if (light == SH_LIGHT_GLINT)
+        if (light == SH_LIGHT_GLINT || light == SH_LIGHT_GLINT8)
         {
             ex = ShMax0(ex);
-            ex *= ex; ex *= ex; ex *= ex; ex *= ex;
+            ex *= ex; ex *= ex; ex *= ex;
+            if (light == SH_LIGHT_GLINT) ex *= ex;
             R = SH_L(4, 0) * ex; G = SH_L(4, 1) * ex; B = SH_L(4, 2) * ex; A = 127.0f;
         }
         else

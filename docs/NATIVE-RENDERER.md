@@ -25,14 +25,18 @@ guard band, `C9..` lighting, `D9..` GS registers to set first.
 
 Programs, from instruction 361 in steps of 5: {without, with lighting} x {plain, cull, cull the other way, clip, clip and
 cull, clip and cull the other way} x {GS registers first, not}; entered one instruction late they keep the last constants. ITOP
-picks the lighting: 16 none, 23 / 52 / 83 two lights with specular ^4 / ^8 / ^16, 169 four lights, 1D4 one light's
+picks the lighting: 16 none, 23 / 52 / 83 two lights with specular ^4 / ^8 / ^16, B6 / F1 / 12C four lights and four more with
+specular ^4 / ^8 / ^16 (the base paint of the menus' cars and some cars' in a race), 169 four lights, 195 / 1D4 one light's
 reflection, 215 sphere map and fresnel, 2A1 tint, 2C1 projected coordinates. Entered 6, 8 or 10 earlier it first
 converts integer positions, normals and texture coordinates.
 
 259 looks a reflection up in four sides of a box, 2DF is a tint whose alpha comes from a table (blinking lights). 2 and 4 earlier
 two shapes are mixed first (the second 32 vertices on, how far at `F2`.w).
 
-Left to the old way: ITOP B6, F1, 12C, 195 (never seen in a race), programs 7AA and 7D4 (tiles, no shapes), flat 2D art (the sharp
+A layer over a surface (a car's reflection over its paint, GEQUAL) must go the same way as the surface: the old way's depths
+are a little different, and whole triangles of the reflection were lost where the paint under it was left to the old way.
+
+Left to the old way: programs 7AA and 7D4 (tiles, no shapes), flat 2D art (the sharp
 UI needs its triangles), and menus while frame interpolation is on (their in-between pictures need triangles).
 
 Screen-space lighting takes its ground from shapes, and the ray-traced shadows whole cars (`g_meshMirror`): GT4's triangles were only
