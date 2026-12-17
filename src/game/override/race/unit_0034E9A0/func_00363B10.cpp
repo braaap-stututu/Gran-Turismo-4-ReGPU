@@ -175,7 +175,7 @@ static void gt4_back_row(Con *con, Race *race, int slot, int *point, float *px, 
 }
 
 
-/* GT4 port: grid > 6 cars: a rolling start (modes 2..5) sets the cars out in one file, each the conductor's
+/* GT4 port: grid > 6 cars (a race of more than six): a rolling start (modes 2..5) sets the cars out in one file, each the conductor's
    spacing (20 m) behind the one before, so the last of a big grid starts hundreds of metres back. Two
    columns instead, as a standing grid: each car half the spacing behind the one before, alternating between
    course lanes 1 and 2 and told to keep to its lane (so the field holds formation until the start). The lead
@@ -309,7 +309,9 @@ extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int ar
     state->m64E = -1; state->m64F = -1; state->m64C = 0;
     state->m62C = 0; state->m62D = 0;
     int rollLane = -1; /* GT4 port: grid > 6 cars, rolling start: the car's column */
-    if (gt4_grid_on() && (unsigned)(mode - 2) < 4 && con->mCBDE != 1) {
+    /* only when the race has more than the game's six cars: a smaller race (and every PS2 replay, the
+       demos too) starts in the game's own single file, whatever the grid option says */
+    if (gt4_grid_on() && *(int *)((char *)con + 0xF8A0) > GT4_GRID_GAME && (unsigned)(mode - 2) < 4 && con->mCBDE != 1) {
         int slot = race->m60->e[index]->m3444;
         distance = gt4_roll_distance(con, race, slot, distance);
         rollLane = 1 + (slot & 1);
