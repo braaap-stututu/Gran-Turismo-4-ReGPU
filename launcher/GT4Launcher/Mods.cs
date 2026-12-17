@@ -133,7 +133,7 @@ public static class Mods
 
     static string Existing(string name)
     {
-        if (name.Length == 0 || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.StartsWith('.') || VolumeFolders.Contains(name)) throw new ArgumentException("No such mod.");
+        if (name.Length == 0 || name.IndexOfAny(Platform.BadNameChars) >= 0 || name.StartsWith('.') || VolumeFolders.Contains(name)) throw new ArgumentException("No such mod.");
         foreach (var root in new[] { Root, Off })
             if (Directory.Exists(Path.Combine(root, name))) return Path.Combine(root, name);
         throw new ArgumentException($"{name} isn't installed any more.");
@@ -399,7 +399,7 @@ public static class Mods
         if (Directory.Exists(made)) Directory.Delete(made, true);
         try
         {
-            foreach (var (to, f) in place) Copy(f.Open, f.Bytes, Path.Combine(made, to.Replace('/', '\\')));
+            foreach (var (to, f) in place) Copy(f.Open, f.Bytes, Path.Combine(made, to.Replace('/', Path.DirectorySeparatorChar)));
             foreach (var f in keep) Copy(f.Open, f.Bytes, Path.Combine(made, f.Name));
             NotRunning();
             var target = was ?? Path.Combine(Root, folder); // one that was off stays off
@@ -469,7 +469,7 @@ public static class Mods
 
     static string FolderName(string name)
     {
-        var bad = Path.GetInvalidFileNameChars();
+        var bad = Platform.BadNameChars;
         var s = string.Concat(name.Select(c => bad.Contains(c) ? ' ' : c)).Trim().TrimEnd('.').TrimStart('.').Trim();
         if (s.Length > 60) s = s[..60].Trim();
         if (s.Length == 0) s = "Mod";
@@ -492,14 +492,13 @@ public static class Mods
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "files.txt");
         File.Delete(file);
-        var psi = new ProcessStartInfo(Paths.Exe) { WorkingDirectory = Paths.GameDir, UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in new[] { "--list-files", disc, file }) psi.ArgumentList.Add(arg);
-        psi.Environment["GT4_LOG_DIR"] = dir; // the player's gt4.log stays as it was
+        var psi = Game.Command(Paths.Exe, ["--list-files", Platform.WinePath(disc), Platform.WinePath(file)],
+            new() { ["GT4_LOG_DIR"] = Platform.WinePath(dir) }); // the player's gt4.log stays as it was
         using (var p = Process.Start(psi) ?? throw new InvalidOperationException("gt4pc.exe didn't start."))
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             try { await p.WaitForExitAsync(cts.Token); }
-            catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch { } }
+            catch (OperationCanceledException) { try { p.Kill(entireProcessTree: true); } catch { } Game.EndStray("--list-files"); }
         }
         var all = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (File.Exists(file))

@@ -16,11 +16,11 @@
     </div>
     <nav class="tabs" id="tabs">
       <button data-tab="play" class="on">Play</button>
-      <button data-tab="specii">Spec II</button>
+      <button data-tab="specii" class="win-only">Spec II</button>
       <button data-tab="saves">Saves</button>
       <button data-tab="graphics">Graphics</button>
-      <button data-tab="triple">Triple</button>
-      <button data-tab="vr">VR</button>
+      <button data-tab="triple" class="win-only">Triple</button>
+      <button data-tab="vr" class="win-only">VR</button>
       <button data-tab="enhancements">Enhancements</button>
       <button data-tab="mods">Mods</button>
       <button data-tab="wheel">Wheel</button>
@@ -165,7 +165,7 @@
         <div><div class="toggle-title">GT7 tone mapping</div><div class="toggle-sub">GT7's contrast and highlight roll-off</div></div>
         <button class="switch" id="tonemap" role="switch"></button>
       </div>
-      <div class="toggle-row" data-tip="HDR10 output for an HDR display: GT4's brightest parts (sky, sun, lights, bright paint) are pushed up into real HDR highlights and GT7's tone mapping fits them to your display's peak. Needs Windows' Use HDR on for that display; without it the game uses GT7 tone mapping in SDR.">
+      <div class="win-only toggle-row" data-tip="HDR10 output for an HDR display: GT4's brightest parts (sky, sun, lights, bright paint) are pushed up into real HDR highlights and GT7's tone mapping fits them to your display's peak. Needs Windows' Use HDR on for that display; without it the game uses GT7 tone mapping in SDR.">
         <div><div class="toggle-title">HDR output</div><div class="toggle-sub">HDR10, GT7 tone mapped</div></div>
         <button class="switch" id="hdr" role="switch"></button>
       </div>
@@ -181,7 +181,7 @@
         <div><div class="toggle-title">Contact shadows</div><div class="toggle-sub">Under bodywork and overhangs</div></div>
         <button class="switch" id="ssShadows" role="switch"></button>
       </div>
-      <div class="toggle-row sslight-only" data-tip="The cars' sun shadows ray traced (DirectX Raytracing) against the cars' own shapes each frame, in place of GT4's flattened ones: on the road, on other cars and on themselves (spoilers, mirrors, wheel arches), from the course's real sun. A car casts its shadow while it is on screen. Needs a ray-tracing GPU and Screen-space lighting on.">
+      <div class="win-only toggle-row sslight-only" data-tip="The cars' sun shadows ray traced (DirectX Raytracing) against the cars' own shapes each frame, in place of GT4's flattened ones: on the road, on other cars and on themselves (spoilers, mirrors, wheel arches), from the course's real sun. A car casts its shadow while it is on screen. Needs a ray-tracing GPU and Screen-space lighting on.">
         <div><div class="toggle-title">Ray-traced car shadows</div><div class="toggle-sub">Real shadows from the sun</div></div>
         <button class="switch" id="rtShadows" role="switch"></button>
       </div>
@@ -501,7 +501,7 @@
   <main class="page grid3 wheel-page" id="page-wheel" hidden>
     <section class="panel">
       <div class="panel-head"><h2>Steering wheel</h2></div>
-      <label class="field" data-tip="The wheel the game drives with and sends force feedback to. Auto picks the first steering wheel with force feedback. Any wheel with a Windows driver works: Logitech, Thrustmaster, Fanatec, Simagic, Moza, Simucube and others. The game sees it as a Logitech Driving Force Pro, the wheel GT4 was made for.">
+      <label class="field" data-tip="The wheel the game drives with and sends force feedback to. Auto picks the first steering wheel with force feedback. Any wheel with a Windows (or, on Linux, a kernel) driver works: Logitech, Thrustmaster, Fanatec, Simagic, Moza, Simucube and others. The game sees it as a Logitech Driving Force Pro, the wheel GT4 was made for.">
         <span>Wheel</span>
         <select id="wheel"></select>
       </label>
@@ -615,7 +615,7 @@
         <button class="ghost small danger push" id="card-delete" data-tip="Deletes the selected card. It's backed up first, so you can restore it from the Backups list.">Delete</button>
       </div>
       <div class="status" id="card-status"></div>
-      <div class="panel-head sub"><h2>Backups</h2><button class="ghost small" id="card-backups-open" data-tip="Opens memcard\backups beside gt4pc.exe.">Open</button></div>
+      <div class="panel-head sub"><h2>Backups</h2><button class="ghost small" id="card-backups-open" data-tip="Opens memcard/backups beside gt4pc.exe.">Open</button></div>
       <div class="list" id="card-backups"></div>
     </section>
 
@@ -643,7 +643,7 @@
   <main class="page grid-report" id="page-report" hidden>
     <section class="panel">
       <div class="panel-head"><h2>Report a bug</h2></div>
-      <p class="hint">Your Windows user and PC names are removed. Reports go to the developers' private GitHub repository.</p>
+      <p class="hint">Your user and PC names are removed. Reports go to the developers' private GitHub repository.</p>
       <label class="field"><span>What went wrong, in a few words</span><input id="bug-title" maxlength="120" spellcheck="true" placeholder="Black screen after the race loads"></label>
       <label class="field"><span>What happened, and what you were doing</span><textarea id="bug-text" rows="8" maxlength="8000" spellcheck="true" placeholder="Steps to make it happen again help the most."></textarea></label>
       <label class="field"><span>Contact, if you'd like a reply (optional)</span><input id="bug-contact" maxlength="64" spellcheck="false"></label>
@@ -674,7 +674,7 @@
       </div>
       <div class="update-state" id="update-state"></div>
       <div class="buttons-col">
-        <button class="primary" id="update-apply" disabled data-tip="Downloads the patch from GitHub and installs it over this install. Close the game first.">Download &amp; install</button>
+        <button class="primary win-only" id="update-apply" disabled data-tip="Downloads the patch from GitHub and installs it over this install. Close the game first.">Download &amp; install</button>
         <button class="ghost" id="update-check" data-tip="Asks GitHub for the latest release.">Check again</button>
         <button class="ghost" id="update-page" data-tip="Opens the release page in your browser.">Release page</button>
       </div>
@@ -694,7 +694,7 @@
       <div class="buttons-col">
         <button class="ghost" id="card-use-gt4" data-tip="GT4 plays this card from its next start.">Play in GT4</button>
         <button class="ghost" id="card-use-specii" data-tip="Spec II plays this card from its next start. A card can hold a GT4 save and a Spec II save side by side, as on a PS2." hidden>Play in Spec II</button>
-        <button class="ghost" id="card-backup" data-tip="Saves a zip of this card in memcard\backups. Restore it from the Backups list whenever you like.">Back up now</button>
+        <button class="ghost" id="card-backup" data-tip="Saves a zip of this card in memcard/backups. Restore it from the Backups list whenever you like.">Back up now</button>
         <button class="ghost" id="card-duplicate" data-tip="A full copy of the card under a new name: handy before trying something risky in the game.">Duplicate…</button>
         <button class="ghost" id="card-rename" data-tip="Renames the card and its folder. The save on it keeps working.">Rename…</button>
         <button class="ghost" id="card-export" data-tip="Saves a zip of this card wherever you like, to move it to another PC or share it.">Export zip…</button>
@@ -728,10 +728,11 @@
         </div>
       </div>
       <p>A native Windows port of Gran Turismo 4 (NTSC-U, SCUS-97328). It isn't an emulator: the game's own code
-        runs as native PC code, rebuilt from the gt4-decomp project's decompiled C and C++.</p>
+        runs as native PC code, rebuilt from the gt4-decomp project's decompiled C and C++. On Linux the same Windows
+        game runs through Proton.</p>
       <h3>How it was made</h3>
       <ul>
-        <li>The game code is gt4-decomp's, compiled for 32-bit Windows with clang-cl. Every place the PS2 and the PC
+        <li>The game code is gt4-decomp's, compiled for 64-bit Windows with clang-cl. Every place the PS2 and the PC
           disagree (calling conventions, float maths, 64-bit values) was found and fixed one function at a time.</li>
         <li>The PS2's hardware is replaced, not emulated: a Direct3D 12 renderer modelled on ReGPU in place of the
           Graphics Synthesizer, the VU1 microcode translated to native code, and the SPU2 sound chip and the IOP's

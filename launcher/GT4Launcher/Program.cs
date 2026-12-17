@@ -45,19 +45,26 @@ internal static class Program
             catch (AbandonedMutexException) { first = true; }
         if (!first)
         {
-            foreach (var p in System.Diagnostics.Process.GetProcessesByName("GT4Launcher"))
-                if (p.Id != Environment.ProcessId && p.MainWindowHandle != IntPtr.Zero) SetForegroundWindow(p.MainWindowHandle);
+            if (OperatingSystem.IsWindows())
+                foreach (var p in System.Diagnostics.Process.GetProcessesByName("GT4Launcher"))
+                    if (p.Id != Environment.ProcessId && p.MainWindowHandle != IntPtr.Zero) SetForegroundWindow(p.MainWindowHandle);
             return 0;
         }
         Updater.CleanUp();
+        // WebKitGTK's DMA-BUF renderer fails on some Wayland setups (Gdk "Error 71 (Protocol error)", FM2 issue 16).
+        // setenv, not Environment.SetEnvironmentVariable: .NET keeps its own copy that native code never sees.
+        if (Platform.Linux && Environment.GetEnvironmentVariable("WEBKIT_DISABLE_DMABUF_RENDERER") == null)
+            setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", 0);
+        if (Platform.Linux) Platform.DesktopEntry();
         Photino.NET.PhotinoWindow window;
         // GT4_LAUNCHER_TAB=graphics: open on that tab (screenshots, tests)
         var tab = Environment.GetEnvironmentVariable("GT4_LAUNCHER_TAB");
         try { window = Web.Create(Title, "index.html" + (string.IsNullOrEmpty(tab) ? "" : "#" + Uri.EscapeDataString(tab)), 1190, 720, 800, 544); }
         catch (Exception ex)
         {
-            Platform.Error(Title,
-                "The launcher needs Microsoft Edge WebView2 (part of Windows 11; a free download for Windows 10).\n\n" + ex.Message);
+            Platform.Error(Title, (Platform.Linux
+                ? "The launcher needs WebKitGTK (libwebkit2gtk-4.1) and GTK 3."
+                : "The launcher needs Microsoft Edge WebView2 (part of Windows 11; a free download for Windows 10).") + "\n\n" + ex.Message);
             return 1;
         }
         _ = new Bridge(window);
@@ -67,4 +74,7 @@ internal static class Program
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [System.Runtime.InteropServices.DllImport("libc")]
+    static extern int setenv(string name, string value, int overwrite);
 }

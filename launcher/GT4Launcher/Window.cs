@@ -3,12 +3,14 @@ using Photino.NET;
 namespace GT4Launcher;
 
 /// <summary>
-/// The launcher window: Photino showing wwwroot on WebView2 (as the FM2 and PGR4 launchers). Pages come from the
-/// launcher's own scheme handler at https://launcher.gt4/ (no server, nothing on the network).
+/// The launcher window: Photino showing wwwroot, on WebView2 on Windows and WebKitGTK on Linux (as the FM2 and PGR4
+/// launchers). Pages come from the launcher's own scheme handler (no server, nothing on the network):
+/// https://launcher.gt4/ on Windows, where WebView2 lets the handler take https, gt4://launcher/ on Linux, where
+/// WebKitGTK keeps https to itself.
 /// </summary>
 public static class Web
 {
-    public const string Base = "https://launcher.gt4/";
+    public static readonly string Base = Platform.Linux ? "gt4://launcher/" : "https://launcher.gt4/";
 
     /// <summary>Sizes are in page pixels. The launcher is per-monitor DPI aware, so Photino takes screen pixels:
     /// at 125% a 1440-wide window left the page 1150 wide and cropped the tabs. Scaled by the primary
@@ -19,7 +21,7 @@ public static class Web
         int Px(int v) => (int)Math.Ceiling(v * scale);
         width = Math.Min(Px(width), workW); height = Math.Min(Px(height), workH);
         minWidth = Math.Min(Px(minWidth), width); minHeight = Math.Min(Px(minHeight), height);
-        var icon = Path.Combine(AppContext.BaseDirectory, "gt4.ico");
+        var icon = Path.Combine(AppContext.BaseDirectory, Platform.Linux ? "wwwroot/icon.png" : "gt4.ico");
         var w = new PhotinoWindow()
             .SetTitle(title)
             .SetSize(width, height)
@@ -30,7 +32,7 @@ public static class Web
             .SetContextMenuEnabled(false)
             .SetDevToolsEnabled(System.Diagnostics.Debugger.IsAttached || Environment.GetEnvironmentVariable("GT4_LAUNCHER_DEVTOOLS") == "1")
             .SetTemporaryFilesPath(Path.Combine(Path.GetTempPath(), "GT4Launcher-webview"))
-            .RegisterCustomSchemeHandler("https", Serve);
+            .RegisterCustomSchemeHandler(Platform.Linux ? "gt4" : "https", Serve);
         if (File.Exists(icon)) w.SetIconFile(icon);
         w.Load(new Uri(Base + page));
         return w;
@@ -38,6 +40,8 @@ public static class Web
 
     static (double Scale, int WorkW, int WorkH) Screen()
     {
+        // (Linux: GTK sizes windows in its own scaled pixels already)
+        if (!OperatingSystem.IsWindows()) return (1, int.MaxValue, int.MaxValue);
         try
         {
             var mon = MonitorFromPoint(default, 1 /* MONITOR_DEFAULTTOPRIMARY */);
@@ -69,6 +73,8 @@ public static class Web
             ".js" => "text/javascript",
             ".css" => "text/css",
             ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".ico" => "image/x-icon",
             ".svg" => "image/svg+xml",
             ".woff2" => "font/woff2",
             _ => "application/octet-stream",
@@ -89,15 +95,4 @@ public static class Web
         });
         return new MemoryStream(System.Text.Encoding.UTF8.GetBytes(html));
     }
-}
-
-/// <summary>Opening folders and links, and error boxes before there is a window.</summary>
-public static class Platform
-{
-    public static void OpenFolder(string path) => System.Diagnostics.Process.Start("explorer.exe", $"\"{path}\"");
-    public static void OpenUrl(string url) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-    public static void Error(string title, string text) => MessageBoxW(IntPtr.Zero, text, title, 0x10);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    static extern int MessageBoxW(IntPtr hwnd, string text, string caption, uint type);
 }

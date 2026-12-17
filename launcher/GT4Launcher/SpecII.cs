@@ -453,6 +453,6 @@ public static class SpecII
             throw new InvalidOperationException(@"Couldn't move Spec II's saves from specii\memcard into the memcard folder. Close anything using them (the launcher log says what failed) and try again.");
         var card = Path.Combine(Saves.Root, CardName);
         Directory.CreateDirectory(card);
-        await Game.Start(Exe, disc, Log, "Spec II", new() { ["GT4_MEMCARD"] = card });
+        await Game.Start(Exe, disc, Log, "Spec II", new() { ["GT4_MEMCARD"] = Platform.WinePath(card) });
     }
 }

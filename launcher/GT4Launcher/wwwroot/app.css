@@ -241,6 +241,10 @@ select:focus, input:focus, textarea:focus { border-color: var(--accent); }
 ::-webkit-scrollbar { width: 8px; }
 ::-webkit-scrollbar-thumb { background: #c6ccd5; border-radius: 8px; }
 [hidden] { display: none !important; }
+/* Linux: what needs Windows itself (HDR output, DXR, VR, triple screens, Spec II, the Windows patch) */
+body.linux .win-only, body.linux .hdr-only { display: none !important; }
+.linux-only { display: none; }
+body.linux .linux-only { display: block; }
 
 /* saves: the memory cards and their backups (as the FM2 launcher's profiles) */
 .ghost.danger { color: var(--bad); }

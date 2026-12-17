@@ -219,6 +219,7 @@ function render() {
   for (const e of document.querySelectorAll(".sslight-only")) e.classList.toggle("off", !set.ssLighting || set.oldRenderer)
   for (const e of document.querySelectorAll(".new-renderer-only")) e.classList.toggle("off", set.oldRenderer)
   $("game32-row").hidden = !state.checks.has32 // only an install with both builds
+  document.body.classList.toggle("linux", state.platform === "linux")
   if (document.activeElement !== $("ssLightingStrength")) $("ssLightingStrength").value = set.ssLightingStrength
   $("ssLightingStrength-v").textContent = set.ssLightingStrength.toFixed(2).replace(/0$/, "")
   if (document.activeElement !== $("paintCoat")) $("paintCoat").value = set.paintCoat
@@ -236,7 +237,7 @@ function render() {
   $("hdrHighlights-v").textContent = set.hdrHighlights ? `${set.hdrHighlights}x white` : "Off"
   const peaks = [0, 400, 600, 800, 1000, 1400, 2000, 4000]
   if (!peaks.includes(set.hdrPeak)) peaks.push(set.hdrPeak)
-  if (document.activeElement !== $("hdrPeak")) fill($("hdrPeak"), peaks.sort((x, y) => x - y).map((p) => ({ value: p, name: p ? p + " nits" : "Auto (as Windows reports)" })), set.hdrPeak)
+  if (document.activeElement !== $("hdrPeak")) fill($("hdrPeak"), peaks.sort((x, y) => x - y).map((p) => ({ value: p, name: p ? p + " nits" : "Auto (as the system reports)" })), set.hdrPeak)
   $("frameInterpolation").disabled = free
   if (free) $("frameInterpolation").classList.remove("on")
   $("hfr-sub").textContent = free ? `Off: races run uncapped at ${set.physicsHz} Hz physics` : "Pictures between the game's steps"
@@ -287,7 +288,11 @@ function renderUpdate() {
   $("update-badge").hidden = !(u && u.available)
   const us = $("update-state")
   if (!u || !u.latest) { us.textContent = ""; us.className = "update-state" }
-  else if (u.available) { us.textContent = `Version ${u.latest} is available.`; us.className = "update-state new" }
+  else if (u.available) {
+    // Linux: no patch to install from here (it is the Windows install's), the release page has the Linux package
+    us.textContent = state && state.platform === "linux" ? `Version ${u.latest} is available: download GT4-ReGPU-Linux from the release page and unpack it over this folder.` : `Version ${u.latest} is available.`
+    us.className = "update-state new"
+  }
   else { us.textContent = "You're on the latest version."; us.className = "update-state ok" }
   $("update-apply").disabled = !(u && u.available && u.hasPatch) || (state && state.checks.running)
   $("update-apply").textContent = u && u.patchBytes ? `Download & install (${size(u.patchBytes)})` : "Download & install"
@@ -334,7 +339,9 @@ function change(patch) {
   Object.assign(state.settings, patch)
   render()
   clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => guarded(async () => { state = await call("save", state.settings); render() }), 250)
+  // (saveTimer stays set until the save is answered: the 5 s refresh leaves the settings alone meanwhile, or it
+  // put the old value back, as the FM2 launcher found on Linux)
+  saveTimer = setTimeout(() => guarded(async () => { try { state = await call("save", state.settings); render() } finally { saveTimer = 0 } }), 250)
 }
 $("resolution").onchange = (e) => change({ resolution: e.target.value })
 $("aspect").onchange = (e) => change({ aspect: e.target.value })
@@ -400,7 +407,7 @@ $("launch").onclick = () => guarded(async () => {
   status.className = "status"
   status.textContent = "Starting…"
   try {
-    clearTimeout(saveTimer)
+    clearTimeout(saveTimer); saveTimer = 0
     await call("launch", { settings: state.settings })
     status.className = "status done"
     status.textContent = "Game started."
@@ -887,7 +894,7 @@ $("sp-launch").onclick = () => guarded(async () => {
   $("sp-progress").querySelector(".bar").style.width = "0%"
   if (spec && spec.game === "download") $("sp-progress").classList.add("on")
   try {
-    clearTimeout(saveTimer)
+    clearTimeout(saveTimer); saveTimer = 0
     await call("specii.launch", { settings: state.settings })
     status.className = "status done"
     status.textContent = "Spec II started."
@@ -931,6 +938,6 @@ const startTab = document.querySelector(`#tabs [data-tab="${location.hash.slice(
 if (startTab) startTab.click()
 refresh().then(() => { loadChime(true); checkUpdates(true) })
 setInterval(() => {
-  if (document.hidden || !$("confirm").hidden || !$("about").hidden || !$("card-modal").hidden || document.activeElement.tagName === "SELECT") return
+  if (document.hidden || saveTimer || !$("confirm").hidden || !$("about").hidden || !$("card-modal").hidden || document.activeElement.tagName === "SELECT") return
   if (!$("page-saves").hidden) loadSaves(); else if (!$("page-specii").hidden) { if (!specBusy) loadSpecII() } else { refresh(); if (!$("page-mods").hidden && !modsBusy) loadMods() }
 }, 5000)

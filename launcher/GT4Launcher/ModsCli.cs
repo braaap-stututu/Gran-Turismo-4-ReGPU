@@ -161,9 +161,8 @@ internal static class ModsCli
         if (wanted.Length == 0) throw new ArgumentException($"The disc has no file or folder {path}. Look for it with: mods files <text>");
         var logs = Path.Combine(Path.GetTempPath(), "gt4pc-files");
         Directory.CreateDirectory(logs);
-        var psi = new ProcessStartInfo(Paths.Exe) { WorkingDirectory = Paths.GameDir, UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in new[] { "--get-files", GameSettings.Load().Disc, path, folder }) psi.ArgumentList.Add(arg);
-        psi.Environment["GT4_LOG_DIR"] = logs; // the player's gt4.log stays as it was
+        var psi = Game.Command(Paths.Exe, ["--get-files", Platform.WinePath(GameSettings.Load().Disc), path, Platform.WinePath(Path.GetFullPath(folder))],
+            new() { ["GT4_LOG_DIR"] = Platform.WinePath(logs) }); // the player's gt4.log stays as it was
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("gt4pc.exe didn't start.");
         await p.WaitForExitAsync();
         if (p.ExitCode != 0) throw new IOException($"The files couldn't be copied out: see {Path.Combine(logs, "gt4.log")}.");

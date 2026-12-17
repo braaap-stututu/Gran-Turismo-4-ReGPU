@@ -24,6 +24,21 @@ public sealed class Bridge
         window.RegisterWebMessageReceivedHandler((_, text) => OnMessage(text));
     }
 
+    // File dialogs: GTK's on Linux, where a filter's patterns are matched with case (GT4.ISO isn't *.iso), "*.*"
+    // leaves out names without a dot, and a save dialog doesn't add the extension.
+    static (string Name, string[] Extensions)[] Filters((string Name, string[] Extensions)[] filters) => !Platform.Linux ? filters
+        : [.. filters.Select(f => (f.Name, f.Extensions.Contains("*.*") ? ["*"] : f.Extensions.Concat(f.Extensions.Select(e => e.ToUpperInvariant())).Distinct().ToArray()))];
+
+    Task<string[]> OpenFiles(string title, string? folder, bool multi, (string Name, string[] Extensions)[] filters) =>
+        _window.ShowOpenFileAsync(title, folder, multi, Filters(filters));
+
+    async Task<string?> SaveFile(string title, string name, (string Name, string[] Extensions)[] filters)
+    {
+        var file = await _window.ShowSaveFileAsync(title, name, Filters(filters));
+        var ext = Path.GetExtension(name);
+        return Platform.Linux && !string.IsNullOrEmpty(file) && ext.Length > 0 && !file.EndsWith(ext, StringComparison.OrdinalIgnoreCase) ? file + ext : file;
+    }
+
     async void OnMessage(string text)
     {
         JsonNode? msg;
@@ -70,7 +85,7 @@ public sealed class Bridge
                 }
             case "disc.pick":
                 {
-                    var files = await _window.ShowOpenFileAsync("Choose your Gran Turismo 4 disc image", null, false,
+                    var files = await OpenFiles("Choose your Gran Turismo 4 disc image", null, false,
                         [("PS2 disc images", ["*.iso", "*.chd", "*.bin", "*.img"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return State();
                     var file = files[0];
@@ -83,7 +98,7 @@ public sealed class Bridge
                 }
             case "font.pick":
                 {
-                    var files = await _window.ShowOpenFileAsync("Choose a font for the game's text", null, false,
+                    var files = await OpenFiles("Choose a font for the game's text", null, false,
                         [("Fonts", ["*.ttf", "*.otf", "*.ttc"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return State();
                     if (files[0].Contains('#')) throw new ArgumentException("The game can't read a path with # in it: move or rename the font.");
@@ -96,7 +111,7 @@ public sealed class Bridge
             case "gt2.state": return Gt2Music.State();
             case "gt2.install": // null: cancelled
                 {
-                    var files = await _window.ShowOpenFileAsync("Choose your Gran Turismo 2 GT Mode (Simulation) disc image", null, false,
+                    var files = await OpenFiles("Choose your Gran Turismo 2 GT Mode (Simulation) disc image", null, false,
                         [("PS1 disc images", ["*.cue", "*.bin", "*.iso", "*.img"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return null;
                     await Task.Run(() => Gt2Music.Install(files[0]));
@@ -112,7 +127,7 @@ public sealed class Bridge
                     bool folder = a?["folder"]?.GetValue<bool>() == true;
                     var picked = folder
                         ? await _window.ShowOpenFolderAsync("Choose a mod's folder", null, false)
-                        : await _window.ShowOpenFileAsync("Choose mods: zips, or a mod's files", null, true, [("Mods and their files", ["*.*"]), ("Zips", ["*.zip"])]);
+                        : await OpenFiles("Choose mods: zips, or a mod's files", null, true, [("Mods and their files", ["*.*"]), ("Zips", ["*.zip"])]);
                     if (picked is not { Length: > 0 }) return null;
                     return await Task.Run(async () => { Mods.Begin(picked, folder); return await Mods.Continue(); });
                 }
@@ -165,7 +180,7 @@ public sealed class Bridge
             case "log":
                 {
                     if (!File.Exists(Paths.Log)) throw new InvalidOperationException("No gt4.log yet: it's written when the game runs.");
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Paths.Log) { UseShellExecute = true });
+                    Platform.OpenFile(Paths.Log);
                     return null;
                 }
             case "report.preview": return new { log = Reports.LogPreview(), system = Reports.GetSystem() };
@@ -190,6 +205,8 @@ public sealed class Bridge
                 return UpdateInfo();
             case "update.apply":
                 {
+                    // (the patch is the Windows install's files)
+                    if (Platform.Linux) throw new InvalidOperationException("On Linux, download GT4-ReGPU-Linux from the release page and unpack it over this folder.");
                     _latest ??= await Updater.LatestAsync();
                     var applied = await Updater.DownloadAndApplyAsync(_latest, (p, text) => Push("progress", new { p, text }));
                     return new { applied.Files, applied.LauncherChanged, update = UpdateInfo(), state = State() };
@@ -222,7 +239,7 @@ public sealed class Bridge
                 return SavesState();
             case "saves.import":
                 {
-                    var files = await _window.ShowOpenFileAsync("Choose a memory card or a save to import", null, false,
+                    var files = await OpenFiles("Choose a memory card or a save to import", null, false,
                         [("Memory cards and saves", ["*.ps2", "*.mcd", "*.mc2", "*.bin", "*.psu", "*.zip"]), ("PCSX2 memory cards", ["*.ps2"]),
                          ("PS2 saves (.psu)", ["*.psu"]), ("Zips made here", ["*.zip"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return null;
@@ -237,7 +254,7 @@ public sealed class Bridge
             case "saves.export":
                 {
                     var name = Str(a, "name");
-                    var file = await _window.ShowSaveFileAsync($"Export the {name} memory card", $"GT4 {name}.zip",
+                    var file = await SaveFile($"Export the {name} memory card", $"GT4 {name}.zip",
                         [("Zip", ["*.zip"])]);
                     if (string.IsNullOrEmpty(file)) return false;
                     await Task.Run(() => Saves.Export(name, file));
@@ -246,7 +263,7 @@ public sealed class Bridge
             case "saves.exportPsu":
                 {
                     var name = Str(a, "name");
-                    var file = await _window.ShowSaveFileAsync($"Export the GT4 save on {name} as a .psu", $"{Saves.Gt4Save}.psu",
+                    var file = await SaveFile($"Export the GT4 save on {name} as a .psu", $"{Saves.Gt4Save}.psu",
                         [("PS2 save", ["*.psu"])]);
                     if (string.IsNullOrEmpty(file)) return false;
                     Saves.ExportPsu(name, file);
@@ -271,7 +288,7 @@ public sealed class Bridge
                 return SpecII.State(_latest);
             case "specii.disc":
                 {
-                    var files = await _window.ShowOpenFileAsync("Choose your Spec II 1.10 disc image", null, false,
+                    var files = await OpenFiles("Choose your Spec II 1.10 disc image", null, false,
                         [("PS2 disc images", ["*.iso"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return SpecII.State(_latest);
                     await Task.Run(() => SpecII.SetDisc(files[0], (p, text) => Push("specii", new { p, text })));
@@ -279,7 +296,7 @@ public sealed class Bridge
                 }
             case "specii.beta":
                 {
-                    var files = await _window.ShowOpenFileAsync("Choose your GT4 Online Public Beta disc image", null, false,
+                    var files = await OpenFiles("Choose your GT4 Online Public Beta disc image", null, false,
                         [("PS2 disc images", ["*.iso"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return SpecII.State(_latest);
                     await Task.Run(() => SpecII.SetBeta(files[0], (p, text) => Push("specii", new { p, text })));
@@ -287,7 +304,7 @@ public sealed class Bridge
                 }
             case "specii.mod":
                 {
-                    var files = await _window.ShowOpenFileAsync("Choose the Spec II download", null, false,
+                    var files = await OpenFiles("Choose the Spec II download", null, false,
                         [("Spec II download", ["*.zip", "*.xdelta"]), ("All files", ["*.*"])]);
                     if (files is not { Length: > 0 }) return SpecII.State(_latest);
                     await Task.Run(() => SpecII.SetMod(files[0], (p, text) => Push("specii", new { p, text })));
@@ -312,7 +329,7 @@ public sealed class Bridge
             case "specii.log":
                 {
                     if (!File.Exists(SpecII.Log)) throw new InvalidOperationException("No Spec II gt4.log yet: it's written when Spec II runs.");
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SpecII.Log) { UseShellExecute = true });
+                    Platform.OpenFile(SpecII.Log);
                     return null;
                 }
             case "restart":
@@ -341,7 +358,7 @@ public sealed class Bridge
             page = _latest?.Page,
             published = _latest?.Published,
             patchBytes = _latest?.PatchBytes ?? 0,
-            hasPatch = _latest?.PatchUrl is not null,
+            hasPatch = !Platform.Linux && _latest?.PatchUrl is not null,
             available = _latest is not null && Updater.IsNewer(_latest.Version, installed),
             repo = Updater.Repo,
         };
@@ -359,6 +376,8 @@ public sealed class Bridge
         return new
         {
             settings,
+            platform = Platform.Linux ? "linux" : "windows",
+            runner = Game.Runner,
             version = Updater.InstalledVersion(),
             paths = new { root = Paths.Root, game = Paths.GameDir, settings = Paths.SettingsFile, memcard = mc },
             checks = new

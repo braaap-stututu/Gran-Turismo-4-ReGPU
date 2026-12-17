@@ -31,7 +31,7 @@ public static class CarMods
     public static string? Place(string path)
     {
         var parts = path.Replace('\\', '/').Split('/');
-        if (parts.Any(p => p.Length == 0 || p.Trim('.', ' ').Length == 0 || p.TrimEnd('.', ' ') != p || p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)) return null;
+        if (parts.Any(p => p.Length == 0 || p.Trim('.', ' ').Length == 0 || p.TrimEnd('.', ' ') != p || p.IndexOfAny(Platform.BadNameChars) >= 0)) return null;
         if (parts.Length > 1 && Others.Contains(parts[0], StringComparer.OrdinalIgnoreCase)) return null;
         if (parts.Length > 1 && parts[0].Equals("files", StringComparison.OrdinalIgnoreCase)) return string.Join('/', parts); // the disc's files, of any kind
         return Kept.Contains(Path.GetExtension(parts[^1])) ? string.Join('/', parts) : null;

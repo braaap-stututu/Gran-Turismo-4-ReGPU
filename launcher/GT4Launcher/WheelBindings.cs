@@ -104,13 +104,10 @@ public sealed class WheelWatch(Action<string> line)
             if (!File.Exists(Paths.Exe)) throw new InvalidOperationException("gt4pc.exe is missing from this install.");
             var dir = Path.Combine(Path.GetTempPath(), "gt4pc-wheel");
             Directory.CreateDirectory(dir);
-            var psi = new ProcessStartInfo(Paths.Exe)
-            {
-                WorkingDirectory = Paths.GameDir, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
-            };
-            psi.ArgumentList.Add("--wheel-watch");
-            psi.Environment["GT4_LOG_DIR"] = dir; // the player's gt4.log stays as it was
+            // the player's gt4.log stays as it was; Linux: Proton's own lines go to standard output too (not JSON: skipped)
+            var psi = Game.Command(Paths.Exe, ["--wheel-watch"], new() { ["GT4_LOG_DIR"] = Platform.WinePath(dir) }, output: null);
+            psi.RedirectStandardOutput = true;
+            psi.StandardOutputEncoding = Encoding.UTF8;
             var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
             p.OutputDataReceived += (_, e) => { if (!string.IsNullOrEmpty(e.Data)) line(e.Data); };
             p.Start();
@@ -126,7 +123,8 @@ public sealed class WheelWatch(Action<string> line)
         {
             if (_p is null) return;
             // gone before the pid is forgotten: Game.Running would otherwise count the dying watch as the game
-            try { if (!_p.HasExited) { _p.Kill(); _p.WaitForExit(3000); } } catch { }
+            try { if (!_p.HasExited) { _p.Kill(entireProcessTree: true); _p.WaitForExit(3000); } } catch { }
+            Game.EndStray("--wheel-watch");
             _p.Dispose();
             _p = null;
             Pid = 0;

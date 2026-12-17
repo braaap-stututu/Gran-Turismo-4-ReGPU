@@ -32,6 +32,14 @@ public static class Paths
     /// <summary>Files in place of the disc's GT4.VOL files, by the same paths (src/hal/disc_volume.h).</summary>
     public static string Mods => Path.Combine(GameDir, "mods");
     public static string Log => Path.Combine(GameDir, "gt4.log");
+    /// <summary>Linux: what Proton or Wine said while the game ran (the game's own log is gt4.log).</summary>
+    public static string RunnerLog => Path.Combine(GameDir, "proton.log");
+    /// <summary>Linux: the Proton prefix the game runs in (GT4_COMPATDATA, else GT4_LINUX_HOME or ~/.gt4-linux, then
+    /// compatdata; as play.sh picks it). Nothing of the player's is in it: the cards, gt4.ini and logs stay beside gt4pc.exe.</summary>
+    public static string CompatData =>
+        Environment.GetEnvironmentVariable("GT4_COMPATDATA") is { Length: > 0 } c ? c
+        : Path.Combine(Environment.GetEnvironmentVariable("GT4_LINUX_HOME") is { Length: > 0 } h ? h
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gt4-linux"), "compatdata");
 
     static string FindExe()
     {
@@ -458,7 +466,7 @@ public sealed class GameSettings
 }
 
 /// <summary>Choices the Graphics page offers.</summary>
-public static class Options
+public static partial class Options
 {
     public static readonly int[] Fps = [0, 60, 120, 144, 165, 240];
     /// <summary>The Triple screens tab's Simple field of view (triple_fov: each screen's vertical, degrees; 0 the camera's own).</summary>
@@ -536,6 +544,19 @@ public static class Options
             "thin", "extralight", "ultralight", "extrabold", "ultrabold", "condensed", "semicondensed", "narrow", "book", "roman",
         };
         var names = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Linux: the families fontconfig knows (Wine shows the game the same fonts)
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo("fc-list", ": family") { RedirectStandardOutput = true, UseShellExecute = false })!;
+                foreach (var line in p.StandardOutput.ReadToEnd().Split('\n'))
+                    if (line.Split(',')[0].Trim() is { Length: > 0 } family && !family.StartsWith('.')) names.Add(family);
+                p.WaitForExit(2000);
+            }
+            catch { }
+            return names.ToArray();
+        }
         foreach (var root in new[] { Microsoft.Win32.Registry.LocalMachine, Microsoft.Win32.Registry.CurrentUser })
         {
             using var k = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts");
@@ -581,11 +602,42 @@ public static class Options
     public static List<string> Resolutions()
     {
         var set = new HashSet<(int, int)>();
-        var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
-        for (int i = 0; EnumDisplaySettingsW(null, i, ref dm); i++)
-            if (dm.dmPelsWidth >= 1280 && dm.dmPelsHeight >= 720) set.Add((dm.dmPelsWidth, dm.dmPelsHeight));
+        if (Platform.Linux)
+            foreach (var (w, h) in LinuxModes())
+            {
+                if (w >= 1280 && h >= 720) set.Add((w, h));
+            }
+        else
+        {
+            var dm = new DEVMODE { dmSize = (short)Marshal.SizeOf<DEVMODE>() };
+            for (int i = 0; EnumDisplaySettingsW(null, i, ref dm); i++)
+                if (dm.dmPelsWidth >= 1280 && dm.dmPelsHeight >= 720) set.Add((dm.dmPelsWidth, dm.dmPelsHeight));
+        }
         if (set.Count == 0) set.Add((1280, 720));
         return set.OrderBy(m => (long)m.Item1 * m.Item2).Select(m => $"{m.Item1}x{m.Item2}").ToList();
+    }
+}
+
+public static partial class Options
+{
+    // Linux: the connected outputs' modes from xrandr (X11 and XWayland list them alike); without it, the common
+    // 16:9 sizes. Wine offers the game the same modes. (As the FM2 launcher.)
+    static IEnumerable<(int, int)> LinuxModes()
+    {
+        var modes = new List<(int, int)>();
+        try
+        {
+            var psi = new ProcessStartInfo("xrandr", "--query") { RedirectStandardOutput = true, UseShellExecute = false };
+            using var p = Process.Start(psi)!;
+            foreach (var line in p.StandardOutput.ReadToEnd().Split('\n'))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(line, @"^\s+(\d+)x(\d+)\s");
+                if (m.Success) modes.Add((int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value)));
+            }
+            p.WaitForExit(2000);
+        }
+        catch { }
+        return modes.Count > 0 ? modes : [(1280, 720), (1600, 900), (1920, 1080), (2560, 1440), (3840, 2160)];
     }
 }
 
@@ -601,11 +653,8 @@ public static class Wheels
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "wheels.json");
         File.Delete(file);
-        var psi = new ProcessStartInfo(Paths.Exe) { WorkingDirectory = Paths.GameDir, UseShellExecute = false, CreateNoWindow = true };
-        psi.ArgumentList.Add("--wheel-probe");
-        psi.ArgumentList.Add(file);
-        psi.ArgumentList.Add(seconds.ToString(CultureInfo.InvariantCulture));
-        psi.Environment["GT4_LOG_DIR"] = dir;
+        var psi = Game.Command(Paths.Exe, ["--wheel-probe", Platform.WinePath(file), seconds.ToString(CultureInfo.InvariantCulture)],
+            new() { ["GT4_LOG_DIR"] = Platform.WinePath(dir) });
         using var p = Process.Start(psi) ?? throw new InvalidOperationException("gt4pc.exe didn't start.");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(seconds + 15));
         try { await p.WaitForExitAsync(cts.Token); }
@@ -614,6 +663,7 @@ public static class Wheels
             // a probe that never ends (0.2.0's hung on exit, after writing its answer) would leave the launcher
             // thinking the game runs: end it and its game process
             try { p.Kill(entireProcessTree: true); } catch { }
+            Game.EndStray("--wheel-probe");
         }
         try { return File.Exists(file) ? JsonNode.Parse(await File.ReadAllTextAsync(file)) : null; }
         catch (IOException) { return null; }
@@ -629,7 +679,7 @@ public static class Game
 
     /// <summary>The 32-bit game a 64-bit install keeps beside gt4pc.exe, as a fallback (Graphics, 32-bit game).</summary>
     public static string Exe32 => Path.Combine(Paths.GameDir, "gt4pc-x86.exe");
-    public static bool Has32 => File.Exists(Exe32) && Is64(Paths.Exe);
+    public static bool Has32 => !Platform.Linux && File.Exists(Exe32) && Is64(Paths.Exe); // (Linux: the 64-bit game only)
 
     /// <summary>A Windows program or DLL built for x64 (its PE header's machine), not x86.</summary>
     public static bool Is64(string file)
@@ -655,7 +705,7 @@ public static class Game
     }
 
     /// <summary>The VR tab works: with the 64-bit game's loader, or the 32-bit game's (a VR run then starts that one).</summary>
-    public static bool VrBuilt => VrFor(Paths.Exe) || Has32 && VrFor(Exe32);
+    public static bool VrBuilt => !Platform.Linux && (VrFor(Paths.Exe) || Has32 && VrFor(Exe32)); // (Linux: no OpenXR runtime under Wine)
 
     /// <summary>The game to start: gt4pc.exe, or the 32-bit gt4pc-x86.exe when the player picked it, or for VR when only
     /// it has an OpenXR loader.</summary>
@@ -667,7 +717,7 @@ public static class Game
         return Paths.Exe;
     }
 
-    static bool RunningIn(params string[] dirs) => Process.GetProcesses().Any(p =>
+    static bool RunningIn(params string[] dirs) => Platform.Linux ? WineGames().Any(g => !g.Helper && dirs.Any(d => SameDir(g.Dir, d))) : Process.GetProcesses().Any(p =>
     {
         try
         {
@@ -679,6 +729,138 @@ public static class Game
         catch { return true; } // can't look inside: assume it is ours
         finally { p.Dispose(); }
     });
+
+    static bool SameDir(string a, string b) =>
+        string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
+
+    // The helper runs the launcher starts (the Wheel tab's inputs, the mods' disc lists): not a game.
+    static readonly string[] HelperArgs = ["--wheel-watch", "--wheel-probe", "--list-files", "--get-files"];
+
+    /// <summary>Linux: the port's processes under Wine or Proton. Each is a wine process whose command line starts with
+    /// the exe (a Z:\ or unix path); the 64-bit game is two of them (it starts itself again with the PS2's memory).</summary>
+    static IEnumerable<(int Pid, string Dir, bool Helper, string[] Args)> WineGames()
+    {
+        IEnumerable<string> dirs;
+        try { dirs = Directory.EnumerateDirectories("/proc"); } catch { yield break; }
+        foreach (var dir in dirs)
+        {
+            if (!int.TryParse(Path.GetFileName(dir), out var pid) || pid == Environment.ProcessId) continue;
+            string[] args;
+            try { args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0', StringSplitOptions.RemoveEmptyEntries); } catch { continue; }
+            if (args.Length == 0) continue;
+            var exe = Platform.HostPath(args[0]).Replace('\\', '/');
+            var name = exe[(exe.LastIndexOf('/') + 1)..];
+            if (!name.StartsWith("gt4pc", StringComparison.OrdinalIgnoreCase) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
+            yield return (pid, exe.Contains('/') ? exe[..exe.LastIndexOf('/')] : "", args.Any(a => HelperArgs.Contains(a)), args);
+        }
+    }
+
+    /// <summary>Linux: ends the wine processes left by a helper run that was stopped (killing the proton or wine
+    /// process does not always take the Windows program with it).</summary>
+    public static void EndStray(string arg)
+    {
+        if (!Platform.Linux) return;
+        foreach (var g in WineGames().Where(g => g.Args.Contains(arg)).ToList())
+            try { using var p = Process.GetProcessById(g.Pid); p.Kill(); } catch { }
+    }
+
+    /// <summary>Linux: Proton as play.sh finds it: $PROTON, else Proton Experimental, 11, 10 or 9 in any of Steam's
+    /// libraries (libraryfolders.vdf: another drive, a Steam Deck's card), else the newest GE-Proton in compatibilitytools.d.</summary>
+    public static string? Proton()
+    {
+        if (Environment.GetEnvironmentVariable("PROTON") is { Length: > 0 } set) return File.Exists(set) ? set : null;
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var steams = new[] { ".local/share/Steam", ".steam/steam", ".steam/root", ".var/app/com.valvesoftware.Steam/data/Steam" }.Select(s => Path.Combine(home, s)).ToList();
+        var libraries = new List<string>(steams);
+        foreach (var steam in steams)
+            try
+            {
+                var vdf = Path.Combine(steam, "steamapps", "libraryfolders.vdf");
+                if (File.Exists(vdf))
+                    foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                        libraries.Add(m.Groups[1].Value.Replace("\\\\", "\\"));
+            }
+            catch { }
+        foreach (var name in new[] { "Proton - Experimental", "Proton 11.0", "Proton 10.0", "Proton 9.0" })
+            foreach (var lib in libraries)
+            {
+                var proton = Path.Combine(lib, "steamapps", "common", name, "proton");
+                if (File.Exists(proton)) return proton;
+            }
+        foreach (var steam in steams)
+            try
+            {
+                var tools = Path.Combine(steam, "compatibilitytools.d");
+                if (Directory.Exists(tools))
+                    foreach (var dir in Directory.GetDirectories(tools, "GE-Proton*").OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
+                        if (File.Exists(Path.Combine(dir, "proton"))) return Path.Combine(dir, "proton");
+            }
+            catch { }
+        return null;
+    }
+
+    /// <summary>Linux without Proton: wine itself ($GT4_WINE, else wine on the PATH), in its own prefix ($WINEPREFIX).</summary>
+    public static string? Wine()
+    {
+        if (Environment.GetEnvironmentVariable("GT4_WINE") is { Length: > 0 } set) return File.Exists(set) ? set : null;
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':', StringSplitOptions.RemoveEmptyEntries))
+            if (File.Exists(Path.Combine(dir, "wine"))) return Path.Combine(dir, "wine");
+        return null;
+    }
+
+    /// <summary>What runs the Windows game here: "proton", "wine", or null (Windows itself; on Linux, none found).</summary>
+    public static string? Runner => !Platform.Linux ? null : Proton() is not null ? "proton" : Wine() is not null ? "wine" : null;
+
+    /// <summary>
+    /// A run of one of the port's exes with these arguments and variables: the exe itself on Windows; on Linux through
+    /// Proton ("proton run", the prefix in Paths.CompatData) or else Wine, with Microsoft's shader compiler beside the
+    /// exe preferred (Wine's own can't compile the renderer's shaders). File paths among the arguments must already be
+    /// in the game's form (Platform.WinePath). <paramref name="output"/>: where Proton's or Wine's own output goes
+    /// (null: to standard output, for a caller that reads it).
+    /// </summary>
+    public static ProcessStartInfo Command(string exe, IEnumerable<string> args, Dictionary<string, string>? env = null, string? output = "/dev/null")
+    {
+        ProcessStartInfo psi;
+        if (!Platform.Linux)
+        {
+            psi = new ProcessStartInfo(exe);
+            foreach (var a in args) psi.ArgumentList.Add(a);
+        }
+        else
+        {
+            var proton = Proton();
+            var wine = proton is null ? Wine() : null;
+            if (proton is null && wine is null)
+                throw new InvalidOperationException("No Proton or Wine found: install Proton Experimental in Steam (Library, search \"Proton Experimental\"), or set PROTON to its proton script.");
+            // exec "proton" run "exe" args... (or "wine" "exe" args...), Proton's own lines to a file of their own
+            psi = new ProcessStartInfo("sh");
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(output is null ? "exec \"$@\" 2>/dev/null </dev/null" : "out=$1; shift; exec \"$@\" >\"$out\" 2>&1 </dev/null");
+            psi.ArgumentList.Add("sh");
+            if (output is not null) psi.ArgumentList.Add(output);
+            if (proton is not null) { psi.ArgumentList.Add(proton); psi.ArgumentList.Add("run"); }
+            else psi.ArgumentList.Add(wine!);
+            psi.ArgumentList.Add(exe);
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            if (proton is not null)
+            {
+                Directory.CreateDirectory(Paths.CompatData);
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                psi.Environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = Environment.GetEnvironmentVariable("STEAM_COMPAT_CLIENT_INSTALL_PATH") is { Length: > 0 } s ? s : Path.Combine(home, ".steam", "steam");
+                psi.Environment["STEAM_COMPAT_DATA_PATH"] = Paths.CompatData;
+            }
+            if (File.Exists(Path.Combine(Path.GetDirectoryName(exe)!, "d3dcompiler_47.dll")))
+            {
+                var overrides = Environment.GetEnvironmentVariable("WINEDLLOVERRIDES");
+                psi.Environment["WINEDLLOVERRIDES"] = "d3dcompiler_47=n" + (string.IsNullOrEmpty(overrides) ? "" : ";" + overrides);
+            }
+        }
+        psi.WorkingDirectory = Path.GetDirectoryName(exe)!;
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true; // gt4pc is a console program: its log goes to gt4.log, so no console window
+        foreach (var (k, v) in env ?? []) psi.Environment[k] = v;
+        return psi;
+    }
 
     /// <summary>A PS2 DVD image: an ISO 9660 volume (CD001 at sector 16) of at least 1 GB.</summary>
     /// <summary>A CHD image (MAME's compressed hunks of data): "MComprHD" at its start.</summary>
@@ -736,20 +918,18 @@ public static class Game
     public static async Task Start(string exe, string disc, string log, string game = "The game", Dictionary<string, string>? env = null, bool fallbacks = false)
     {
         var name = Path.GetFileName(exe);
-        var psi = new ProcessStartInfo(exe)
-        {
-            WorkingDirectory = Path.GetDirectoryName(exe)!,
-            UseShellExecute = false,
-            CreateNoWindow = true, // gt4pc is a console program: its log goes to gt4.log, so no console window
-        };
-        psi.ArgumentList.Add("--boot");
-        psi.ArgumentList.Add(disc);
-        foreach (var (k, v) in env ?? []) psi.Environment[k] = v;
-        LauncherLog.Note($"launch: {exe} --boot \"{disc}\" (launcher {Updater.InstalledVersion()})");
+        var runnerLog = Path.Combine(Path.GetDirectoryName(exe)!, "proton.log");
+        var psi = Command(exe, ["--boot", Platform.WinePath(disc)], env, runnerLog);
+        LauncherLog.Note($"launch: {exe} --boot \"{disc}\" (launcher {Updater.InstalledVersion()}{(Platform.Linux ? ", through " + (Proton() ?? Wine()) : "")})");
         var started = DateTime.Now;
         Process? p;
         try { p = Process.Start(psi); }
-        catch (Exception ex)
+        catch (Exception ex) when (Platform.Linux && ex is not InvalidOperationException)
+        {
+            LauncherLog.Note($"launch: failed to start: {ex.GetType().Name}: {ex.Message}");
+            throw new InvalidOperationException($"{name} didn't start: {ex.Message}");
+        }
+        catch (Exception ex) when (!Platform.Linux)
         {
             LauncherLog.Note($"launch: failed to start: {ex.GetType().Name}: {ex.Message}");
             if (ex is System.ComponentModel.Win32Exception { NativeErrorCode: 623 }) // ERROR_ILLEGAL_DLL_RELOCATION
@@ -765,6 +945,10 @@ public static class Game
             var code = unchecked((uint)p.ExitCode);
             var fatal = LastFatal(log, started);
             LauncherLog.Note($"launch: the game closed after {(DateTime.Now - started).TotalSeconds:0.0} s, exit code 0x{code:X8}{(fatal is null ? "" : ", " + fatal)}");
+            // Linux: the exit code is Proton's or Wine's, and what went wrong is in their output
+            if (Platform.Linux)
+                throw new InvalidOperationException(fatal is not null ? $"{game} stopped: {fatal}"
+                    : $"{game} closed straight away (exit code {p.ExitCode}). What Proton or Wine said is in proton.log beside gt4pc.exe{RunnerTail(runnerLog)}");
             var message = fatal is not null ? $"{game} stopped: {fatal}" : code switch
             {
                 0xC0000135 => $"{game} couldn't start: a Windows component it needs is missing (exit code 0xC0000135).",
@@ -776,6 +960,17 @@ public static class Game
             if (fallbacks) message += " If it keeps happening, turn on 32-bit game (or Older renderer) on the Graphics page.";
             throw new InvalidOperationException(message);
         }
+    }
+
+    /// <summary>The last lines of Proton's or Wine's output, for an error message.</summary>
+    static string RunnerTail(string file)
+    {
+        try
+        {
+            var lines = File.ReadAllLines(file).Where(l => l.Trim().Length > 0).TakeLast(3).ToArray();
+            return lines.Length == 0 ? "." : ":\n" + string.Join("\n", lines);
+        }
+        catch { return "."; }
     }
 
     /// <summary>The FATAL line of a gt4.log written since <paramref name="since"/>, if any.</summary>

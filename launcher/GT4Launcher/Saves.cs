@@ -101,7 +101,7 @@ public static class Saves
     {
         name = (name ?? "").Trim();
         if (name.Length == 0 || name.Length > 32 || name is "." or ".." || name.EndsWith('.')
-            || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Any(c => c is '#' or '=' || char.IsControl(c))
+            || name.IndexOfAny(Platform.BadNameChars) >= 0 || name.Any(c => c is '#' or '=' || char.IsControl(c))
             || string.Equals(name, "backups", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("A card name is up to 32 letters, without \\ / : * ? \" < > | # =.");
         return name;
@@ -124,7 +124,7 @@ public static class Saves
     /// <summary>A free name near the one given (for imports): "name", "name 2", ...</summary>
     public static string FreeName(string name)
     {
-        var chars = (name ?? "").Where(c => !char.IsControl(c) && c is not '#' and not '=' && Array.IndexOf(Path.GetInvalidFileNameChars(), c) < 0);
+        var chars = (name ?? "").Where(c => !char.IsControl(c) && c is not '#' and not '=' && Array.IndexOf(Platform.BadNameChars, c) < 0);
         var stem = new string(chars.Take(28).ToArray()).Trim().TrimEnd('.');
         if (stem.Length == 0 || string.Equals(stem, "backups", StringComparison.OrdinalIgnoreCase)) stem = "Imported";
         var n = stem;
@@ -361,7 +361,7 @@ public static class Saves
 
     static string SafeName(string name)
     {
-        if (name is "" or "." or ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        if (name is "" or "." or ".." || name.IndexOfAny(Platform.BadNameChars) >= 0)
             throw new InvalidDataException($"The card has a file the PC can't name: {name}.");
         return name;
     }
