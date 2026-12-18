@@ -2347,7 +2347,9 @@ void ReleaseLater(std::vector<ComPtr<ID3D12Resource>>&& dead)
 // textures' and targets' views: a long-cached CLUT then read some other texture).
 UINT AllocSrv()
 {
-    if (g_r.freeSrv.empty() && g_r.nextSrv < kSrvs)
+    // (GT4_SRV_LIMIT=n, tests: a heap of n slots, so that it fills, and textures are retired, within a few minutes)
+    static const UINT limit = getenv("GT4_SRV_LIMIT") ? std::clamp(UINT(atoi(getenv("GT4_SRV_LIMIT"))), 256u, kSrvs) : kSrvs;
+    if (g_r.freeSrv.empty() && g_r.nextSrv < limit)
         return g_r.nextSrv++;
     if (g_r.freeSrv.empty())
     {
@@ -2355,6 +2357,12 @@ UINT AllocSrv()
         for (auto it = g_r.textures.begin(); it != g_r.textures.end();)
             if (it->second.lastUse + kFrames < g_r.number)
             {
+                if (!it->second.lastUse) // (never drawn with: one just being made, whoever made it still holding it)
+                {
+                    static int told = 0;
+                    if (told < 20)
+                        told++, Log("gs renderer: a texture retired before its first use (%llX): a bug", (unsigned long long)it->first);
+                }
                 g_r.freeSrv.push_back(it->second.srv);
                 dead.push_back(std::move(it->second.tex));
                 g_texBytes -= it->second.bytes;
@@ -4665,6 +4673,9 @@ UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12Gr
         return 0;
     static const bool tint = getenv("GT4_UI_UPSCALE_TINT") != nullptr;
     Texture& t = g_r.textures[key]; // (an unordered_map: other elements stay where they are, iterators may not)
+    t.lastUse = g_r.number; // (now: AllocSrv below, with the heap full, retires every texture no picture in flight reads, and a
+                            // new one still at 0 was among them, its resource let go while this went on to use it: 0.8.0's
+                            // crashes at a race's end, with the UI upscale on)
     // One of the same size that no picture in flight reads any more is drawn anew instead of a new one: HUD textures that
     // change all the time (Hong Kong's) made a new one at about 2 ms each, several a picture. GT4_UP_REUSE=0: never.
     static const bool reuse = !getenv("GT4_UP_REUSE") || atoi(getenv("GT4_UP_REUSE")) != 0;
