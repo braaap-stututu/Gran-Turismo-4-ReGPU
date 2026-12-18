@@ -50,6 +50,7 @@
 #include "precise_sleep.h"
 #include "presenter.h"
 #include "settings.h"
+#include "shader_compiler.h"
 #include "ui_font.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1599,11 +1600,36 @@ uint64_t Fnv(const void* p, size_t n, uint64_t h = 0xCBF29CE484222325ull)
     return h;
 }
 
+// The d3dcompiler_47.dll the shaders compile with (host/shader_compiler.h), said once in the log: under Wine its own
+// builtin answers unless Microsoft's is beside the exe and preferred, and it gets some of the shaders wrong
+host::ShaderCompiler LoadedCompiler()
+{
+    host::ShaderCompiler c;
+    const HMODULE m = GetModuleHandleW(L"d3dcompiler_47.dll");
+    if (!m)
+        return c;
+    c.found = true;
+    c.wine = host::IsWineBuiltin(m, 0x80);
+    if (const HRSRC r = FindResourceW(m, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(16))) // (RT_VERSION)
+        if (const HGLOBAL g = LoadResource(m, r))
+            c.version = host::FixedFileVersion(LockResource(g), SizeofResource(m, r));
+    const unsigned a = unsigned(c.version >> 48), b = unsigned(c.version >> 32) & 0xFFFF, d = unsigned(c.version >> 16) & 0xFFFF, e = unsigned(c.version) & 0xFFFF;
+    if (c.wine)
+        Log("gs renderer: shaders compile with Wine's own d3dcompiler_47 (%u.%u.%u.%u), which can't build some of them and gets "
+            "others wrong (the native renderer, the HUD's numbers): put Microsoft's d3dcompiler_47.dll beside the exe and start it "
+            "through the launcher or linux/play.sh (WINEDLLOVERRIDES=d3dcompiler_47=n)", a, b, d, e);
+    else
+        Log("gs renderer: shaders compile with d3dcompiler_47 %u.%u.%u.%u", a, b, d, e);
+    return c;
+}
+
 // the file: magic, version, text hash, then sections (u32 count of shaders: name, size, bytes; u32
-// count of keys; u64 library size, bytes), all little endian
+// count of keys; u64 library size, bytes), all little endian. The text hash takes in the compiler too: bytecode Wine's
+// made must not be taken once Microsoft's is there, nor the other way round
 void LoadShaderCache()
 {
-    g_sc.textHash = Fnv(kShader, strlen(kShader), Fnv(&kCacheVersion, 4));
+    const uint64_t compiler = host::ShaderCompilerKey(LoadedCompiler());
+    g_sc.textHash = Fnv(kShader, strlen(kShader), Fnv(&compiler, 8, Fnv(&kCacheVersion, 4)));
     if (const char* e = getenv("GT4_SHADER_CACHE"); e && atoi(e) == 0)
     {
         g_sc.off = true;

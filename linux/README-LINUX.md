@@ -33,7 +33,10 @@ texture packs, music and the logs (`gt4.log`; a game started from the launcher a
 Proton said, while `./play.sh` prints that to the terminal). Proton's prefix is
 `~/.gt4-linux/compatdata` (`GT4_COMPATDATA` or `GT4_LINUX_HOME` move it); nothing of yours is kept there.
 
-The first start compiles the renderer's shaders (a few seconds). Later starts reuse them.
+The first start compiles the renderer's shaders (a few seconds). Later starts reuse them. `gt4.log` says which
+compiler did it: `shaders compile with d3dcompiler_47 10.0...` is Microsoft's. If it says Wine's own, the new renderer
+stays off and the race HUD's numbers are missing: `d3dcompiler_47.dll` isn't beside `gt4pc.exe` or isn't preferred
+(`WINEDLLOVERRIDES=d3dcompiler_47=n`). The shader cache is kept per compiler, so nothing one made is used with the other.
 
 ## Launcher
 
@@ -42,6 +45,36 @@ and starts the game through Proton, as `play.sh` does (`PROTON`, `GT4_COMPATDATA
 the same). Not on Linux: HDR output, ray-traced car shadows, VR, triple screens, Spec II and the 32-bit
 game. Updating from the launcher isn't there yet: unpack the new release over this folder (your `gt4.ini`,
 cards and mods are kept).
+
+The launcher starts the game it finds as `../gt4pc.exe` (or the first `gt4pc.exe` going up from its folder), and
+only with Microsoft's `d3dcompiler_47.dll` of the same architecture beside it: otherwise it says what is missing
+instead of starting a game that draws wrong. It keeps a menu entry (`~/.local/share/applications/gt4-regpu-launcher.desktop`)
+that runs it; `GT4_DESKTOP_EXEC` set when it starts is run by that entry instead (`linux/build.sh run` sets it, so
+that the menu builds the checkout before it starts the launcher).
+
+## Building from source
+
+`linux/build.sh` builds the 64-bit `gt4pc.exe` from a checkout on Linux, as `build64.cmd` does on Windows
+(`docs/GAME-BUILD.md`, `docs/X64.md`): the game code through `tools/port_import.py`, `port_build.py` and
+`port_link.py`, then CMake with clang-cl, cross-compiling for Windows (`cmake/linux-x64.cmake`). The Linux
+launcher is built too, and both go into a game folder laid out as this release is (`tools/make_linux.py --into`).
+
+```sh
+GT4_DISC=/path/to/GT4.iso linux/build.sh   # the first time: the game's code is read from the disc
+linux/build.sh run                          # build what changed, then start the launcher
+```
+
+The first run fetches the toolchain into `tools/` (git-ignored; about 2 GB to download, checked against the
+checksums in `linux/toolchain.env`): LLVM for Linux, the MSVC CRT and Windows SDK (by xwin, which asks you to
+accept Microsoft's licence; `XWIN_ACCEPT_LICENSE=true` accepts it), Microsoft's `d3dcompiler_47.dll` and, without
+a .NET 10 SDK installed, the .NET SDK. It needs `python3`, `cmake` 3.25 or newer, `ninja`, `git`, `curl`,
+`zstd` and `cabextract` (or `7z`). Building the game code takes about 10 minutes the first time, seconds after.
+
+The game folder is `build/linux-game` (`GT4_GAME_DIR` moves it): `gt4.ini`, the cards and caches there are kept
+from build to build. `linux/build.sh run` leaves the launcher's menu entry running `linux/build.sh run` again,
+so the menu always starts the game as the checkout is. `linux/build.sh rebuild` compiles all the game code again
+(after a header change), `linux/build.sh help` lists the rest. `tests/linux`, `tests/shadercompiler` and
+`tests/launcher` check the Linux parts; `.github/workflows/linux.yml` runs them on every pull request.
 
 ## Steam / Steam Deck
 
