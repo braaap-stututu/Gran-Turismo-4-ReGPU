@@ -444,7 +444,8 @@ void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shad
         const float sign = face == 0u || face == 4u ? -1.0 : 1.0;
         const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
         const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
-        if (along * sign < 0.0 || facing < 0.3) continue;
+        // (the top: whatever its height, a bumper's upper edge too; every surface has a face it is turned to enough)
+        if ((axis != 1u && along * sign < 0.0) || facing < 0.3) continue;
         const float2 uv = axis == 0u ? mp.zy / mh.zy : axis == 1u ? mp.xz / mh.xz : mp.xy / mh.xy;
         const float2 px = clamp((float2(uv.x, -uv.y) * 0.5 + 0.5) * 512.0 - 0.5, 0.0, 511.0);
         const int2 i0 = int2(floor(px)), i1 = min(i0 + 1, 511);
@@ -480,10 +481,15 @@ void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex
     const float3 kLum = float3(0.299, 0.587, 0.114);
     // GT4's shadows drawn into its textures stay as they are: nothing on black (the inside of a wheel arch, behind a grille),
     // and on the paint less where its texture is much darker than the paint's own (panel gaps, seams, a bumper's slots)
-    const float keep = surf == 2u ? 1.0 : smoothstep(0.02, 0.05, tex) * (surf == 0u && paintLum > 0.01 ? smoothstep(0.3, 0.6, tex / paintLum) : 1.0);
-    const float shade = lit >= 0.0 ? clamp(lit * kTexture, 0.02, 1.0)
-                      : surf == 0u && paintLum > 0.01 ? clamp(dot(c, kLum) / paintLum * (kTexture / 0.85), 0.02, 1.0)
-                      : clamp(dot(vc, kLum) * (255.0 / 128.0) * (kTexture / 0.85), 0.02, 1.0);
+    const float keep = surf == 2u || cls == 3u ? 1.0 : smoothstep(0.02, 0.05, tex) * (surf == 0u && paintLum > 0.01 ? smoothstep(0.3, 0.6, tex / paintLum) : 1.0);
+    // ... and what is drawn a little darker or lighter into the paint's texture (a recess, a fold, the lower bumper) shades
+    // the livery as it does the paint
+    const float baked = surf == 0u && paintLum > 0.01 ? clamp(tex / paintLum, 0.0, 1.3) : 1.0;
+    const float light = lit >= 0.0 ? lit * kTexture * baked
+                      : surf == 0u && paintLum > 0.01 ? max(c.r, max(c.g, c.b)) / paintLum * (kTexture / 0.85)
+                      : dot(vc, kLum) * (255.0 / 128.0) * (kTexture / 0.85);
+    // (ever slower the stronger the light, to 1 at most: a limit made a brightly lit front one flat colour)
+    const float shade = max(light / sqrt(1.0 + light * light), 0.02);
     for (uint k = 0; k < n; k++) {
         const uint at = kLivery + 16u + k * 80u;
         const float4 e0 = asfloat(meshes.Load4(at)), e1 = asfloat(meshes.Load4(at + 16u)), e2 = asfloat(meshes.Load4(at + 32u)),
@@ -502,7 +508,7 @@ void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex
         const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
         float side = e0.y;
         if (e0.z > 0.5) side = along >= 0.0 ? 1.0 : -1.0; // mirrored onto the other side
-        if (along * side < 0.0 || facing < 0.35) continue;
+        if ((axis != 1u && along * side < 0.0) || facing < 0.35) continue; // (the top: whatever its height)
         // (u, v) on that face in metres: sides along the car and up; top across and along; ends across and up. The
         // picture's middle at e1.xy of the face (-1..1), half its size e1.zw, turned by e3.xy (cos, sin)
         const float2 p = axis == 0u ? mp.zy : axis == 1u ? mp.xz : mp.xy;
@@ -671,7 +677,7 @@ PO ps(P i) {
         float4 t = Sampled(uv, gsq);
         if (mode.w > 0.5) t.a = mode.w - 1.0;
 #ifdef NATIVE
-        liveryTex = dot(t.rgb, float3(0.299, 0.587, 0.114));
+        liveryTex = max(t.r, max(t.g, t.b)); // (its strongest colour: a red or blue logo is not a shadow, GT4's are dark in all three)
 #endif
         // GS texture functions (TEX0.TFX), alpha from the texture only with TEX0.TCC (mode.y)
         float3 rgb; float a;
@@ -702,7 +708,9 @@ PO ps(P i) {
         float cover, gloss;
         LiveryApply(i.mp.xyz, i.mh, cls, i.c.rgb, i.ml, liveryTex, lc, cover, gloss);
         if (cls == 3u)
-            c.rgb *= gloss; // GT4's reflection layer: less of it over matte vinyl and paint
+            // GT4's reflection layer: less of it over matte vinyl and paint, and not in the colour of the paint under them
+            // (GT4 tints some cars' reflections: teal ones turned orange paint yellow)
+            c.rgb = lerp(c.rgb, dot(c.rgb, float3(0.299, 0.587, 0.114)), cover) * gloss;
         else {
             c.rgb = lc;
             if (cls == 2u) c.a = max(c.a, cover); // (a sticker on glass is not see-through)
@@ -5680,7 +5688,7 @@ std::vector<uint8_t> g_liveryClass; // by GsFrame::shapes' index: what the shape
 std::unordered_map<uint32_t, std::array<float, 3>> g_beamSprites, g_beamShapes;
 // A car body's shape's texture, for the livery: its mean colour and how busy it is (the mean change from a texel to the
 // next, in RGB summed): kept by the texture's hash. Untextured: none (busy 0, colour -1).
-struct TexLook { float rgb[3] = { -1, -1, -1 }; float busy = 0; };
+struct TexLook { float rgb[3] = { -1, -1, -1 }; float busy = 0; uint64_t hash = 0; };
 static TexLook LiveryTexLook(const hal::GsFrame& f, const hal::GsPrim& p)
 {
     if (!((p.prim >> 4) & 1) || p.tex < 0 || size_t(p.tex) >= f.textures.size() || !f.textures[size_t(p.tex)])
@@ -5710,6 +5718,7 @@ static TexLook LiveryTexLook(const hal::GsFrame& f, const hal::GsPrim& p)
                 rgb(x, y + 1, d), busy += std::fabs(d[0] - c[0]) + std::fabs(d[1] - c[1]) + std::fabs(d[2] - c[2]), pairs++;
         }
     TexLook look;
+    look.hash = tx.hash;
     if (count)
         for (int k = 0; k < 3; k++)
             look.rgb[k] = float(sum[k] / count);
@@ -6095,11 +6104,12 @@ void LiveryBodies(const hal::GsFrame& f)
         for (int c = 0; c < 3; c++)
             g_liveryBoxes.push_back((b.hi[c] - b.lo[c]) * 0.5f);
         g_liveryBoxes.push_back(b.metre);
-        // What each shape is. Glass is blended; GT4 draws its reflection layer over the paint (and over shiny lights): a
-        // solid shape whose corners are mostly the reflection layer's, whose texture is smooth (lights, badges and grilles
-        // are busy: measured 0.08-0.15, paint under 0.06) and of about the body's main colour (a tail lamp's red is not a
-        // blue car's), is paint; the rest is lights and trim. (A black car's paint and black plastic look alike: the
-        // reflection layer tells them apart.)
+        // What each shape is. Glass is blended; GT4 draws its reflection layer over the paint (and over shiny lights and
+        // chrome), and lights the paint its own way (the shape's light number: on most cars not the lamps', the chrome's or
+        // the floor's). Body panels: lit the way most of the reflective surface is, under the reflection layer, and large
+        // (0.2 square metres of a texture) whatever is on them (stripes, a second colour, a racing car's logos); a smaller
+        // part only smooth (lights, badges and grilles are busy: measured 0.08-0.15) and of about the main colour. Not
+        // paint: what is far darker than it (black plastic, windows), and a grey busy part of a coloured car (chrome).
         const double q = b.metre < 0.5f ? 1.0 : double(livery::kUnitsPerMetre); // (whole numbers, or metres to 1 / 4096)
         const auto key = [&](const float* pt) {
             return (uint64_t(int64_t(std::llround(pt[0] * q)) & 0x1FFFFF) << 42) | (uint64_t(int64_t(std::llround(pt[1] * q)) & 0x1FFFFF) << 21) |
@@ -6114,7 +6124,7 @@ void LiveryBodies(const hal::GsFrame& f)
                     ShapePoint(sd, n, pt);
                     shine.insert(key(pt));
                 }
-        struct Seen { uint8_t cls; bool candidate; TexLook look; uint32_t verts, shared; };
+        struct Seen { uint8_t cls; bool candidate; TexLook look; uint32_t verts, shared; float area, size; };
         std::vector<Seen> seen(b.run.size());
         for (size_t i = 0; i < b.run.size(); i++)
         {
@@ -6122,8 +6132,50 @@ void LiveryBodies(const hal::GsFrame& f)
             const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
             Seen& s = seen[i];
             s.cls = LiveryClass(f, p, sd), s.look = LiveryTexLook(f, p), s.verts = std::min<uint32_t>(sd.verts, 128), s.candidate = false, s.shared = 0;
-            if (s.cls != 1)
+            s.area = s.size = 0;
+            if (s.cls != 1 || !s.verts)
                 continue;
+            // (its surface in square metres, and how far across it is: measured once per mesh, known by its place and two
+            // of its corners)
+            struct Measured { float area, size; };
+            static std::unordered_map<uint64_t, Measured> measured;
+            float first[3], last[3];
+            ShapePoint(sd, 0, first), ShapePoint(sd, s.verts - 1, last);
+            uint64_t mk = 14695981039346656037ull;
+            const auto mix = [&](uint32_t v) { mk = (mk ^ v) * 1099511628211ull; };
+            mix(sd.mesh), mix(uint32_t(sd.index)), mix(uint32_t(sd.indices)), mix(s.verts);
+            for (int c = 0; c < 3; c++)
+            {
+                uint32_t bits[2];
+                memcpy(&bits[0], &first[c], 4), memcpy(&bits[1], &last[c], 4);
+                mix(bits[0]), mix(bits[1]);
+            }
+            auto known = measured.find(mk);
+            if (known == measured.end())
+            {
+                if (measured.size() > 20000)
+                    measured.clear();
+                Measured m = {};
+                float pts[128][3], slo[3] = { 1e30f, 1e30f, 1e30f }, shi[3] = { -1e30f, -1e30f, -1e30f };
+                for (uint32_t n = 0; n < s.verts; n++)
+                {
+                    ShapePoint(sd, n, pts[n]);
+                    for (int c = 0; c < 3; c++)
+                        slo[c] = std::min(slo[c], pts[n][c]), shi[c] = std::max(shi[c], pts[n][c]);
+                }
+                m.size = std::max({ shi[0] - slo[0], shi[1] - slo[1], shi[2] - slo[2] });
+                const uint16_t* ix = reinterpret_cast<const uint16_t*>(g_meshMirror) + sd.index;
+                for (uint32_t n = 0; n + 2 < sd.indices; n += 3)
+                    if (ix[n] < s.verts && ix[n + 1] < s.verts && ix[n + 2] < s.verts)
+                    {
+                        float e1[3], e2[3];
+                        for (int c = 0; c < 3; c++)
+                            e1[c] = pts[ix[n + 1]][c] - pts[ix[n]][c], e2[c] = pts[ix[n + 2]][c] - pts[ix[n]][c];
+                        m.area += 0.5f * std::hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]);
+                    }
+                known = measured.emplace(mk, m).first;
+            }
+            s.area = known->second.area * b.metre * b.metre, s.size = known->second.size * b.metre;
             uint32_t on = 0;
             for (uint32_t n = 0; n < s.verts; n++)
             {
@@ -6131,7 +6183,7 @@ void LiveryBodies(const hal::GsFrame& f)
                 ShapePoint(sd, n, pt);
                 on += shine.count(key(pt)) != 0;
             }
-            s.shared = on, s.candidate = s.verts && on * 2 >= s.verts && s.look.busy < 0.06f;
+            s.shared = on;
         }
         // (two colours alike: of about the same hue, and brightness within a factor of two: panels differ by their
         // baked shading, not their hue; black plastic and a dark window are far darker than paint)
@@ -6144,44 +6196,61 @@ void LiveryBodies(const hal::GsFrame& f)
                 hue = std::max(hue, std::fabs(a.rgb[k] / sa - c.rgb[k] / sc));
             return hue < 0.06f && ratio > 0.5f && ratio < 2.0f;
         };
-        // the body's main colour: the candidate's whose colour the most of the candidates' corners share
+        // the way the paint is lit (the menus' eight-light kinds, 11 up, as one; 0 is the windows' reflections)
+        const auto lum = [](const TexLook& l) { return 0.299f * l.rgb[0] + 0.587f * l.rgb[1] + 0.114f * l.rgb[2]; };
+        const auto lightOf = [&](size_t i) { return std::min<uint32_t>(f.shapes[f.prims[b.run[i]].v[2].rgba].light, 11); };
+        float byLight[12] = {};
+        std::unordered_map<uint64_t, float> byTexture; // (square metres)
+        const auto shiny = [&](const Seen& s) { return s.cls == 1 && s.verts && s.shared * 2 >= s.verts; };
+        for (size_t i = 0; i < seen.size(); i++)
+            if (const Seen& s = seen[i]; shiny(s) && (s.look.rgb[0] < 0 || lum(s.look) > 0.02f))
+                byLight[lightOf(i)] += s.area * (s.look.rgb[0] < 0 ? 0.1f : lum(s.look)), byTexture[s.look.hash] += s.area; // (by brightness: a dark floor is as large as the panels)
+        byLight[0] = 0;
+        const uint32_t paintLight = uint32_t(std::max_element(byLight, byLight + 12) - byLight);
+        const auto large = [&](const Seen& s) {
+            const auto it = byTexture.find(s.look.hash);
+            return s.look.rgb[0] >= 0 && s.size >= 0.25f && it != byTexture.end() && it->second >= 0.2f;
+        };
+        for (size_t i = 0; i < seen.size(); i++)
+            if (Seen& s = seen[i]; shiny(s) && lightOf(i) == paintLight)
+                s.candidate = s.look.busy < 0.07f || large(s);
+        // the body's main colour: the candidate's whose colour the most of the candidates' surface shares
         const TexLook* main = nullptr;
-        uint32_t best = 0;
+        float best = 0;
         for (const Seen& s : seen)
-            if (s.candidate && s.look.rgb[0] >= 0)
+            if (s.candidate && s.look.rgb[0] >= 0 && lum(s.look) > 0.02f)
             {
-                uint32_t share = 0;
+                float share = 0;
                 for (const Seen& o : seen)
                     if (o.candidate && o.look.rgb[0] >= 0 && alike(o.look, s.look))
-                        share += o.verts;
+                        share += o.area;
                 if (share > best)
                     best = share, main = &s.look;
             }
+        const auto grey = [](const TexLook& l) {
+            const float hi = std::max({ l.rgb[0], l.rgb[1], l.rgb[2] }), lo = std::min({ l.rgb[0], l.rgb[1], l.rgb[2] });
+            return hi - lo < 0.15f * hi + 0.01f;
+        };
+        const auto panel = [&](const Seen& s) {
+            if (!main || alike(s.look, *main))
+                return true;
+            return large(s) && !(lum(s.look) < 0.15f && lum(s.look) < 0.4f * lum(*main)) && !(s.look.busy > 0.08f && lum(s.look) < 0.4f && grey(s.look) && !grey(*main));
+        };
         // (the paint's own brightness, for lighting the livery as the paint is lit: in the box's livery number's fraction)
         if (main && main->rgb[0] >= 0)
-            g_liveryBoxes[size_t(slot) * 8 + 3] = float(id) + std::clamp(0.299f * main->rgb[0] + 0.587f * main->rgb[1] + 0.114f * main->rgb[2], 0.02f, 0.98f);
+            g_liveryBoxes[size_t(slot) * 8 + 3] = float(id) + std::clamp(std::max({ main->rgb[0], main->rgb[1], main->rgb[2] }), 0.02f, 0.98f);
         for (size_t i = 0; i < b.run.size(); i++)
         {
             Seen& s = seen[i];
             if (s.candidate)
-                s.cls = !main || alike(s.look, *main) ? 0 : 1;
+                s.cls = panel(s) ? 0 : 1;
             // a badge: a small piece of trim (under 25 cm), not of a lamp's warm colour (an indicator's amber, a tail lamp's
             // red): left as it is unless asked for
             if (s.cls == 1)
             {
-                const native::ShapeDraw& sd = f.shapes[f.prims[b.run[i]].v[2].rgba];
-                float slo[3] = { 1e30f, 1e30f, 1e30f }, shi[3] = { -1e30f, -1e30f, -1e30f };
-                for (uint32_t n = 0; n < s.verts; n++)
-                {
-                    float pt[3];
-                    ShapePoint(sd, n, pt);
-                    for (int c = 0; c < 3; c++)
-                        slo[c] = std::min(slo[c], pt[c]), shi[c] = std::max(shi[c], pt[c]);
-                }
-                const float size = std::max({ shi[0] - slo[0], shi[1] - slo[1], shi[2] - slo[2] }) * b.metre;
                 const float* rgb = s.look.rgb;
                 const bool warm = rgb[0] >= 0 && rgb[0] > 1.15f * rgb[1] && rgb[0] > 1.4f * rgb[2] && rgb[0] - rgb[2] > 0.08f;
-                if (s.verts && size < 0.25f && !warm)
+                if (s.verts && s.size < 0.25f && !warm)
                     s.cls = 4;
             }
             const hal::GsPrim& p = f.prims[b.run[i]];
@@ -6193,8 +6262,8 @@ void LiveryBodies(const hal::GsFrame& f)
                 if (i == 0)
                     whyAt = GetTickCount64(), Log("livery why: main colour %.2f %.2f %.2f", main ? main->rgb[0] : -1.0f, main ? main->rgb[1] : -1.0f, main ? main->rgb[2] : -1.0f);
                 if (whyAt && GetTickCount64() - whyAt < 50)
-                    Log("livery why: shape %zu light %u verts %u shared %u class %u candidate %d busy %.3f rgb %.2f %.2f %.2f", i, f.shapes[p.v[2].rgba].light, s.verts,
-                        s.shared, s.cls, int(s.candidate), s.look.busy, s.look.rgb[0], s.look.rgb[1], s.look.rgb[2]);
+                    Log("livery why: shape %zu light %u verts %u shared %u class %u candidate %d busy %.3f rgb %.2f %.2f %.2f area %.3f size %.2f tex %016llx", i, f.shapes[p.v[2].rgba].light, s.verts,
+                        s.shared, s.cls, int(s.candidate), s.look.busy, s.look.rgb[0], s.look.rgb[1], s.look.rgb[2], s.area, s.size, (unsigned long long)s.look.hash);
             }
         }
     }

@@ -44,8 +44,12 @@ too** row (`badges`) and the painting's **Paint over badges** row (`paint 1.00 b
 paint the panel gaps, seams and slots drawn darker into its texture show through as they did.
 
 How the parts are told apart: glass is what the game draws see-through. GT4 draws its reflection layer over the paint
-(and over shiny lights); a solid part under it, with a smooth texture of about the body's main colour, is paint, and
-everything else is lights and trim. A badge is a piece of trim under 25 cm across that is not
+(and over shiny lights and chrome), and most cars' panels are lit their own way. Solid parts under that layer, lit as
+most of the car's bright surface is, are paint when they are large, whatever is on them (stripes, a second colour, a
+racing car's logos), or when they are smooth and of about the main colour. Parts much darker than the paint, and grey
+busy ones on a coloured car (chrome), are lights and trim, as is everything else. Known limits: black stripes and
+lettering stay (they look the same as GT4's drawn-in shadows), and the pieces the game draws with the windows (some cars'
+window pillars, a nose strip, a prototype's canopy, sun strips) count as glass. A badge is a piece of trim under 25 cm across that is not
 of a lamp's warm colour. `GT4_LIVERY_CLASSES=1` tints each kind (paint green, lights and trim red, glass blue, badges
 magenta, the reflection yellow), to check it on a car.
 
