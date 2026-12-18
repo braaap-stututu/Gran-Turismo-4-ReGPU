@@ -20,7 +20,8 @@ std::deque<std::string> g_queue; // lines waiting for the writer thread
 bool g_writerStarted = false;
 FILE* g_logFile = nullptr;
 const auto g_start = std::chrono::steady_clock::now();
-std::deque<std::string> g_recent; // the last lines, for the debug server's log command
+std::deque<LogEntry> g_recent; // the last lines with monotonic sequence numbers
+uint64_t g_nextSeq = 1;
 
 // GT4_LOG_DIR: where the log file goes (FM4 port: a slow or removable drive stalled game threads on
 // every write).
@@ -77,8 +78,8 @@ void Write(const char* prefix, const char* fmt, va_list args)
     // GT4_LOG_SYNC=1 writes each line here instead (a hang that kills the process loses nothing).
     static const bool sync = getenv("GT4_LOG_SYNC") != nullptr;
     std::lock_guard lock(g_logMutex);
-    g_recent.emplace_back(line, strlen(line) - 1);
-    if (g_recent.size() > 2000)
+    g_recent.push_back({ g_nextSeq++, std::string(line, strlen(line) - 1) });
+    if (g_recent.size() > 4000)
         g_recent.pop_front();
     if (sync)
     {
@@ -133,5 +134,27 @@ std::vector<std::string> LogTail(size_t n)
 {
     std::lock_guard lock(g_logMutex);
     const size_t from = g_recent.size() > n ? g_recent.size() - n : 0;
-    return std::vector<std::string>(g_recent.begin() + ptrdiff_t(from), g_recent.end());
+    std::vector<std::string> out;
+    out.reserve(g_recent.size() - from);
+    for (size_t i = from; i < g_recent.size(); i++)
+        out.push_back(g_recent[i].line);
+    return out;
+}
+
+std::vector<LogEntry> LogSince(uint64_t sinceSeq, size_t maxLines, const std::string& filter, uint64_t& latestSeq)
+{
+    std::lock_guard lock(g_logMutex);
+    latestSeq = g_nextSeq > 1 ? g_nextSeq - 1 : 0;
+    std::vector<LogEntry> out;
+    for (const LogEntry& e : g_recent)
+    {
+        if (e.seq <= sinceSeq)
+            continue;
+        if (!filter.empty() && e.line.find(filter) == std::string::npos)
+            continue;
+        out.push_back(e);
+    }
+    if (maxLines > 0 && out.size() > maxLines)
+        out.erase(out.begin(), out.end() - ptrdiff_t(maxLines));
+    return out;
 }

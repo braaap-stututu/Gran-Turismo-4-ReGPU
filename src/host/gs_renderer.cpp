@@ -7151,6 +7151,7 @@ void GsRendererFrame()
         l.taken = std::chrono::duration_cast<std::chrono::nanoseconds>(takenAt.time_since_epoch()).count();
         PresenterFrameLog(l);
     }
+    host::AutomationNoteRenderFrame(uint32_t(f.prims.size()), f.merged);
     DrawPicture(f, have, false, f.displayFb);
     g_drawView = -1;
     g_triSkipSlot = false;

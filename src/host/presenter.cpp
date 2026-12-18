@@ -985,6 +985,7 @@ static void NotePaced(std::chrono::steady_clock::time_point t0)
 static double g_gpuMsSum = 0, g_gpuMsMax = 0, g_waitMsSum = 0;
 static unsigned g_gpuN = 0;
 static double g_frameWaitMs = 0; // this frame's wait for its back buffer
+static std::atomic<double> g_liveFps{ 0.0 };
 static double g_lastGpuMs = 0;
 // every picture's GPU time and count so far (PresenterGpuBusy: the high frame rate loop's load)
 static std::atomic<uint64_t> g_gpuBusyUs{ 0 }, g_gpuShown{ 0 };
@@ -1298,6 +1299,40 @@ unsigned PresenterGpuPending()
 void PresenterGpuBusy(uint64_t& us, uint64_t& pictures)
 {
     us = g_gpuBusyUs.load(std::memory_order_relaxed), pictures = g_gpuShown.load(std::memory_order_relaxed);
+}
+
+PresenterPerf PresenterGetPerf()
+{
+    PresenterPerf p{};
+    p.fps = g_liveFps.load(std::memory_order_relaxed);
+    p.lastGpuMs = g_lastGpuMs;
+    p.waitMs = g_frameWaitMs;
+    p.pictures = g_pictures;
+    p.gpuBusyUs = g_gpuBusyUs.load(std::memory_order_relaxed);
+    p.gpuTimedPictures = g_gpuShown.load(std::memory_order_relaxed);
+    p.meanGpuMs = p.gpuTimedPictures ? (double(p.gpuBusyUs) / 1000.0) / double(p.gpuTimedPictures) : 0.0;
+    p.pendingGpu = PresenterGpuPending();
+    p.gpuBound = PresenterGpuBound();
+    PresenterOutputSize(p.width, p.height);
+    if (g_p.factory && g_p.device)
+    {
+        ComPtr<IDXGIAdapter3> adapter;
+        if (SUCCEEDED(g_p.factory->EnumAdapterByLuid(g_p.device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
+        {
+            DXGI_QUERY_VIDEO_MEMORY_INFO local{}, shared{};
+            if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)))
+            {
+                p.vramLocalUsed = local.CurrentUsage;
+                p.vramLocalBudget = local.Budget;
+            }
+            if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared)))
+            {
+                p.vramSharedUsed = shared.CurrentUsage;
+                p.vramSharedBudget = shared.Budget;
+            }
+        }
+    }
+    return p;
 }
 
 static bool g_lastHeld = false; // the last picture was held back (PresenterHoldPresent)
@@ -1668,6 +1703,7 @@ void PresenterEndFrame()
         if (now - since >= std::chrono::seconds(1))
         {
             const double secs = std::chrono::duration<double>(now - since).count();
+            g_liveFps.store(secs > 0.0 ? double(frames) / secs : 0.0, std::memory_order_relaxed);
             PostMessageW(g_p.window, WM_APP + 1, WPARAM(frames / secs + 0.5), 0);
             static const bool fpsLog = getenv("GT4_FPS_LOG") != nullptr; // test runs: the title's count in gt4.log
             if (fpsLog)

@@ -47,14 +47,19 @@ bool AutomationTakeShotReq(AutoShotReq& out);
 void AutomationFinishShot(uint64_t id, bool ok, uint32_t width, uint32_t height,
                           const std::vector<uint8_t>& rgba, const std::string& path);
 
-// --- Free camera override (hal/look_camera.cpp, hal/chase_camera.cpp) ---
+// --- Free camera override & live camera readback (hal/look_camera.cpp, hal/chase_camera.cpp) ---
 bool AutomationCameraActive();
 bool AutomationCameraView(float m[16]);
 bool AutomationCameraProj(float p[16]);
+void AutomationNoteCameraView(const float m[16], int kind);
+void AutomationNoteCameraProj(const float p[16]);
 
-// --- Race status notification (called from hal/iop_pad.cpp) ---
+// --- Race status & project/page notifications ---
 void AutomationNoteRaceStepMode(int mode, bool driving);
 void AutomationNoteProject(const char* name);
+void AutomationNotePage(const char* page);
+void AutomationNoteMode(const char* mode);
+void AutomationNoteRenderFrame(uint32_t prims, uint32_t merged);
 
 // --- Generalized Direct Race spec (hal/game.cpp + func_0010B290.c) ---
 struct DirectRaceSpec
@@ -92,6 +97,11 @@ typedef struct Gt4AutoWheelState
     float grip;
     int ground;
     int surface;
+    float spin_speed;
+    float steer_angle;
+    float load;
+    float fx;
+    float fy;
 } Gt4AutoWheelState;
 
 typedef struct Gt4AutoCarState
@@ -102,17 +112,50 @@ typedef struct Gt4AutoCarState
     int lap;
     int sector;
     int gear;
+    uint32_t addr;
+    char car_name[64];
+    int drivetrain;     // 0=FR, 1=FF, 2=4WD/other
+    int layout_raw;     // data[0x234]
+    int hold_timer;     // car+0x5BE (state->m4BA)
+    int active_hold;    // car+0x5C0 (state->m4BC)
+    int auto_mode;      // car+0x56B (state->m467)
+    int car_countdown;  // COUNTDOWN(conductor, i)
+    int shift_state;    // car+0x626 (state->m522)
+    int tcs_state;      // car+0x6FD (state->m5F9)
+    unsigned lap_start_ms;
+    unsigned current_lap_ms;
     float pos[3];
     float vel[3];
     float speed;
     float pitch, roll, yaw;
     float yaw_rate, pitch_rate, roll_rate;
-    float rpm, rpm_max;
-    float throttle, brake, handbrake, steer;
+    float rpm, rpm_max, rpm_idle;
+    float throttle, throttle_effective, brake, handbrake, steer;
+    float abs_level, tcs_level;
+    float v_long, v_lat, a_long, a_lat;
     float course_v;
     float fuel, fuel_max, boost;
     Gt4AutoWheelState wheel[4];
 } Gt4AutoCarState;
+
+typedef struct Gt4AutoRaceMeta
+{
+    unsigned step_serial;
+    unsigned race_clock_ms;
+    int run_mode;
+    int countdown;
+    float course_length;
+    int car_count;
+    int total_laps;
+    int start_type_used;
+    int phys_div;
+    int phys_ai_div;
+    uint32_t race_base_addr;
+    uint32_t race_org_addr;
+    uint32_t conductor_addr;
+    char course_code[64];
+    char race_label[64];
+} Gt4AutoRaceMeta;
 
 typedef struct Gt4AutoTeleportCmd
 {
@@ -183,8 +226,7 @@ typedef struct Gt4AutoCarControl
 int GT4_GAME_ABI gt4_auto_active(void);
 int GT4_GAME_ABI gt4_auto_race_gate_wait(unsigned step_serial);
 void GT4_GAME_ABI gt4_auto_race_gate_end(unsigned step_serial);
-void GT4_GAME_ABI gt4_auto_publish_race(unsigned step_serial, unsigned race_clock_ms, int run_mode,
-                                        int countdown, float course_length, int car_count, const Gt4AutoCarState* cars);
+void GT4_GAME_ABI gt4_auto_publish_race(const Gt4AutoRaceMeta* meta, const Gt4AutoCarState* cars);
 int GT4_GAME_ABI gt4_auto_take_skip_countdown(void);
 void GT4_GAME_ABI gt4_auto_finish_skip_countdown(int ok);
 

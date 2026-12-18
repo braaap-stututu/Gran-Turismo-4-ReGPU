@@ -27,8 +27,11 @@
 #include "hal/gs.h"
 #include "hal/kernel.h"
 #include "hal/memory.h"
+#include "host/events.h"
+#include "host/gs_renderer.h"
 #include "host/log.h"
 #include "host/png.h"
+#include "host/presenter.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -105,7 +108,7 @@ struct CarControlMgr
 };
 CarControlMgr g_carCtl;
 
-// --- Free camera override ---
+// --- Free camera override & live camera readback ---
 struct CamOverride
 {
     std::mutex m;
@@ -114,10 +117,32 @@ struct CamOverride
     double target[3] = {};
     double up[3] = { 0.0, 1.0, 0.0 };
     double fov = 0.0; // <= 0 leaves projection untouched
+
+    // Live readback from look_camera.cpp / chase_camera.cpp
+    bool hasView = false;
+    bool hasProj = false;
+    int lastKind = 0;
+    ULONGLONG lastViewAtMs = 0;
+    float lastView[16] = {};
+    float lastProj[16] = {};
 };
 CamOverride g_cam;
 
-// --- Latest race state + deterministic lockstep gate ---
+// --- Render frame perf counters (updated from gs_renderer.cpp) ---
+struct RenderPerfCounters
+{
+    std::atomic<uint32_t> lastPrims{ 0 };
+    std::atomic<uint32_t> lastMerged{ 0 };
+    std::atomic<uint64_t> frames{ 0 };
+};
+RenderPerfCounters g_renderPerf;
+
+// --- Latest race state + deterministic lockstep gate + flight recorder ---
+struct HistoryFrame
+{
+    Gt4AutoRaceMeta meta{};
+    std::array<Gt4AutoCarState, kMaxCars> cars{};
+};
 struct RaceStateMgr
 {
     std::mutex m;
@@ -135,6 +160,7 @@ struct RaceStateMgr
     int countdown = 0;
     float courseLength = 0.0f;
     int carCount = 0;
+    Gt4AutoRaceMeta meta{};
     std::array<Gt4AutoCarState, kMaxCars> cars{};
     ULONGLONG lastPublishMs = 0;
 
@@ -142,6 +168,16 @@ struct RaceStateMgr
     bool paused = false;
     int stepBudget = 0;       // frames allowed to run while paused
     bool waitingInGate = false;
+
+    // In-process flight recorder (ring buffer + optional JSONL file stream)
+    std::deque<HistoryFrame> history;
+    size_t historyCap = 600; // default 10s @ 60 Hz
+    HANDLE recFile = INVALID_HANDLE_VALUE;
+    std::string recPath;
+    int recEveryN = 1;
+    int recMaxFrames = 0;
+    int recFramesWritten = 0;
+    unsigned recLastStep = 0;
 };
 RaceStateMgr g_race;
 
@@ -238,6 +274,8 @@ struct UiMgr
     uint32_t focusReqWidget = 0;
 
     std::string projectName;
+    std::string lastPage;
+    std::string lastMode;
 };
 UiMgr g_ui;
 
@@ -394,20 +432,36 @@ uint8_t StickToByte(double v)
     return uint8_t(std::clamp(int(std::lround(127.5 + std::clamp(v, -1.0, 1.0) * 127.5)), 0, 255));
 }
 
-Value CarStateToJson(const Gt4AutoCarState& c, const CarAutoSlot* slot)
+Value CarStateToJson(const Gt4AutoCarState& c, const CarAutoSlot* slot, bool compact = false)
 {
     Value o = Value::Object();
     o.Set("index", Value::Int(c.index));
+    o.Set("addr", Value::Int(c.addr));
+    if (c.car_name[0]) o.Set("car_name", Value::Str(c.car_name));
     o.Set("driver_kind", Value::Int(c.driver_kind));
+    o.Set("drivetrain", Value::Int(c.drivetrain));
+    o.Set("layout_raw", Value::Int(c.layout_raw));
     o.Set("rank", Value::Int(c.rank));
     o.Set("lap", Value::Int(c.lap));
     o.Set("sector", Value::Int(c.sector));
     o.Set("gear", Value::Int(c.gear));
+    o.Set("lap_start_ms", Value::Int(c.lap_start_ms));
+    o.Set("current_lap_ms", Value::Int(c.current_lap_ms));
+    o.Set("hold_timer", Value::Int(c.hold_timer));
+    o.Set("active_hold", Value::Int(c.active_hold));
+    o.Set("auto_mode", Value::Int(c.auto_mode));
+    o.Set("car_countdown", Value::Int(c.car_countdown));
+    o.Set("shift_state", Value::Int(c.shift_state));
+    o.Set("tcs_state", Value::Int(c.tcs_state));
     Value pos = Value::Array(); pos.Push(Value::Num(c.pos[0])); pos.Push(Value::Num(c.pos[1])); pos.Push(Value::Num(c.pos[2]));
     o.Set("pos", std::move(pos));
     Value vel = Value::Array(); vel.Push(Value::Num(c.vel[0])); vel.Push(Value::Num(c.vel[1])); vel.Push(Value::Num(c.vel[2]));
     o.Set("vel", std::move(vel));
     o.Set("speed", Value::Num(c.speed));
+    o.Set("v_long", Value::Num(c.v_long));
+    o.Set("v_lat", Value::Num(c.v_lat));
+    o.Set("a_long", Value::Num(c.a_long));
+    o.Set("a_lat", Value::Num(c.a_lat));
     o.Set("pitch", Value::Num(c.pitch));
     o.Set("roll", Value::Num(c.roll));
     o.Set("yaw", Value::Num(c.yaw));
@@ -416,26 +470,38 @@ Value CarStateToJson(const Gt4AutoCarState& c, const CarAutoSlot* slot)
     o.Set("roll_rate", Value::Num(c.roll_rate));
     o.Set("rpm", Value::Num(c.rpm));
     o.Set("rpm_max", Value::Num(c.rpm_max));
+    o.Set("rpm_idle", Value::Num(c.rpm_idle));
     o.Set("throttle", Value::Num(c.throttle));
+    o.Set("throttle_effective", Value::Num(c.throttle_effective));
     o.Set("brake", Value::Num(c.brake));
     o.Set("handbrake", Value::Num(c.handbrake));
     o.Set("steer", Value::Num(c.steer));
+    o.Set("abs_level", Value::Num(c.abs_level));
+    o.Set("tcs_level", Value::Num(c.tcs_level));
     o.Set("course_v", Value::Num(c.course_v));
     o.Set("fuel", Value::Num(c.fuel));
     o.Set("fuel_max", Value::Num(c.fuel_max));
     o.Set("boost", Value::Num(c.boost));
-    Value wheels = Value::Array();
-    for (int w = 0; w < 4; w++)
+    if (!compact)
     {
-        Value wo = Value::Object();
-        wo.Set("ground", Value::Bool(c.wheel[w].ground != 0));
-        wo.Set("surface", Value::Int(c.wheel[w].surface));
-        wo.Set("press", Value::Num(c.wheel[w].press));
-        wo.Set("slip_along", Value::Num(c.wheel[w].slip_along));
-        wo.Set("grip", Value::Num(c.wheel[w].grip));
-        wheels.Push(std::move(wo));
+        Value wheels = Value::Array();
+        for (int w = 0; w < 4; w++)
+        {
+            Value wo = Value::Object();
+            wo.Set("ground", Value::Bool(c.wheel[w].ground != 0));
+            wo.Set("surface", Value::Int(c.wheel[w].surface));
+            wo.Set("press", Value::Num(c.wheel[w].press));
+            wo.Set("slip_along", Value::Num(c.wheel[w].slip_along));
+            wo.Set("grip", Value::Num(c.wheel[w].grip));
+            wo.Set("spin_speed", Value::Num(c.wheel[w].spin_speed));
+            wo.Set("steer_angle", Value::Num(c.wheel[w].steer_angle));
+            wo.Set("load", Value::Num(c.wheel[w].load));
+            wo.Set("fx", Value::Num(c.wheel[w].fx));
+            wo.Set("fy", Value::Num(c.wheel[w].fy));
+            wheels.Push(std::move(wo));
+        }
+        o.Set("wheels", std::move(wheels));
     }
-    o.Set("wheels", std::move(wheels));
     if (slot && slot->spline.Active())
     {
         Value sp = Value::Object();
@@ -456,47 +522,125 @@ Value CarStateToJson(const Gt4AutoCarState& c, const CarAutoSlot* slot)
     return o;
 }
 
+Value FrameToJson(const Gt4AutoRaceMeta& meta, const std::array<Gt4AutoCarState, kMaxCars>& cars, bool compact)
+{
+    Value f = Value::Object();
+    f.Set("race_step", Value::Int(meta.step_serial));
+    f.Set("race_clock_ms", Value::Int(meta.race_clock_ms));
+    f.Set("run_mode", Value::Int(meta.run_mode));
+    f.Set("countdown", Value::Int(meta.countdown));
+    f.Set("course_length", Value::Num(meta.course_length));
+    f.Set("total_laps", Value::Int(meta.total_laps));
+    f.Set("car_count", Value::Int(meta.car_count));
+    if (meta.course_code[0]) f.Set("course_code", Value::Str(meta.course_code));
+    if (meta.race_label[0]) f.Set("race_label", Value::Str(meta.race_label));
+    const int n = std::clamp(meta.car_count, 0, kMaxCars);
+    Value arr = Value::Array();
+    for (int i = 0; i < n; i++)
+        arr.Push(CarStateToJson(cars[i], nullptr, compact));
+    f.Set("cars", std::move(arr));
+    return f;
+}
+
 Value BuildRaceStateJson()
 {
     std::array<Gt4AutoCarState, kMaxCars> carsCopy{};
-    int count = 0;
+    Gt4AutoRaceMeta metaCopy{};
     uint32_t raceGen = 0;
-    unsigned stepSerial = 0, clockMs = 0;
-    int runMode = -1, countdown = 0;
-    float courseLen = 0.0f;
     bool inRace = false, paused = false;
     {
         std::lock_guard lk(g_race.m);
         inRace = g_race.inRace && (g_race.paused || GetTickCount64() - g_race.lastPublishMs < 2000);
         raceGen = g_race.raceGen;
-        stepSerial = g_race.stepSerial;
-        clockMs = g_race.raceClockMs;
-        runMode = g_race.runMode;
-        countdown = g_race.countdown;
-        courseLen = g_race.courseLength;
-        count = std::clamp(g_race.carCount, 0, kMaxCars);
+        metaCopy = g_race.meta;
+        metaCopy.step_serial = g_race.stepSerial;
+        metaCopy.race_clock_ms = g_race.raceClockMs;
+        metaCopy.run_mode = g_race.runMode;
+        metaCopy.countdown = g_race.countdown;
+        metaCopy.course_length = g_race.courseLength;
+        metaCopy.car_count = std::clamp(g_race.carCount, 0, kMaxCars);
         paused = g_race.paused;
-        for (int i = 0; i < count; i++) carsCopy[i] = g_race.cars[i];
+        for (int i = 0; i < metaCopy.car_count; i++) carsCopy[i] = g_race.cars[i];
     }
     Value res = Value::Object();
     res.Set("ok", Value::Bool(true));
     res.Set("in_race", Value::Bool(inRace));
     res.Set("race_generation", Value::Int(raceGen));
     res.Set("paused", Value::Bool(paused));
-    res.Set("race_step", Value::Int(stepSerial));
-    res.Set("race_clock_ms", Value::Int(clockMs));
-    res.Set("run_mode", Value::Int(runMode));
-    res.Set("countdown", Value::Int(countdown));
-    res.Set("course_length", Value::Num(courseLen));
-    res.Set("car_count", Value::Int(count));
+    res.Set("race_step", Value::Int(metaCopy.step_serial));
+    res.Set("race_clock_ms", Value::Int(metaCopy.race_clock_ms));
+    res.Set("run_mode", Value::Int(metaCopy.run_mode));
+    res.Set("countdown", Value::Int(metaCopy.countdown));
+    res.Set("course_length", Value::Num(metaCopy.course_length));
+    res.Set("total_laps", Value::Int(metaCopy.total_laps));
+    res.Set("start_type_used", Value::Int(metaCopy.start_type_used));
+    res.Set("phys_div", Value::Int(metaCopy.phys_div));
+    res.Set("phys_ai_div", Value::Int(metaCopy.phys_ai_div));
+    res.Set("race_base_addr", Value::Int(metaCopy.race_base_addr));
+    res.Set("race_org_addr", Value::Int(metaCopy.race_org_addr));
+    res.Set("conductor_addr", Value::Int(metaCopy.conductor_addr));
+    if (metaCopy.course_code[0]) res.Set("course_code", Value::Str(metaCopy.course_code));
+    if (metaCopy.race_label[0]) res.Set("race_label", Value::Str(metaCopy.race_label));
+    res.Set("car_count", Value::Int(metaCopy.car_count));
     Value arr = Value::Array();
     {
         std::lock_guard lk(g_carCtl.m);
-        for (int i = 0; i < count; i++)
-            arr.Push(CarStateToJson(carsCopy[i], &g_carCtl.slots[i]));
+        for (int i = 0; i < metaCopy.car_count; i++)
+            arr.Push(CarStateToJson(carsCopy[i], &g_carCtl.slots[i], false));
     }
     res.Set("cars", std::move(arr));
     return res;
+}
+
+Value BuildInputStateJson()
+{
+    Value r = Value::Object();
+    static const char* const kNames[16] = {
+        "select", "l3", "r3", "start", "up", "right", "down", "left",
+        "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"
+    };
+    {
+        std::lock_guard lk(g_pad.m);
+        Value p = Value::Object();
+        p.Set("active", Value::Bool(g_pad.active));
+        p.Set("mask", Value::Int(g_pad.buttons));
+        p.Set("replace", Value::Bool(g_pad.replace));
+        Value btns = Value::Array();
+        for (int b = 0; b < 16; b++)
+            if (g_pad.buttons & (1u << b)) btns.Push(Value::Str(kNames[b]));
+        p.Set("buttons", std::move(btns));
+        Value st = Value::Array();
+        for (int k = 0; k < 4; k++) st.Push(Value::Int(g_pad.sticks[k]));
+        p.Set("sticks", std::move(st));
+        p.Set("l2", Value::Int(g_pad.l2));
+        p.Set("r2", Value::Int(g_pad.r2));
+        p.Set("char_queue_len", Value::Int(int64_t(g_pad.chars.size())));
+        r.Set("pad", std::move(p));
+    }
+    {
+        std::lock_guard lk(g_mouse.m);
+        Value m = Value::Object();
+        m.Set("active", Value::Bool(g_mouse.active));
+        m.Set("u", Value::Num(g_mouse.u));
+        m.Set("v", Value::Num(g_mouse.v));
+        m.Set("buttons", Value::Int(g_mouse.buttons));
+        r.Set("mouse", std::move(m));
+    }
+    {
+        std::lock_guard lk(g_wheel.m);
+        Value w = Value::Object();
+        w.Set("present", Value::Bool(g_wheel.present));
+        w.Set("active", Value::Bool(g_wheel.active));
+        w.Set("steer", Value::Num(g_wheel.steer));
+        w.Set("throttle", Value::Num(g_wheel.throttle));
+        w.Set("brake", Value::Num(g_wheel.brake));
+        w.Set("handbrake", Value::Num(g_wheel.handbrake));
+        w.Set("gear", Value::Int(g_wheel.gear));
+        w.Set("buttons", Value::Int(g_wheel.buttons));
+        w.Set("hat", Value::Int(g_wheel.hat));
+        r.Set("wheel", std::move(w));
+    }
+    return r;
 }
 
 Value Error(const std::string& msg)
@@ -554,6 +698,8 @@ Value HandleCommand(const Value& req)
         {
             std::lock_guard lk(g_ui.m);
             r.Set("project", Value::Str(g_ui.projectName));
+            r.Set("last_page", Value::Str(g_ui.lastPage));
+            r.Set("last_mode", Value::Str(g_ui.lastMode));
         }
         return r;
     }
@@ -712,6 +858,8 @@ Value HandleCommand(const Value& req)
         r.Set("driving", Value::Bool(g_driving.load()));
         r.Set("race_mode", Value::Int(g_raceStepMode.load()));
         r.Set("project", Value::Str(g_ui.projectName));
+        r.Set("last_page", Value::Str(g_ui.lastPage));
+        r.Set("last_mode", Value::Str(g_ui.lastMode));
         r.Set("ui_active", Value::Bool(now - g_ui.uiAtMs < 500));
         r.Set("root_window", Value::Int(g_ui.rootWin));
         r.Set("focused_widget", Value::Int(g_ui.focusWidget));
@@ -1273,12 +1421,286 @@ Value HandleCommand(const Value& req)
 
     if (cmd == "get_logs")
     {
-        const size_t n = size_t(std::clamp<int64_t>(req.GetInt("lines", 100), 1, 2000));
-        const auto lines = LogTail(n);
+        const size_t n = size_t(std::clamp<int64_t>(req.GetInt("lines", 200), 1, 4000));
+        const uint64_t since = uint64_t(std::max<int64_t>(0, req.GetInt("since", 0)));
+        const std::string filter = req.GetStr("filter");
+        uint64_t latestSeq = 0;
+        const auto entries = LogSince(since, n, filter, latestSeq);
+        Value r = Ok();
+        Value linesArr = Value::Array();
+        Value entArr = Value::Array();
+        for (const auto& e : entries)
+        {
+            linesArr.Push(Value::Str(e.line));
+            Value eo = Value::Object();
+            eo.Set("seq", Value::Int(int64_t(e.seq)));
+            eo.Set("line", Value::Str(e.line));
+            entArr.Push(std::move(eo));
+        }
+        r.Set("lines", std::move(linesArr));
+        r.Set("entries", std::move(entArr));
+        r.Set("next_seq", Value::Int(int64_t(latestSeq)));
+        return r;
+    }
+
+    if (cmd == "get_events")
+    {
+        const uint32_t since = uint32_t(std::max<int64_t>(0, req.GetInt("since", 0)));
+        uint32_t latestSeq = 0;
+        const auto evs = EventsSnapshot(since, latestSeq);
         Value r = Ok();
         Value arr = Value::Array();
-        for (const auto& l : lines) arr.Push(Value::Str(l));
-        r.Set("lines", std::move(arr));
+        for (const auto& e : evs)
+        {
+            Value eo = Value::Object();
+            eo.Set("seq", Value::Int(e.seq));
+            eo.Set("tag", Value::Str(e.tag));
+            eo.Set("text", Value::Str(e.text));
+            eo.Set("times", Value::Int(e.times));
+            eo.Set("age_s", Value::Num(e.ageSec));
+            arr.Push(std::move(eo));
+        }
+        r.Set("events", std::move(arr));
+        r.Set("next_seq", Value::Int(latestSeq));
+        return r;
+    }
+
+    if (cmd == "get_perf_stats")
+    {
+        const PresenterPerf p = PresenterGetPerf();
+        double physLast = 0, physMean = 0, physMax = 0;
+        uint64_t physSamples = 0;
+        hal::PhysStepStats(physLast, physMean, physMax, physSamples);
+        MEMORYSTATUSEX mem{ sizeof mem };
+        GlobalMemoryStatusEx(&mem);
+        Value r = Ok();
+        r.Set("fps", Value::Num(p.fps));
+        r.Set("pictures", Value::Int(int64_t(p.pictures)));
+        r.Set("render_frames", Value::Int(int64_t(g_renderPerf.frames.load(std::memory_order_relaxed))));
+        r.Set("last_gpu_ms", Value::Num(p.lastGpuMs));
+        r.Set("mean_gpu_ms", Value::Num(p.meanGpuMs));
+        r.Set("wait_ms", Value::Num(p.waitMs));
+        r.Set("gpu_busy_us", Value::Int(int64_t(p.gpuBusyUs)));
+        r.Set("gpu_timed_pictures", Value::Int(int64_t(p.gpuTimedPictures)));
+        r.Set("gpu_pending", Value::Int(p.pendingGpu));
+        r.Set("gpu_bound", Value::Bool(p.gpuBound));
+        r.Set("output_width", Value::Int(p.width));
+        r.Set("output_height", Value::Int(p.height));
+        r.Set("render_scale", Value::Int(GsRendererScale()));
+        r.Set("last_prims", Value::Int(g_renderPerf.lastPrims.load(std::memory_order_relaxed)));
+        r.Set("last_merged", Value::Int(g_renderPerf.lastMerged.load(std::memory_order_relaxed)));
+        r.Set("vram_local_used", Value::Int(int64_t(p.vramLocalUsed)));
+        r.Set("vram_local_budget", Value::Int(int64_t(p.vramLocalBudget)));
+        r.Set("vram_shared_used", Value::Int(int64_t(p.vramSharedUsed)));
+        r.Set("vram_shared_budget", Value::Int(int64_t(p.vramSharedBudget)));
+        r.Set("phys_step_last_us", Value::Num(physLast));
+        r.Set("phys_step_mean_us", Value::Num(physMean));
+        r.Set("phys_step_max_us", Value::Num(physMax));
+        r.Set("phys_step_samples", Value::Int(int64_t(physSamples)));
+        r.Set("avail_virtual_mb", Value::Int(int64_t(mem.ullAvailVirtual >> 20)));
+        r.Set("avail_phys_mb", Value::Int(int64_t(mem.ullAvailPhys >> 20)));
+        r.Set("game_seconds", Value::Num(hal::GameSeconds()));
+        r.Set("frame_seconds", Value::Num(hal::FrameSeconds()));
+        r.Set("vsyncs", Value::Int(int64_t(hal::VsyncCount())));
+        return r;
+    }
+
+    if (cmd == "get_camera")
+    {
+        float v[16]{}, p[16]{};
+        bool hasView = false, hasProj = false, ovActive = false;
+        int kind = 0;
+        {
+            std::lock_guard lk(g_cam.m);
+            hasView = g_cam.hasView;
+            hasProj = g_cam.hasProj;
+            ovActive = g_cam.active;
+            kind = g_cam.lastKind;
+            memcpy(v, g_cam.lastView, sizeof v);
+            memcpy(p, g_cam.lastProj, sizeof p);
+        }
+        Value r = Ok();
+        r.Set("override_active", Value::Bool(ovActive));
+        r.Set("has_view", Value::Bool(hasView));
+        r.Set("has_proj", Value::Bool(hasProj));
+        r.Set("camera_kind", Value::Int(kind));
+        if (hasView)
+        {
+            double col[3][3], len2[3], eye[3] = { 0, 0, 0 };
+            for (int j = 0; j < 3; j++)
+            {
+                len2[j] = 0.0;
+                for (int i = 0; i < 3; i++)
+                {
+                    col[j][i] = v[i * 4 + j];
+                    len2[j] += col[j][i] * col[j][i];
+                }
+                if (len2[j] < 1e-12) len2[j] = 1.0;
+                const double t = v[12 + j];
+                for (int i = 0; i < 3; i++)
+                    eye[i] -= (t / len2[j]) * col[j][i];
+            }
+            const double ln1 = std::sqrt(len2[1]), ln2 = std::sqrt(len2[2]);
+            double upv[3] = { col[1][0] / ln1, col[1][1] / ln1, col[1][2] / ln1 };
+            double fwd[3] = { -col[2][0] / ln2, -col[2][1] / ln2, -col[2][2] / ln2 };
+            Value eyeA = Value::Array(), tgtA = Value::Array(), fwdA = Value::Array(), upA = Value::Array(), vmA = Value::Array();
+            for (int k = 0; k < 3; k++)
+            {
+                eyeA.Push(Value::Num(eye[k]));
+                fwdA.Push(Value::Num(fwd[k]));
+                tgtA.Push(Value::Num(eye[k] + fwd[k]));
+                upA.Push(Value::Num(upv[k]));
+            }
+            for (int k = 0; k < 16; k++) vmA.Push(Value::Num(v[k]));
+            r.Set("eye", std::move(eyeA));
+            r.Set("forward", std::move(fwdA));
+            r.Set("target", std::move(tgtA));
+            r.Set("up", std::move(upA));
+            r.Set("view", std::move(vmA));
+        }
+        if (hasProj)
+        {
+            const double fx = std::fabs(double(p[0]));
+            const double fy = std::fabs(double(p[5]));
+            const double fovDeg = fy > 1e-6 ? 2.0 * std::atan(1.0 / fy) * 180.0 / kPi : 0.0;
+            const double aspect = fx > 1e-6 ? fy / fx : 0.0;
+            r.Set("fov_deg", Value::Num(fovDeg));
+            r.Set("aspect", Value::Num(aspect));
+            Value pmA = Value::Array();
+            for (int k = 0; k < 16; k++) pmA.Push(Value::Num(p[k]));
+            r.Set("proj", std::move(pmA));
+        }
+        return r;
+    }
+
+    if (cmd == "get_threads")
+    {
+        const hal::KernelSnapshot ks = hal::GetKernelSnapshot();
+        auto statusName = [](int s) -> const char* {
+            switch (s)
+            {
+            case 0x01: return "run";
+            case 0x02: return "ready";
+            case 0x04: return "wait";
+            case 0x08: return "suspend";
+            case 0x0C: return "wait_suspend";
+            case 0x10: return "dormant";
+            default: return "unknown";
+            }
+        };
+        Value r = Ok();
+        r.Set("current_tid", Value::Int(ks.currentTid));
+        r.Set("intc_mask", Value::Int(ks.intcMask));
+        r.Set("pending_intc", Value::Int(ks.pendingIntc));
+        r.Set("dmac_pending", Value::Bool(ks.dmacPending));
+        r.Set("vsyncs", Value::Int(int64_t(ks.vsyncs)));
+        r.Set("clock_waits", Value::Int(int64_t(ks.clockWaits)));
+        r.Set("clock_holds", Value::Int(int64_t(ks.clockHolds)));
+        r.Set("sema_count", Value::Int(int64_t(ks.semaCount)));
+        Value arr = Value::Array();
+        for (const auto& t : ks.threads)
+        {
+            Value to = Value::Object();
+            to.Set("id", Value::Int(t.id));
+            to.Set("status", Value::Int(t.status));
+            to.Set("status_name", Value::Str(statusName(t.status)));
+            to.Set("priority", Value::Int(t.priority));
+            to.Set("wait_type", Value::Int(t.waitType));
+            to.Set("wait_id", Value::Int(t.waitId));
+            to.Set("func", Value::Int(t.func));
+            to.Set("host_tid", Value::Int(t.hostTid));
+            arr.Push(std::move(to));
+        }
+        r.Set("threads", std::move(arr));
+        return r;
+    }
+
+    if (cmd == "get_input_state")
+    {
+        Value r = BuildInputStateJson();
+        r.Set("ok", Value::Bool(true));
+        return r;
+    }
+
+    if (cmd == "start_recording")
+    {
+        const std::string path = req.GetStr("path");
+        const int everyN = int(std::clamp<int64_t>(req.GetInt("every_n", 1), 1, 600));
+        const int maxFrames = int(std::clamp<int64_t>(req.GetInt("max_frames", 0), 0, 1000000));
+        const size_t ringCap = size_t(std::clamp<int64_t>(req.GetInt("ring_capacity", 600), 10, 7200));
+        const bool clearRing = req.GetBool("clear_ring", false);
+        std::lock_guard lk(g_race.m);
+        g_race.historyCap = ringCap;
+        if (clearRing) g_race.history.clear();
+        while (g_race.history.size() > g_race.historyCap) g_race.history.pop_front();
+        if (g_race.recFile != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(g_race.recFile);
+            g_race.recFile = INVALID_HANDLE_VALUE;
+        }
+        g_race.recPath.clear();
+        g_race.recEveryN = everyN;
+        g_race.recMaxFrames = maxFrames;
+        g_race.recFramesWritten = 0;
+        g_race.recLastStep = 0;
+        if (!path.empty())
+        {
+            HANDLE h = CreateFileA(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE)
+                return Error("cannot create recording file: " + path);
+            g_race.recFile = h;
+            g_race.recPath = path;
+        }
+        Value r = Ok();
+        r.Set("ring_capacity", Value::Int(int64_t(g_race.historyCap)));
+        r.Set("recording_file", Value::Str(g_race.recPath));
+        return r;
+    }
+
+    if (cmd == "stop_recording")
+    {
+        std::string path;
+        int written = 0;
+        size_t ringLen = 0;
+        {
+            std::lock_guard lk(g_race.m);
+            path = g_race.recPath;
+            written = g_race.recFramesWritten;
+            ringLen = g_race.history.size();
+            if (g_race.recFile != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(g_race.recFile);
+                g_race.recFile = INVALID_HANDLE_VALUE;
+            }
+            g_race.recPath.clear();
+        }
+        Value r = Ok();
+        r.Set("path", Value::Str(path));
+        r.Set("frames_written", Value::Int(written));
+        r.Set("ring_frames", Value::Int(int64_t(ringLen)));
+        return r;
+    }
+
+    if (cmd == "get_history")
+    {
+        const size_t lastN = size_t(std::clamp<int64_t>(req.GetInt("last_n", 120), 1, 3600));
+        const unsigned sinceStep = unsigned(std::max<int64_t>(0, req.GetInt("since_step", 0)));
+        const bool compact = req.GetBool("compact", true);
+        std::vector<HistoryFrame> snap;
+        {
+            std::lock_guard lk(g_race.m);
+            for (const auto& f : g_race.history)
+                if (f.meta.step_serial > sinceStep)
+                    snap.push_back(f);
+            if (snap.size() > lastN)
+                snap.erase(snap.begin(), snap.end() - ptrdiff_t(lastN));
+        }
+        Value r = Ok();
+        r.Set("count", Value::Int(int64_t(snap.size())));
+        Value arr = Value::Array();
+        for (const auto& f : snap)
+            arr.Push(FrameToJson(f.meta, f.cars, compact));
+        r.Set("frames", std::move(arr));
         return r;
     }
 
@@ -1634,6 +2056,24 @@ bool AutomationCameraProj(float p[16])
     return true;
 }
 
+void AutomationNoteCameraView(const float m[16], int kind)
+{
+    if (!AutomationActive() || !m) return;
+    std::lock_guard lk(g_cam.m);
+    memcpy(g_cam.lastView, m, sizeof g_cam.lastView);
+    g_cam.lastKind = kind;
+    g_cam.hasView = true;
+    g_cam.lastViewAtMs = GetTickCount64();
+}
+
+void AutomationNoteCameraProj(const float p[16])
+{
+    if (!AutomationActive() || !p) return;
+    std::lock_guard lk(g_cam.m);
+    memcpy(g_cam.lastProj, p, sizeof g_cam.lastProj);
+    g_cam.hasProj = true;
+}
+
 void AutomationNoteRaceStepMode(int mode, bool driving)
 {
     g_raceStepMode.store(mode, std::memory_order_relaxed);
@@ -1645,6 +2085,30 @@ void AutomationNoteProject(const char* name)
     if (!name) return;
     std::lock_guard lk(g_ui.m);
     g_ui.projectName = name;
+}
+
+void AutomationNotePage(const char* page)
+{
+    if (!page) return;
+    std::lock_guard lk(g_ui.m);
+    g_ui.lastPage = page;
+    if (g_ui.projectName.empty())
+        g_ui.projectName = page;
+}
+
+void AutomationNoteMode(const char* mode)
+{
+    if (!mode) return;
+    std::lock_guard lk(g_ui.m);
+    g_ui.lastMode = mode;
+    g_ui.projectName = mode;
+}
+
+void AutomationNoteRenderFrame(uint32_t prims, uint32_t merged)
+{
+    g_renderPerf.lastPrims.store(prims, std::memory_order_relaxed);
+    g_renderPerf.lastMerged.store(merged, std::memory_order_relaxed);
+    g_renderPerf.frames.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool AutomationPopDirectRace(DirectRaceSpec& out)
@@ -1752,36 +2216,82 @@ extern "C" void GT4_GAME_ABI gt4_auto_race_gate_end(unsigned step_serial)
     if (notify) g_race.cvStepDone.notify_all();
 }
 
-extern "C" void GT4_GAME_ABI gt4_auto_publish_race(unsigned step_serial, unsigned race_clock_ms, int run_mode,
-                                                   int countdown, float course_length, int car_count, const Gt4AutoCarState* cars)
+extern "C" void GT4_GAME_ABI gt4_auto_publish_race(const Gt4AutoRaceMeta* meta, const Gt4AutoCarState* cars)
 {
-    if (!host::AutomationActive()) return;
-    std::lock_guard lk(g_race.m);
-    if (g_race.exitingRace)
+    if (!host::AutomationActive() || !meta) return;
+    const unsigned step_serial = meta->step_serial;
+    std::string recLine;
+    HANDLE recHandle = INVALID_HANDLE_VALUE;
     {
-        if (step_serial >= g_race.stepSerial)
-            return; // Ignore trailing frames of the race currently tearing down
-        g_race.exitingRace = false;
-        g_race.awaitingNewRace = true;
+        std::lock_guard lk(g_race.m);
+        if (g_race.exitingRace)
+        {
+            if (step_serial >= g_race.stepSerial)
+                return; // Ignore trailing frames of the race currently tearing down
+            g_race.exitingRace = false;
+            g_race.awaitingNewRace = true;
+        }
+        const bool restarted = g_race.awaitingNewRace || !g_race.inRace ||
+                               (step_serial < g_race.stepSerial) ||
+                               (GetTickCount64() - g_race.lastPublishMs > 3000 && !g_race.paused);
+        if (restarted)
+        {
+            g_race.raceGen++;
+            g_race.awaitingNewRace = false;
+            g_race.history.clear();
+        }
+        const bool newStep = !g_race.inRace || (step_serial != g_race.stepSerial) || restarted;
+        g_race.inRace = true;
+        g_race.meta = *meta;
+        g_race.stepSerial = step_serial;
+        g_race.raceClockMs = meta->race_clock_ms;
+        g_race.runMode = meta->run_mode;
+        g_race.countdown = meta->countdown;
+        g_race.courseLength = meta->course_length;
+        g_race.carCount = std::clamp(meta->car_count, 0, kMaxCars);
+        g_race.meta.car_count = g_race.carCount;
+        g_race.lastPublishMs = GetTickCount64();
+        if (cars && g_race.carCount > 0)
+            memcpy(g_race.cars.data(), cars, size_t(g_race.carCount) * sizeof(Gt4AutoCarState));
+        if (newStep && g_race.historyCap > 0)
+        {
+            HistoryFrame hf{};
+            hf.meta = g_race.meta;
+            if (g_race.carCount > 0)
+                memcpy(hf.cars.data(), g_race.cars.data(), size_t(g_race.carCount) * sizeof(Gt4AutoCarState));
+            g_race.history.push_back(hf);
+            while (g_race.history.size() > g_race.historyCap)
+                g_race.history.pop_front();
+
+            if (g_race.recFile != INVALID_HANDLE_VALUE &&
+                (g_race.recMaxFrames == 0 || g_race.recFramesWritten < g_race.recMaxFrames) &&
+                (g_race.recLastStep == 0 || step_serial >= g_race.recLastStep + unsigned(g_race.recEveryN)))
+            {
+                g_race.recLastStep = step_serial;
+                g_race.recFramesWritten++;
+                recHandle = g_race.recFile;
+                recLine = auto_json::Dump(FrameToJson(hf.meta, hf.cars, true));
+                recLine.push_back('\n');
+                if (g_race.recMaxFrames > 0 && g_race.recFramesWritten >= g_race.recMaxFrames)
+                {
+                    DWORD written = 0;
+                    WriteFile(recHandle, recLine.data(), DWORD(recLine.size()), &written, nullptr);
+                    CloseHandle(g_race.recFile);
+                    g_race.recFile = INVALID_HANDLE_VALUE;
+                    recHandle = INVALID_HANDLE_VALUE;
+                }
+            }
+        }
     }
-    const bool restarted = g_race.awaitingNewRace || !g_race.inRace ||
-                           (step_serial < g_race.stepSerial) ||
-                           (GetTickCount64() - g_race.lastPublishMs > 3000 && !g_race.paused);
-    if (restarted)
+    if (recHandle != INVALID_HANDLE_VALUE && !recLine.empty())
     {
-        g_race.raceGen++;
-        g_race.awaitingNewRace = false;
+        std::lock_guard lk(g_race.m);
+        if (g_race.recFile == recHandle)
+        {
+            DWORD written = 0;
+            WriteFile(recHandle, recLine.data(), DWORD(recLine.size()), &written, nullptr);
+        }
     }
-    g_race.inRace = true;
-    g_race.stepSerial = step_serial;
-    g_race.raceClockMs = race_clock_ms;
-    g_race.runMode = run_mode;
-    g_race.countdown = countdown;
-    g_race.courseLength = course_length;
-    g_race.carCount = std::clamp(car_count, 0, kMaxCars);
-    g_race.lastPublishMs = GetTickCount64();
-    if (cars && g_race.carCount > 0)
-        memcpy(g_race.cars.data(), cars, size_t(g_race.carCount) * sizeof(Gt4AutoCarState));
 }
 
 extern "C" int GT4_GAME_ABI gt4_auto_take_skip_countdown(void)

@@ -26,6 +26,11 @@ typedef struct Gt4AutoWheelState
     float grip;
     int ground;
     int surface;
+    float spin_speed;
+    float steer_angle;
+    float load;
+    float fx;
+    float fy;
 } Gt4AutoWheelState;
 
 typedef struct Gt4AutoCarState
@@ -36,17 +41,50 @@ typedef struct Gt4AutoCarState
     int lap;
     int sector;
     int gear;
+    u32 addr;
+    char car_name[64];
+    int drivetrain;
+    int layout_raw;
+    int hold_timer;
+    int active_hold;
+    int auto_mode;
+    int car_countdown;
+    int shift_state;
+    int tcs_state;
+    unsigned lap_start_ms;
+    unsigned current_lap_ms;
     float pos[3];
     float vel[3];
     float speed;
     float pitch, roll, yaw;
     float yaw_rate, pitch_rate, roll_rate;
-    float rpm, rpm_max;
-    float throttle, brake, handbrake, steer;
+    float rpm, rpm_max, rpm_idle;
+    float throttle, throttle_effective, brake, handbrake, steer;
+    float abs_level, tcs_level;
+    float v_long, v_lat, a_long, a_lat;
     float course_v;
     float fuel, fuel_max, boost;
     Gt4AutoWheelState wheel[4];
 } Gt4AutoCarState;
+
+typedef struct Gt4AutoRaceMeta
+{
+    unsigned step_serial;
+    unsigned race_clock_ms;
+    int run_mode;
+    int countdown;
+    float course_length;
+    int car_count;
+    int total_laps;
+    int start_type_used;
+    int phys_div;
+    int phys_ai_div;
+    u32 race_base_addr;
+    u32 race_org_addr;
+    u32 conductor_addr;
+    char course_code[64];
+    char race_label[64];
+} Gt4AutoRaceMeta;
 
 typedef struct Gt4AutoTeleportCmd
 {
@@ -135,8 +173,7 @@ typedef struct Gt4AutoControlPkt
 extern int gt4_auto_active(void);
 extern int gt4_auto_race_gate_wait(unsigned step_serial);
 extern void gt4_auto_race_gate_end(unsigned step_serial);
-extern void gt4_auto_publish_race(unsigned step_serial, unsigned race_clock_ms, int run_mode,
-                                  int countdown, float course_length, int car_count, const Gt4AutoCarState *cars);
+extern void gt4_auto_publish_race(const Gt4AutoRaceMeta *meta, const Gt4AutoCarState *cars);
 extern int gt4_auto_take_skip_countdown(void);
 extern void gt4_auto_finish_skip_countdown(int ok);
 extern int gt4_auto_take_teleport(Gt4AutoTeleportCmd *out);
@@ -180,7 +217,44 @@ extern void func_00363868(void *car, float speed_ms);
 extern void func_004639E0(void *pilot, int lane);
 extern void func_0035DF80(void *race, int a, int player, int b);
 extern int func_003B76F0(void *a, int b, int c, int d);
+extern char *func_004472A0(void *spec);
+extern char *SPEC_DATABASE__RaceSpec__getRaceLabel(void *spec);
+extern long long func_004454C0(void *id);
+extern int SPEC_DATABASE__DatabaseStorage__getRow_2(void *db, int key, int table, void *row);
+extern const char *func_00449CD8(int pool, int string);
+extern char D_006235A8[];
+extern int gt4port_start_used;
+extern int gt4port_phys_div;
+extern int gt4port_phys_ai_div;
 extern s32 *D_006187A8;
+
+typedef struct { int count, pad; char **items; } Gt4AutoEntries;
+
+static void copy_str(char *dst, int cap, const char *src)
+{
+    int i = 0;
+    if (!dst || cap <= 0) return;
+    if (src)
+    {
+        for (; i < cap - 1 && src[i]; i++)
+            dst[i] = src[i];
+    }
+    dst[i] = 0;
+}
+
+static float clamp01(float x) { return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x; }
+static float slip_level(float past)
+{
+    const float x = clamp01(past / 1.5f);
+    const float level = 0.6f * x * (x > 0.0f ? __builtin_sqrtf(x) : 0.0f);
+    return level < 0.05f ? 0.0f : level;
+}
+static int is_driven_wheel(int layout, int side)
+{
+    if (layout == 1) return side > 0;
+    if (layout == 0 || (layout >= 5 && layout <= 7)) return side < 0;
+    return 1;
+}
 
 int gt4_auto_force_exit = 0;
 
@@ -202,23 +276,40 @@ static float cond_vcall_fi(char *con, int off, int n)
     return v->f(con + v->d, n);
 }
 
-static void fill_car_state(const u8 *car, int idx, Gt4AutoCarState *t)
+static void fill_car_state(const char *conductor, const u8 *car, const char *carName,
+                           unsigned clockMs, int idx, Gt4AutoCarState *t)
 {
-    int i, w, wheels;
+    int i, w, wheels, layout;
     const u8 *data = *(const u8 *const *)(car + 0x10);
+    const u8 *info = 0;
+    float absLvl = 0.0f, tcsLvl = 0.0f;
     __builtin_memset(t, 0, sizeof(*t));
     t->index = idx;
+    t->addr = (u32)(unsigned long)car;
+    copy_str(t->car_name, (int)sizeof(t->car_name), carName);
     t->driver_kind = (int)S8(car, 0x56A);
     t->rank = (int)S8(car, 0x5B3);
     t->lap = (int)(*(const short *)(car + 0x5B0));
     t->sector = (int)U8(car, 0x5B2);
     t->gear = (int)U8(car, 0x624);
+    t->hold_timer = (int)(*(const u16 *)(car + 0x5BE));
+    t->active_hold = (int)U8(car, 0x5C0);
+    t->auto_mode = (int)U8(car, 0x56B);
+    t->car_countdown = *(const int *)gt4_grid_slot((void *)conductor, 0xCBFC, 4, idx);
+    t->shift_state = (int)U8(car, 0x626);
+    t->tcs_state = (int)U8(car, 0x6FD);
+    t->lap_start_ms = (unsigned)I(car, 0x718);
+    t->current_lap_ms = clockMs >= t->lap_start_ms ? clockMs - t->lap_start_ms : 0u;
     for (i = 0; i < 3; i++)
     {
         t->pos[i] = F(car, 0x888 + i * 4);
         t->vel[i] = F(car, 0xA28 + i * 4);
     }
     t->speed = F(car, 0x640);
+    t->v_long = F(car, 0x640);
+    t->v_lat = F(car, 0x644);
+    t->a_long = F(car, 0x654);
+    t->a_lat = F(car, 0x658);
     t->pitch = F(car, 0x66C);
     t->roll = F(car, 0x670);
     t->yaw = F(car, 0x674);
@@ -227,6 +318,7 @@ static void fill_car_state(const u8 *car, int idx, Gt4AutoCarState *t)
     t->roll_rate = F(car, 0x688);
     t->rpm = F(car, 0x738);
     t->throttle = F(car, 0x58C);
+    t->throttle_effective = F(car, 0x598);
     t->brake = F(car, 0x590);
     t->handbrake = F(car, 0x594);
     t->steer = -F(car, 0x560);
@@ -235,13 +327,23 @@ static void fill_car_state(const u8 *car, int idx, Gt4AutoCarState *t)
     t->fuel = F(car, 0x5D4);
     if (!data) return;
     t->rpm_max = (float)(*(const u16 *)(data + 0x200));
+    t->rpm_idle = (float)(*(const u16 *)(data + 0x202));
+    layout = (int)U8(data, 0x234);
+    t->layout_raw = layout;
+    t->drivetrain = layout == 1 ? 0 : (layout == 0 || (layout >= 5 && layout <= 7)) ? 1 : 2;
     t->boost = F(data, 0x10D8) > 0.0f ? F(car, 0x5E4) : 0.0f;
-    wheels = func_00359510((void *)data)[1];
+    info = func_00359510((void *)data);
+    wheels = info[1];
     for (w = 0; w < 4; w++)
     {
         const u8 *r = car + 0x164 + w * 0xEC;
+        t->wheel[w].spin_speed = F(r, 0x20);
+        t->wheel[w].steer_angle = F(r, 0x24);
+        t->wheel[w].load = F(r, 0x48);
+        t->wheel[w].fx = F(r, 0x68);
+        t->wheel[w].fy = F(r, 0x6C);
         t->wheel[w].press = -F(r, 0x94);
-        t->wheel[w].ground = F(r, 0x48) > 0.0f ? 1 : 0;
+        t->wheel[w].ground = t->wheel[w].load > 0.0f ? 1 : 0;
         t->wheel[w].surface = (int)U8(r, 0x89);
         t->wheel[w].slip_along = 0.0f;
         t->wheel[w].grip = 0.0f;
@@ -253,9 +355,40 @@ static void fill_car_state(const u8 *car, int idx, Gt4AutoCarState *t)
             if (best > 0.0f)
                 t->wheel[w].slip_along = slip / best;
             if (circle > 0.0f)
-                t->wheel[w].grip = auto_sqrt(F(r, 0x68) * F(r, 0x68) + F(r, 0x6C) * F(r, 0x6C)) / circle;
+                t->wheel[w].grip = auto_sqrt(t->wheel[w].fx * t->wheel[w].fx + t->wheel[w].fy * t->wheel[w].fy) / circle;
+            /* ABS & TCS intervention levels (matching pad_feel.c) */
+            if (t->throttle > 0.05f && is_driven_wheel(layout, (int)(s8)info[0x3C + w]))
+            {
+                const float bestDrive = -F(tyre, 0x164);
+                if (bestDrive > 0.0f)
+                {
+                    const float along = slip < 0.0f ? -slip / bestDrive : 0.0f;
+                    const float across = t->wheel[w].grip;
+                    const float lvl = slip_level(auto_sqrt(along * along + across * across) - 1.0f);
+                    if (lvl > tcsLvl) tcsLvl = lvl;
+                }
+            }
+            if (t->brake > 0.05f && slip > 0.0f && F(tyre, 0x168) > 0.0f)
+            {
+                const int axle = (int)info[0x14 + w];
+                const float target = F(tyre, 0x168), over = slip - target;
+                float lvl = 0.4f * clamp01((slip / target - 0.85f) / 0.15f);
+                if (over > 0.0f)
+                {
+                    const float gain = F(data, 0x1024 + axle * 4) * F(r, 0x3C);
+                    lvl = 0.4f + 0.6f * clamp01(gain > 0.0f ? over * gain : over * 2.0f);
+                }
+                if (lvl > absLvl) absLvl = lvl;
+            }
         }
     }
+    if (t->tcs_state == 2 && t->shift_state != 3 && t->throttle > 0.0f)
+    {
+        const float lvl = slip_level(1.5f * clamp01(1.0f - t->throttle_effective / t->throttle));
+        if (lvl > tcsLvl) tcsLvl = lvl;
+    }
+    t->abs_level = absLvl;
+    t->tcs_level = tcsLvl * clamp01(t->throttle * 2.0f);
 }
 
 static void do_skip_countdown(char *conductor, char *race)
@@ -292,25 +425,83 @@ static void do_skip_countdown(char *conductor, char *race)
     }
 }
 
-static void publish_race_state(char *conductor, char *race, unsigned step, int runMode)
+static int g_race_meta_dirty = 1;
+
+static void publish_race_state(char *raceBase, char *conductor, char *race, unsigned step, int runMode)
 {
     static Gt4AutoCarState cars[32];
-    int count, i, countdown = 0;
-    float courseLen = 0.0f;
-    unsigned clockMs = 0;
+    static char cachedRacePtr[sizeof(void *)];
+    static char cachedSpecPtr[sizeof(void *)];
+    static unsigned cachedLastClock = 0;
+    static char cachedCourse[64];
+    static char cachedLabel[64];
+    static char cachedCarNames[32][64];
+    Gt4AutoRaceMeta meta;
+    int count, i;
+    unsigned clockMs;
+    void *spec;
     if (!conductor) return;
+    if (!race) race = *(char **)conductor;
     count = I(conductor, 0xF8A0);
     if (count < 0) count = 0;
     if (count > 32) count = 32;
     clockMs = (unsigned)I(conductor, 0xF898) / 3u;
-    if (race) countdown = I(race, 0xBC);
-    courseLen = DynamicsConductor__GetCourseLength(conductor);
+    spec = race ? *(void **)(race + 0x70) : 0;
+
+    /* Resolve course code, race label & car names on a new race (even if heap reuses the same address) */
+    if (race && (g_race_meta_dirty ||
+                 __builtin_memcmp(cachedRacePtr, &race, sizeof(void *)) != 0 ||
+                 __builtin_memcmp(cachedSpecPtr, &spec, sizeof(void *)) != 0 ||
+                 clockMs < cachedLastClock))
+    {
+        const Gt4AutoEntries *l = *(const Gt4AutoEntries **)(race + 0x60);
+        __builtin_memcpy(cachedRacePtr, &race, sizeof(void *));
+        __builtin_memcpy(cachedSpecPtr, &spec, sizeof(void *));
+        g_race_meta_dirty = 0;
+        cachedCourse[0] = 0;
+        cachedLabel[0] = 0;
+        if (spec)
+        {
+            copy_str(cachedCourse, (int)sizeof(cachedCourse), func_004472A0(spec));
+            copy_str(cachedLabel, (int)sizeof(cachedLabel), SPEC_DATABASE__RaceSpec__getRaceLabel(spec));
+        }
+        for (i = 0; i < 32; i++)
+        {
+            cachedCarNames[i][0] = 0;
+            if (l && i < l->count && l->items && l->items[i])
+            {
+                int row[16];
+                const long long id = func_004454C0(l->items[i] + 0x20);
+                if (SPEC_DATABASE__DatabaseStorage__getRow_2(D_006235A8, (int)id, 0x27, row))
+                    copy_str(cachedCarNames[i], 64, func_00449CD8(I(D_006235A8, 0x1E4), row[0]));
+            }
+        }
+    }
+    cachedLastClock = clockMs;
+
+    __builtin_memset(&meta, 0, sizeof(meta));
+    meta.step_serial = step;
+    meta.race_clock_ms = (unsigned)I(conductor, 0xF898) / 3u;
+    meta.run_mode = runMode;
+    meta.countdown = race ? I(race, 0xBC) : 0;
+    meta.course_length = DynamicsConductor__GetCourseLength(conductor);
+    meta.car_count = count;
+    meta.total_laps = race ? I(race, 0) : 0;
+    meta.start_type_used = gt4port_start_used;
+    meta.phys_div = gt4port_phys_div;
+    meta.phys_ai_div = gt4port_phys_ai_div;
+    meta.race_base_addr = (u32)(unsigned long)raceBase;
+    meta.race_org_addr = (u32)(unsigned long)race;
+    meta.conductor_addr = (u32)(unsigned long)conductor;
+    copy_str(meta.course_code, (int)sizeof(meta.course_code), cachedCourse);
+    copy_str(meta.race_label, (int)sizeof(meta.race_label), cachedLabel);
+
     for (i = 0; i < count; i++)
     {
         const u8 *car = (const u8 *)gt4_grid_slot(conductor, 0x6698, 0x10A0, i);
-        fill_car_state(car, i, &cars[i]);
+        fill_car_state(conductor, car, cachedCarNames[i], meta.race_clock_ms, i, &cars[i]);
     }
-    gt4_auto_publish_race(step, clockMs, runMode, countdown, courseLen, count, cars);
+    gt4_auto_publish_race(&meta, cars);
 }
 
 static void do_teleport(char *conductor, char *race, const Gt4AutoTeleportCmd *cmd)
@@ -487,6 +678,7 @@ static void drain_race_cmds(char *raceBase, char *conductor, char *race)
         do_snapshot(conductor, &sc);
     if (gt4_auto_take_race_exit() && race)
     {
+        g_race_meta_dirty = 1;
         gt4_auto_force_exit = 1;
         if (D_006187A8)
             D_006187A8[0] = 2;
@@ -501,16 +693,15 @@ void gt4_auto_race_pre_step(char *raceBase, char *conductor, char *race, unsigne
     while (gt4_auto_race_gate_wait(step) == 0)
     {
         drain_race_cmds(raceBase, conductor, race);
-        publish_race_state(conductor, race, completed, runMode);
+        publish_race_state(raceBase, conductor, race, completed, runMode);
     }
     drain_race_cmds(raceBase, conductor, race);
 }
 
-void gt4_auto_race_post_step(char *conductor, unsigned step, int runMode)
+void gt4_auto_race_post_step(char *raceBase, char *conductor, char *race, unsigned step, int runMode)
 {
-    char *race = conductor ? *(char **)conductor : 0;
     if (!gt4_auto_active() || !conductor) return;
-    publish_race_state(conductor, race, step, runMode);
+    publish_race_state(raceBase, conductor, race, step, runMode);
     gt4_auto_race_gate_end(step);
 }
 

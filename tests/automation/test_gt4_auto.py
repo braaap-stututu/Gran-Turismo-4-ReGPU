@@ -94,6 +94,25 @@ class TestGT4AutoClient(unittest.TestCase):
                         {"addr": 0x2000, "text": "HiddenBtn", "visible": False, "enabled": True, "focused": False, "x": 0, "y": 0, "w": 10, "h": 10},
                     ],
                 }
+            if cmd == "get_logs":
+                return {
+                    "ok": True,
+                    "lines": ["[   0.1000] boot ok"],
+                    "entries": [{"seq": 7, "line": "[   0.1000] boot ok"}],
+                    "next_seq": 7,
+                }
+            if cmd == "get_events":
+                return {"ok": True, "events": [{"seq": 1, "tag": "page", "text": "TopRoot", "times": 1, "age_s": 0.2}], "next_seq": 1}
+            if cmd == "get_perf_stats":
+                return {"ok": True, "fps": 60.0, "phys_step_mean_us": 250.0}
+            if cmd == "get_camera":
+                return {"ok": True, "has_view": True, "eye": [1.0, 2.0, 3.0], "fov_deg": 55.0}
+            if cmd == "get_threads":
+                return {"ok": True, "current_tid": 1, "threads": [{"id": 1, "status_name": "run"}]}
+            if cmd == "get_input_state":
+                return {"ok": True, "pad": {"active": False, "mask": 0}, "mouse": {"active": False}, "wheel": {"active": False}}
+            if cmd == "get_history":
+                return {"ok": True, "count": 1, "frames": [{"race_step": 10, "cars": []}]}
             if cmd == "read_mem":
                 return {"ok": True, "data_base64": base64.b64encode(b"\x01\x02\x03\x04").decode("ascii")}
             if cmd == "fail_me":
@@ -120,6 +139,14 @@ class TestGT4AutoClient(unittest.TestCase):
             self.assertEqual(len(widgets), 1)
             self.assertEqual(widgets[0]["addr"], 0x1000)
             self.assertTrue(c.skip_countdown()["ok"])
+            lg = c.get_logs_since(since=0, filter="boot")
+            self.assertEqual(lg["next_seq"], 7)
+            self.assertEqual(c.get_events()["events"][0]["tag"], "page")
+            self.assertAlmostEqual(c.get_perf_stats()["fps"], 60.0)
+            self.assertAlmostEqual(c.get_camera()["fov_deg"], 55.0)
+            self.assertEqual(c.get_threads()["threads"][0]["status_name"], "run")
+            self.assertFalse(c.get_input_state()["pad"]["active"])
+            self.assertEqual(c.get_history()["count"], 1)
 
             self.assertEqual(c.read_mem(0x620000, 4), b"\x01\x02\x03\x04")
             with self.assertRaises(gt4_auto.GT4AutoError):

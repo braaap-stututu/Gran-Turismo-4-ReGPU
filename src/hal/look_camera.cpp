@@ -89,6 +89,12 @@ double Ease(int kind, unsigned serial, float t)
 // `serial` (0..1).
 extern "C" void GT4_GAME_ABI gt4_look_view(float* m, int kind, const float* pivot, unsigned serial, float t)
 {
+    struct NoteOnExit
+    {
+        const float* m;
+        int kind;
+        ~NoteOnExit() { host::AutomationNoteCameraView(m, kind); }
+    } note{ m, kind };
     if (host::AutomationCameraView(m))
         return;
     if (!gt4_look_camera())

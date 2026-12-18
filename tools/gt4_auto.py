@@ -207,8 +207,71 @@ class GT4Client:
     def set_speed(self, speed: float) -> Dict[str, Any]:
         return self.call("set_speed", speed=float(speed))
 
-    def get_logs(self, lines: int = 100) -> List[str]:
-        return list(self.call("get_logs", lines=int(lines)).get("lines", []))
+    def get_logs(
+        self,
+        lines: int = 100,
+        since: Optional[int] = None,
+        filter: Optional[str] = None,
+    ) -> List[str]:
+        res = self.get_logs_since(lines=lines, since=since or 0, filter=filter)
+        return list(res.get("lines", []))
+
+    def get_logs_since(
+        self,
+        since: int = 0,
+        lines: int = 200,
+        filter: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.call("get_logs", lines=int(lines), since=int(since), filter=filter)
+
+    def get_events(self, since: int = 0) -> Dict[str, Any]:
+        return self.call("get_events", since=int(since))
+
+    def get_perf_stats(self) -> Dict[str, Any]:
+        return self.call("get_perf_stats")
+
+    def get_camera(self) -> Dict[str, Any]:
+        return self.call("get_camera")
+
+    def get_threads(self) -> Dict[str, Any]:
+        return self.call("get_threads")
+
+    def get_input_state(self) -> Dict[str, Any]:
+        return self.call("get_input_state")
+
+    def start_recording(
+        self,
+        path: Optional[Union[str, Path]] = None,
+        every_n: int = 1,
+        max_frames: int = 0,
+        ring_capacity: int = 600,
+        clear_ring: bool = False,
+    ) -> Dict[str, Any]:
+        wire_path = to_wine_path(Path(path)) if path is not None else None
+        return self.call(
+            "start_recording",
+            path=wire_path,
+            every_n=int(every_n),
+            max_frames=int(max_frames),
+            ring_capacity=int(ring_capacity),
+            clear_ring=bool(clear_ring),
+        )
+
+    def stop_recording(self) -> Dict[str, Any]:
+        return self.call("stop_recording")
+
+    def get_history(
+        self,
+        last_n: int = 120,
+        since_step: int = 0,
+        compact: bool = True,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "get_history",
+            last_n=int(last_n),
+            since_step=int(since_step),
+            compact=bool(compact),
+        )
 
     def quit(self) -> None:
         try:
@@ -856,6 +919,44 @@ class GT4Instance:
     def log_path(self) -> Path:
         return self.work_dir / "gt4.log"
 
+    def collect_diagnostics(self, log_tail: int = 80, include_history: int = 30) -> Dict[str, Any]:
+        """Collect a rich diagnostic bundle (process exit, gt4.log tail, events, perf, threads, race, UI, camera)."""
+        bundle: Dict[str, Any] = {
+            "pid": self.proc.pid,
+            "returncode": self.proc.poll(),
+            "work_dir": str(self.work_dir),
+            "log_path": str(self.log_path),
+        }
+        if self.log_path.is_file():
+            try:
+                lines = self.log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                bundle["log_tail"] = lines[-log_tail:]
+            except OSError as exc:
+                bundle["log_error"] = str(exc)
+        if self.proc.poll() is None:
+            for name, fn in (
+                ("status", self.client.status),
+                ("perf", self.client.get_perf_stats),
+                ("events", self.client.get_events),
+                ("threads", self.client.get_threads),
+                ("input", self.client.get_input_state),
+                ("camera", self.client.get_camera),
+                ("race_state", self.client.get_race_state),
+                ("ui_state", self.client.get_ui_state),
+                ("history", lambda: self.client.get_history(last_n=include_history, compact=True)),
+            ):
+                try:
+                    bundle[name] = fn()
+                except Exception as exc:
+                    bundle[name] = {"error": str(exc)}
+        return bundle
+
+    def dump_diagnostics(self, out_path: Union[str, Path], **kwargs: Any) -> Path:
+        p = Path(out_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(self.collect_diagnostics(**kwargs), indent=2), encoding="utf-8")
+        return p
+
     def close(self) -> None:
         try:
             self.client.quit()
@@ -890,6 +991,12 @@ def _cli() -> int:
     sub.add_parser("status")
     sub.add_parser("race-state")
     sub.add_parser("ui-state")
+    sub.add_parser("perf")
+    sub.add_parser("camera")
+    sub.add_parser("events")
+    sub.add_parser("threads")
+    sub.add_parser("input-state")
+    sub.add_parser("history")
     sub.add_parser("pause")
     sub.add_parser("resume")
     sub.add_parser("quit")
@@ -942,6 +1049,18 @@ def _cli() -> int:
             print(json.dumps(c.get_race_state(), indent=2))
         elif args.cmd == "ui-state":
             print(json.dumps(c.get_ui_state(), indent=2))
+        elif args.cmd == "perf":
+            print(json.dumps(c.get_perf_stats(), indent=2))
+        elif args.cmd == "camera":
+            print(json.dumps(c.get_camera(), indent=2))
+        elif args.cmd == "events":
+            print(json.dumps(c.get_events(), indent=2))
+        elif args.cmd == "threads":
+            print(json.dumps(c.get_threads(), indent=2))
+        elif args.cmd == "input-state":
+            print(json.dumps(c.get_input_state(), indent=2))
+        elif args.cmd == "history":
+            print(json.dumps(c.get_history(), indent=2))
         elif args.cmd == "pause":
             print(json.dumps(c.pause(), indent=2))
         elif args.cmd == "resume":

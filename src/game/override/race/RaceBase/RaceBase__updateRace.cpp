@@ -27,7 +27,7 @@ extern "C" int gt4_phys_probe_begin(const void *conductor,unsigned frame); /* po
 extern "C" void gt4_phys_probe_mid(void *conductor);
 extern "C" void gt4_phys_probe_end(const void *conductor,unsigned frame);
 extern "C" void gt4_auto_race_pre_step(char *raceBase,char *conductor,char *race,unsigned step,int runMode);
-extern "C" void gt4_auto_race_post_step(char *conductor,unsigned step,int runMode);
+extern "C" void gt4_auto_race_post_step(char *raceBase,char *conductor,char *race,unsigned step,int runMode);
 static inline char *get(char *s,int off,int a) { R *e=(R *)(F(s,char *,0x64)+off); return e->fn(s+e->delta,a); }
 static inline bool exceeds(int n,int limit) { return n>limit; }
 extern "C" void RaceBase__updateRace(char *s) {
@@ -59,7 +59,7 @@ extern "C" void RaceBase__updateRace(char *s) {
   gt4_phys_time(1);
   }
   gt4_phys_trace(F(s,void *,0x70),gt4port_hfr_serial);
-  gt4_auto_race_post_step(F(s,char *,0x70),gt4port_hfr_serial,F(s,int,0xcc8));
+  gt4_auto_race_post_step(s,F(s,char *,0x70),race,gt4port_hfr_serial,F(s,int,0xcc8));
   gt4_telemetry_step(F(s,char *,0x70),gt4port_hfr_serial,F(s,int,0xcc8));
   gt4_presence_step(F(s,char *,0x70),F(s,char *,0x6C),gt4port_hfr_serial,F(s,int,0xcc8));
   if((unsigned)F(s,int,0xcc8)<2) gt4_pad_feel_step(F(s,void *,0x70)); /* port: driven, not a replay */

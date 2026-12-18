@@ -16,6 +16,7 @@ Exercises all autonomous agent capabilities against real compiled gt4pc.exe inst
 Usage:
   python3 tests/automation/test_e2e_automation.py [-v] [TestName...]
 """
+import json
 import math
 import sys
 import tempfile
@@ -90,12 +91,35 @@ class TestRaceAutomationE2E(unittest.TestCase):
         st = self.gt4.get_race_state()
         self.assertTrue(st["in_race"])
         self.assertEqual(st["car_count"], 3)
+        self.assertEqual(st.get("course_code"), "tsukuba")
         self.assertGreater(st["course_length"], 1800.0)
         self.assertLess(st["course_length"], 2300.0)
+        self.assertGreater(st.get("conductor_addr", 0), 0x00100000)
+        self.assertGreater(st.get("race_org_addr", 0), 0x00100000)
+        self.assertGreater(st.get("race_base_addr", 0), 0x00100000)
+        self.assertGreaterEqual(st.get("phys_div", 0), 1)
         for i, car in enumerate(st["cars"]):
             self.assertEqual(car["index"], i)
+            self.assertGreater(car.get("addr", 0), 0x00100000)
+            self.assertTrue(car.get("car_name"), f"car {i} missing car_name")
             self.assertEqual(len(car["pos"]), 3)
+            self.assertIn("hold_timer", car)
+            self.assertIn("auto_mode", car)
+            self.assertIn("throttle_effective", car)
+            self.assertIn("abs_level", car)
+            self.assertIn("tcs_level", car)
+            self.assertIn("v_long", car)
+            self.assertIn("rpm_idle", car)
             self.assertTrue(any(w["ground"] for w in car["wheels"]), f"car {i} has no wheel on ground")
+            for wh in car["wheels"]:
+                self.assertIn("spin_speed", wh)
+                self.assertIn("load", wh)
+                self.assertIn("fx", wh)
+
+        # Verify guest pointer readback works directly with read_mem()!
+        car0_addr = st["cars"][0]["addr"]
+        raw_speed = self.gt4.read_mem(car0_addr + 0x640, 4)
+        self.assertEqual(len(raw_speed), 4)
 
         png, w, h = self.gt4.screenshot()
         self.assertGreaterEqual(w, 320)
@@ -219,9 +243,67 @@ class TestRaceAutomationE2E(unittest.TestCase):
         x, y, z = c0["pos"]
         self.gt4.set_camera(eye=[x + 6.0, y + 8.0, z + 6.0], target=[x, y + 0.5, z], fov=55.0)
         time.sleep(0.15)
+        cam = self.gt4.get_camera()
+        self.assertTrue(cam.get("override_active"))
+        self.assertTrue(cam.get("has_view"))
+        self.assertTrue(cam.get("has_proj"))
+        self.assertAlmostEqual(cam["eye"][0], x + 6.0, delta=0.5)
+        self.assertAlmostEqual(cam["eye"][1], y + 8.0, delta=0.5)
+        self.assertAlmostEqual(cam["eye"][2], z + 6.0, delta=0.5)
+        self.assertAlmostEqual(cam["fov_deg"], 55.0, delta=1.5)
         png, w, h = self.gt4.screenshot()
         assert_non_black_png(png)
         self.gt4.clear_camera()
+
+        # Verify perf stats, structured events, kernel threads, lossless log cursor, input readback,
+        # in-process flight recorder (ring + JSONL), and GT4Instance.collect_diagnostics()!
+        perf = self.gt4.get_perf_stats()
+        self.assertGreater(perf["render_frames"], 0)
+        self.assertGreater(perf["phys_step_samples"], 0)
+        self.assertGreater(perf["phys_step_mean_us"], 0.0)
+        self.assertGreater(perf["output_width"], 0)
+        self.assertGreater(perf["last_prims"], 0)
+
+        evs = self.gt4.get_events()
+        self.assertGreater(evs["next_seq"], 0)
+        self.assertTrue(any(e["tag"] == "race" for e in evs["events"]), f"no 'race' event in {evs['events']}")
+
+        thr = self.gt4.get_threads()
+        self.assertGreater(len(thr["threads"]), 0)
+        self.assertGreater(thr["vsyncs"], 0)
+
+        lg1 = self.gt4.get_logs_since(since=0, lines=50, filter="race")
+        self.assertGreater(lg1["next_seq"], 0)
+        self.assertGreater(len(lg1["entries"]), 0)
+        lg2 = self.gt4.get_logs_since(since=lg1["next_seq"], lines=50)
+        self.assertTrue(all(e["seq"] > lg1["next_seq"] for e in lg2["entries"]))
+
+        inp = self.gt4.get_input_state()
+        self.assertIn("pad", inp)
+        self.assertIn("mouse", inp)
+        self.assertIn("wheel", inp)
+
+        # Flight recorder: in-memory ring + JSONL file streaming
+        rec_file = self.inst.work_dir / "trace.jsonl"
+        self.gt4.pause()
+        self.gt4.start_recording(path=rec_file, every_n=2, max_frames=20, ring_capacity=200, clear_ring=True)
+        self.gt4.step(20, include_state=False)
+        rec_stop = self.gt4.stop_recording()
+        self.assertGreaterEqual(rec_stop["frames_written"], 8)
+        self.assertTrue(rec_file.is_file())
+        rec_lines = [json.loads(line) for line in rec_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertGreaterEqual(len(rec_lines), 8)
+        self.assertEqual(rec_lines[0]["course_code"], "tsukuba")
+        hist = self.gt4.get_history(last_n=50, compact=True)
+        self.assertGreaterEqual(hist["count"], 18)
+        self.gt4.resume()
+
+        diag = self.inst.collect_diagnostics(log_tail=20, include_history=5)
+        self.assertIsNone(diag["returncode"])
+        self.assertIn("perf", diag)
+        self.assertIn("threads", diag)
+        self.assertIn("events", diag)
+        self.assertGreater(len(diag.get("log_tail", [])), 0)
 
         # Hot-switch to Autumn Ring Mini ("mini") without restarting gt4pc.exe!
         self.gt4.set_speed(4.0)
@@ -229,6 +311,7 @@ class TestRaceAutomationE2E(unittest.TestCase):
         self.gt4.set_speed(1.0)
         self.assertTrue(st2["in_race"])
         self.assertEqual(st2["car_count"], 2)
+        self.assertEqual(st2.get("course_code"), "mini")
         self.assertLess(st2["course_length"], 1600.0, f"expected Autumn Ring Mini (<1600m), got {st2['course_length']}")
 
 

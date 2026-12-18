@@ -149,6 +149,7 @@ std::vector<std::pair<uint32_t, uint32_t>> g_sifDone;
 uint32_t g_vsyncFlag = 0, g_vsyncCsr = 0;
 std::atomic<uint64_t> g_hsync{ 0 };
 std::atomic<uint64_t> g_vsyncs{ 0 };
+std::atomic<uint64_t> g_clockHoldCount{ 0 };
 uint64_t g_vblankHsync = 0; // g_hsync at the last VBLANK (g_k)
 std::chrono::steady_clock::time_point g_vblankAt{}; // and when it was due (g_k)
 HANDLE g_idleEvent = nullptr; // the CPU went idle or an interrupt is pending
@@ -457,8 +458,12 @@ DWORD WINAPI TimerThread(void*)
             const bool hold = g_clockWaits.load(std::memory_order_acquire) > 0 && now.QuadPart > since;
             if (hold)
                 held += now.QuadPart - std::max(lastNow, since);
-            if (hold && !holding && (++holds <= 5 || holds % 100 == 0))
-                Log("kernel: game clock held while the DMA side waits on the renderer (%u times, %.1f s)", holds, double(held) / double(freq.QuadPart));
+            if (hold && !holding)
+            {
+                g_clockHoldCount.fetch_add(1, std::memory_order_relaxed);
+                if (++holds <= 5 || holds % 100 == 0)
+                    Log("kernel: game clock held while the DMA side waits on the renderer (%u times, %.1f s)", holds, double(held) / double(freq.QuadPart));
+            }
             holding = hold;
             lastNow = now.QuadPart;
         }
@@ -1582,5 +1587,33 @@ void KernelDescribe()
         gt4s_describe_host(GetThreadId(t.host));
 #endif
     }
+}
+
+KernelSnapshot GetKernelSnapshot()
+{
+    KernelSnapshot s{};
+    s.vsyncs = g_vsyncs.load(std::memory_order_relaxed);
+    s.clockWaits = uint64_t(std::max(0, g_clockWaits.load(std::memory_order_relaxed)));
+    s.clockHolds = g_clockHoldCount.load(std::memory_order_relaxed);
+    s.dmacPending = DmacPending();
+    KLock lock;
+    s.currentTid = g_current;
+    s.intcMask = g_intcMask;
+    s.pendingIntc = g_pendingIntc;
+    s.semaCount = g_semas.size();
+    s.threads.reserve(g_threads.size());
+    for (const auto& [id, t] : g_threads)
+    {
+        ThreadSnapshot ts{};
+        ts.id = id;
+        ts.status = t.status;
+        ts.priority = t.priority;
+        ts.waitType = t.waitType;
+        ts.waitId = t.waitId;
+        ts.func = t.func;
+        ts.hostTid = t.host ? uint32_t(GetThreadId(t.host)) : 0u;
+        s.threads.push_back(ts);
+    }
+    return s;
 }
 }
