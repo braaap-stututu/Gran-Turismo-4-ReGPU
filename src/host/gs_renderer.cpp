@@ -20,6 +20,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -5656,6 +5657,112 @@ static void LiveryPick(const hal::GsFrame& f, const std::vector<size_t>& run, co
     else
         livery::EditorPicked(b[2] > 0 ? 3 : 4, b[0], b[1]);
 }
+// a 4x4 matrix's inverse (rows as k's: a point is [x y z 1] times it); false when it has none
+static bool Invert4(const float (*m)[4], double out[4][4])
+{
+    double a[4][8];
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 8; c++)
+            a[r][c] = c < 4 ? double(m[r][c]) : (c - 4 == r ? 1.0 : 0.0);
+    for (int c = 0; c < 4; c++)
+    {
+        int piv = c;
+        for (int r = c + 1; r < 4; r++)
+            if (std::fabs(a[r][c]) > std::fabs(a[piv][c]))
+                piv = r;
+        if (std::fabs(a[piv][c]) < 1e-30)
+            return false;
+        std::swap(a[c], a[piv]);
+        const double d = a[c][c];
+        for (int k = 0; k < 8; k++)
+            a[c][k] /= d;
+        for (int r = 0; r < 4; r++)
+            if (r != c)
+            {
+                const double x = a[r][c];
+                for (int k = 0; k < 8; k++)
+                    a[r][k] -= x * a[c][k];
+            }
+    }
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++)
+            out[r][c] = a[r][c + 4];
+    return true;
+}
+// Which car body is the player's: the one at the player's car's place in the world (telemetry, metres). The course's
+// shapes are drawn through the camera alone (and a scale): through the inverse of one of the most used of their
+// matrices, a body's middle comes out in the course's own units. GT4's courses use 500 to the metre, some pieces
+// metres themselves; a few scales are tried. -1: none within 1 m across the ground (or the player's place not known).
+// Each body's distance from it in `off` (a wet road's reflection of the car is as near as the car)
+static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<size_t, std::array<float, 3>>>& bodies, float& error, std::vector<float>& off)
+{
+    error = 1e30f;
+    off.assign(bodies.size(), 1e30f);
+    float pp[3];
+    if (bodies.empty() || !livery::PlayerPlace(pp))
+        return -1;
+    std::unordered_map<std::string, std::pair<int, size_t>> counts;
+    for (size_t k = 0; k < f.prims.size(); k++)
+        if (f.prims[k].type == native::kPrimShape && f.shapes[f.prims[k].v[2].rgba].light == 0)
+        {
+            auto& c = counts[std::string(reinterpret_cast<const char*>(f.shapes[f.prims[k].v[2].rgba].k), 64)];
+            if (!c.first++)
+                c.second = k;
+        }
+    std::vector<std::pair<int, size_t>> top;
+    for (const auto& [key, c] : counts)
+        top.push_back(c);
+    std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    // (the course matrix and scale are the ones that put some body nearest the player's place; every body is then
+    // measured through those: another matrix or scale could put another car there by chance)
+    int best = -1;
+    static const float kScales[] = { 500.0f, 1.0f, 1000.0f, 250.0f, 100.0f };
+    std::vector<std::array<double, 3>> found(bodies.size()), bestFound;
+    for (size_t i = 0; i < top.size() && i < 4; i++)
+    {
+        double inv[4][4];
+        if (!Invert4(f.shapes[f.prims[top[i].second].v[2].rgba].k, inv))
+            continue;
+        for (size_t b = 0; b < bodies.size(); b++)
+        {
+            const native::ShapeDraw& bs = f.shapes[f.prims[bodies[b].first].v[2].rgba];
+            const std::array<float, 3>& mid = bodies[b].second;
+            double clip[4], wp[4];
+            for (int c = 0; c < 4; c++)
+                clip[c] = bs.k[0][c] * mid[0] + bs.k[1][c] * mid[1] + bs.k[2][c] * mid[2] + bs.k[3][c];
+            for (int c = 0; c < 4; c++)
+                wp[c] = clip[0] * inv[0][c] + clip[1] * inv[1][c] + clip[2] * inv[2][c] + clip[3] * inv[3][c];
+            found[b] = { std::fabs(wp[3]) > 1e-12 ? wp[0] / wp[3] : 1e30, 0.0, std::fabs(wp[3]) > 1e-12 ? wp[2] / wp[3] : 1e30 };
+        }
+        // (the most used matrix and the usual scale first: the first that puts a body within 1 m of the place is taken)
+        for (const float s : kScales)
+        {
+            float e0 = 1e30f;
+            int b0 = -1;
+            for (size_t b = 0; b < bodies.size(); b++)
+            {
+                const double dx = found[b][0] / s - pp[0], dz = found[b][2] / s - pp[2];
+                const float e = float(std::sqrt(dx * dx + dz * dz)); // (across the ground: a reflection is below it)
+                if (e < e0)
+                    e0 = e, b0 = int(b);
+            }
+            if (e0 < error)
+                error = e0, best = b0;
+            if (e0 < 1.0f)
+            {
+                bestFound = found;
+                for (auto& p : bestFound)
+                    p[0] /= s, p[2] /= s;
+                break;
+            }
+        }
+        if (!bestFound.empty())
+            break;
+    }
+    for (size_t b = 0; b < bestFound.size(); b++)
+        off[b] = float(std::sqrt((bestFound[b][0] - pp[0]) * (bestFound[b][0] - pp[0]) + (bestFound[b][2] - pp[2]) * (bestFound[b][2] - pp[2])));
+    return error < 1.0f ? best : -1;
+}
 void LiveryBodies(const hal::GsFrame& f)
 {
     g_liveryBody.assign(f.shapes.size(), -1);
@@ -5664,9 +5771,9 @@ void LiveryBodies(const hal::GsFrame& f)
         return;
     static const int only = getenv("GT4_LIVERY_CAR") ? atoi(getenv("GT4_LIVERY_CAR")) : -1;
     const bool editing = livery::EditorOpen();
-    std::vector<size_t> run, nearRun;
-    float nearW = 1e30f, nearLo[3] = {}, nearHi[3] = {};
-    int bodies = 0;
+    struct Body { std::vector<size_t> run; float lo[3], hi[3], w; };
+    std::vector<Body> bodies;
+    std::vector<size_t> run;
     const auto close = [&] {
         if (run.size() >= 12)
         {
@@ -5678,7 +5785,7 @@ void LiveryBodies(const hal::GsFrame& f)
             }
             if (lit && reflected)
             {
-                float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+                Body b{ run, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0 };
                 for (const size_t k : run)
                 {
                     const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
@@ -5687,37 +5794,17 @@ void LiveryBodies(const hal::GsFrame& f)
                         float q[3];
                         ShapePoint(sd, n, q);
                         for (int c = 0; c < 3; c++)
-                            lo[c] = std::min(lo[c], q[c]), hi[c] = std::max(hi[c], q[c]);
+                            b.lo[c] = std::min(b.lo[c], q[c]), b.hi[c] = std::max(b.hi[c], q[c]);
                     }
                 }
                 // a car's shape: about as wide to the left as to the right, longer than wide, not much higher than wide
-                const float w = hi[0] - lo[0], h = hi[1] - lo[1], l = hi[2] - lo[2];
-                const bool carLike = w > 0 && std::fabs(hi[0] + lo[0]) < 0.1f * w && l > 1.3f * w && l < 4.0f * w && h < 1.3f * w;
-                const int body = carLike ? bodies++ : -1;
-                const float dims[3] = { w, h, l };
-                const int id = carLike ? livery::Match(dims) : -1;
-                // (the nearest car to the camera: its matrix's w at the body's middle)
-                const native::ShapeDraw& s0 = f.shapes[f.prims[run[0]].v[2].rgba];
-                const float mid[3] = { (lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f };
-                const float wm = s0.k[0][3] * mid[0] + s0.k[1][3] * mid[1] + s0.k[2][3] * mid[2] + s0.k[3][3];
-                if (carLike && editing && wm > 0 && wm < nearW)
-                    nearW = wm, nearRun = run, memcpy(nearLo, lo, sizeof lo), memcpy(nearHi, hi, sizeof hi);
-                if (id >= 0 && (only < 0 || only == body))
+                const float w = b.hi[0] - b.lo[0], h = b.hi[1] - b.lo[1], l = b.hi[2] - b.lo[2];
+                if (w > 0 && std::fabs(b.hi[0] + b.lo[0]) < 0.1f * w && l > 1.3f * w && l < 4.0f * w && h < 1.3f * w)
                 {
-                    const int32_t slot = int32_t(g_liveryBoxes.size() / 8);
-                    for (int c = 0; c < 3; c++)
-                        g_liveryBoxes.push_back(mid[c]);
-                    g_liveryBoxes.push_back(float(id));
-                    for (int c = 0; c < 3; c++)
-                        g_liveryBoxes.push_back((hi[c] - lo[c]) * 0.5f);
-                    g_liveryBoxes.push_back(0.0f);
-                    for (const size_t k : run)
-                    {
-                        const hal::GsPrim& p = f.prims[k];
-                        const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-                        if (sd.light != 6 && sd.light < 11 && !((p.prim >> 6) & 1)) // (the paint: no reflection layer, nothing blended)
-                            g_liveryBody[p.v[2].rgba] = slot;
-                    }
+                    // (how far from the camera: the matrix's w at the body's middle)
+                    const native::ShapeDraw& s0 = f.shapes[f.prims[run[0]].v[2].rgba];
+                    b.w = s0.k[0][3] * (b.lo[0] + b.hi[0]) * 0.5f + s0.k[1][3] * (b.lo[1] + b.hi[1]) * 0.5f + s0.k[2][3] * (b.lo[2] + b.hi[2]) * 0.5f + s0.k[3][3];
+                    bodies.push_back(std::move(b));
                 }
             }
         }
@@ -5733,13 +5820,67 @@ void LiveryBodies(const hal::GsFrame& f)
         run.push_back(k);
     }
     close();
-    if (editing && !nearRun.empty())
+    if (bodies.empty())
+        return;
+    // the player's car: by its place in the world; while the game gives none (the garage, the showroom), not known
+    std::vector<std::pair<size_t, std::array<float, 3>>> places;
+    for (const Body& b : bodies)
+        places.push_back({ b.run[0], { (b.lo[0] + b.hi[0]) * 0.5f, (b.lo[1] + b.hi[1]) * 0.5f, (b.lo[2] + b.hi[2]) * 0.5f } });
+    float error = 0;
+    float pp[3];
+    const bool placeKnown = livery::PlayerPlace(pp);
+    std::vector<float> off;
+    const int player = LiveryPlayerBody(f, places, error, off);
+    // GT4_LIVERY_LOG=1 (tests): which body is the player's, every 2 s
+    static const bool log = getenv("GT4_LIVERY_LOG") != nullptr;
+    static ULONGLONG logAt = 0;
+    if (log && GetTickCount64() - logAt > 2000)
     {
-        const float dims[3] = { nearHi[0] - nearLo[0], nearHi[1] - nearLo[1], nearHi[2] - nearLo[2] };
-        livery::EditorTarget(dims);
-        float u, v;
-        if (livery::EditorTakeClick(u, v))
-            LiveryPick(f, nearRun, nearLo, nearHi, u, v);
+        logAt = GetTickCount64();
+        Log("livery: %zu bodies, player's place %s, player's body %d (%.2f m off), nearest %d", bodies.size(), placeKnown ? "known" : "unknown", player, error,
+            int(std::min_element(bodies.begin(), bodies.end(), [](const Body& a, const Body& b) { return (a.w > 0 ? a.w : 1e30f) < (b.w > 0 ? b.w : 1e30f); }) - bodies.begin()));
+    }
+    for (size_t i = 0; i < bodies.size(); i++)
+    {
+        const Body& b = bodies[i];
+        const float dims[3] = { b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2] };
+        // a livery for the player's car alone goes on the body found to be the player's, or on any body of its size
+        // where the player's place is not known
+        const int id = livery::Match(dims, !placeKnown ? 2 : player >= 0 && off[i] < 1.0f ? 1 : 0);
+        if (id < 0 || (only >= 0 && only != int(i)))
+            continue;
+        const int32_t slot = int32_t(g_liveryBoxes.size() / 8);
+        for (int c = 0; c < 3; c++)
+            g_liveryBoxes.push_back((b.lo[c] + b.hi[c]) * 0.5f);
+        g_liveryBoxes.push_back(float(id));
+        for (int c = 0; c < 3; c++)
+            g_liveryBoxes.push_back((b.hi[c] - b.lo[c]) * 0.5f);
+        g_liveryBoxes.push_back(0.0f);
+        for (const size_t k : b.run)
+        {
+            const hal::GsPrim& p = f.prims[k];
+            const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+            if (sd.light != 6 && sd.light < 11 && !((p.prim >> 6) & 1)) // (the paint: no reflection layer, nothing blended)
+                g_liveryBody[p.v[2].rgba] = slot;
+        }
+    }
+    // the editor: the player's car, or where that is not known the one nearest the camera
+    if (editing)
+    {
+        int target = player;
+        if (target < 0 && !placeKnown)
+            for (size_t i = 0; i < bodies.size(); i++)
+                if (bodies[i].w > 0 && (target < 0 || bodies[i].w < bodies[size_t(target)].w))
+                    target = int(i);
+        if (target >= 0)
+        {
+            const Body& b = bodies[size_t(target)];
+            const float dims[3] = { b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2] };
+            livery::EditorTarget(dims);
+            float u, v;
+            if (livery::EditorTakeClick(u, v))
+                LiveryPick(f, b.run, b.lo, b.hi, u, v);
+        }
     }
 }
 

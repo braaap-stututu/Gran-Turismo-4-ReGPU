@@ -24,6 +24,7 @@
 #include <thread>
 
 #include "game/include/telemetry.h"
+#include "host/livery.h"
 #include "host/log.h"
 #include "host/settings.h"
 
@@ -158,12 +159,15 @@ extern "C" int GT4_GAME_ABI gt4_telemetry_on(void)
         std::thread(IdleLoop).detach();
         return true;
     }();
-    return on ? 1 : 0;
+    return on || livery::WantsCarName() ? 1 : 0; // (the livery finds the player's car by where it is: host/livery.h)
 }
 
 extern "C" void GT4_GAME_ABI gt4_telemetry_out(const Gt4Telemetry* tp)
 {
     const Gt4Telemetry& t = *tp;
+    livery::SetPlayerPlace(t.position);
+    if (!Target().ok)
+        return;
     std::lock_guard lock(g_lock);
     g_stepAt = GetTickCount64();
     State& s = g_st;

@@ -37,6 +37,7 @@ struct Livery
     std::wstring file;    // its path
     std::string name;
     float dims[3] = {};   // the body's box (GT4's units); 0: any car
+    bool mine = true;     // on the player's car alone (with a size)
     std::vector<Decal> decals;
     bool Sized() const { return dims[0] > 0 && dims[1] > 0 && dims[2] > 0; }
 };
@@ -60,7 +61,7 @@ std::string g_playerCar;
 
 // the editor
 bool g_open = false;
-int g_row = 1, g_decal = 0, g_editing = -1; // the row picked, the decal, the livery (g_liveries' index)
+int g_row = 2, g_decal = 0, g_editing = -1; // the row picked, the decal, the livery (g_liveries' index)
 float g_target[3] = {};
 bool g_targetSeen = false;
 bool g_clickWanted = false;
@@ -264,6 +265,12 @@ void LoadAll()
                 }
                 else if (w == "body")
                     sscanf(line + at, "%f %f %f", &l.dims[0], &l.dims[1], &l.dims[2]);
+                else if (w == "for")
+                {
+                    char who[16] = {};
+                    sscanf(line + at, "%15s", who);
+                    l.mine = strcmp(who, "all") != 0;
+                }
                 else if (w == "decal")
                 {
                     char pic[512] = {}, side[32] = {}, extra[32] = {};
@@ -326,7 +333,7 @@ void Save(Livery& l)
     fprintf(f, "# GT4 livery (src/host/livery.h). decal picture side u v size angle opacity [mirror]\n");
     fprintf(f, "car %s\n", l.name.c_str());
     if (l.Sized())
-        fprintf(f, "body %.0f %.0f %.0f\n", l.dims[0], l.dims[1], l.dims[2]);
+        fprintf(f, "body %.0f %.0f %.0f\nfor %s\n", l.dims[0], l.dims[1], l.dims[2], l.mine ? "mine" : "all");
     for (const Decal& d : l.decals)
         fprintf(f, "decal %s %s %.3f %.3f %.3f %.1f %.2f%s\n", d.picture.c_str(), kSides[d.side], d.u, d.v, d.size, d.angle, d.opacity, d.mirror ? " mirror" : "");
     fclose(f);
@@ -363,10 +370,15 @@ bool Off()
     return off;
 }
 
-int MatchLocked(const float dims[3], bool sizedOnly)
+int MatchLocked(const float dims[3], bool sizedOnly, int who = 2)
 {
+    // the player's car: its own livery by its name (a body's size changes a little with its level of detail)
+    if (who == 1 && !g_playerCar.empty())
+        for (size_t i = 0; i < g_liveries.size(); i++)
+            if (g_liveries[i].mine && g_liveries[i].name == g_playerCar)
+                return int(i);
     int best = -1, any = -1;
-    float bestErr = 0.04f;
+    float bestErr = 0.08f;
     for (size_t i = 0; i < g_liveries.size(); i++)
     {
         const Livery& l = g_liveries[i];
@@ -376,6 +388,8 @@ int MatchLocked(const float dims[3], bool sizedOnly)
                 any = int(i);
             continue;
         }
+        if (l.mine && who == 0)
+            continue;
         float err = 0;
         for (int c = 0; c < 3; c++)
             err = std::max(err, std::fabs(l.dims[c] - dims[c]) / std::max(dims[c], 1.0f));
@@ -432,10 +446,10 @@ bool On()
     return Blob(a, b) != nullptr;
 }
 
-int Match(const float dims[3])
+int Match(const float dims[3], int who)
 {
     std::lock_guard lock(g_m);
-    return MatchLocked(dims, false);
+    return MatchLocked(dims, false, who);
 }
 
 // --- the editor
@@ -463,7 +477,7 @@ void EditorTarget(const float dims[3])
         return;
     g_targetSeen = true;
     // the livery of the car in front of the camera, or a new one for it (written with its first decal)
-    const int found = MatchLocked(dims, true);
+    const int found = MatchLocked(dims, true, 1);
     if (found >= 0)
         g_editing = found;
     else
@@ -510,7 +524,7 @@ bool EditorTakeClick(float& u, float& v)
 
 namespace
 {
-enum Row { kCar, kDecal, kPicture, kSide, kU, kV, kSize, kAngle, kOpacity, kMirror, kAdd, kRemove, kRows };
+enum Row { kCar, kMine, kDecal, kPicture, kSide, kU, kV, kSize, kAngle, kOpacity, kMirror, kAdd, kRemove, kRows };
 }
 
 void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButtons, int wheel, bool shift)
@@ -601,6 +615,9 @@ void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButton
         if (d)
             d->mirror = !d->mirror, Changed();
         break;
+    case kMine:
+        l.mine = !l.mine, Changed();
+        break;
     case kAdd:
         if (pick)
         {
@@ -646,7 +663,9 @@ int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
     char v[64];
     if (max < kRows)
         return 0;
-    row("Car", l ? l->name.c_str() : (g_targetSeen ? "" : "no car in sight"));
+    row("Car", l ? l->name.c_str() : (g_targetSeen ? "" : "your car is not in sight"));
+    ChasePageRow& mine = row("On your car only (or all of this model)", "");
+    mine.check = true, mine.checked = l && l->mine;
     snprintf(v, sizeof v, l && !l->decals.empty() ? "%d of %zu" : "none yet", g_decal + 1, l ? l->decals.size() : size_t(0));
     row("Decal", v);
     row("Picture", d ? d->picture.c_str() : "click the car");
@@ -677,4 +696,22 @@ void SetPlayerCar(const char* name)
 }
 
 bool WantsCarName() { return !Off(); }
+
+namespace
+{
+std::mutex g_placeLock;
+float g_place[3] = {};
+ULONGLONG g_placeAt = 0;
+}
+void SetPlayerPlace(const float pos[3])
+{
+    std::lock_guard lock(g_placeLock);
+    memcpy(g_place, pos, sizeof g_place), g_placeAt = GetTickCount64();
+}
+bool PlayerPlace(float pos[3])
+{
+    std::lock_guard lock(g_placeLock);
+    memcpy(pos, g_place, sizeof g_place);
+    return g_placeAt && GetTickCount64() - g_placeAt < 1000;
+}
 } // namespace livery

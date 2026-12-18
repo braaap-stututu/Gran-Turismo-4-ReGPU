@@ -11,6 +11,8 @@
 //     car Ford Ka '01                      (its name: shown, not used to match)
 //     body 7520 5521 13735                 (the body's box in GT4's units, as the editor measured it;
 //                                           left out: the livery goes on every car without one of its own)
+//     for mine                             (mine: on the player's car alone, the default with a body line;
+//                                           all: on every car of that model)
 //     decal roundel7.png right 0 -0.35 0.5 0 1 mirror
 //
 //   decal picture side u v size angle opacity [mirror]
@@ -47,8 +49,9 @@ const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion);
 void Copy(uint8_t* dst, size_t from, size_t bytes);
 // Any decals to draw, or the editor open
 bool On();
-// The livery for a body of this size (GT4's units): its number, -1 none
-int Match(const float dims[3]);
+// The livery for a body (its size in GT4's units): its number, -1 none. who: 1 the player's car (its livery found by
+// the car's name first), 0 another car (liveries for all of a model only), 2 not known which is the player's (by size)
+int Match(const float dims[3], int who);
 
 // --- the editor (F4 in a race; it takes the pad's report while open, as the triple screen page does)
 bool EditorOpen();
@@ -56,7 +59,7 @@ void EditorToggle();
 // One pad report while open: the buttons held (report bits, set = pressed); the mouse's place on the picture
 // (0..1, or -1 when off it), its buttons (bit 0 left) and wheel notches (Shift: turning)
 void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButtons, int wheel, bool shift);
-// The renderer, each picture while the editor is open: the body nearest the camera (its size), and where the
+// The renderer, each picture while the editor is open: the player's car's body (its size), and where the
 // last click landed on it (side 0..4 as livery.txt's order left, right, top, front, back; u, v on that face)
 void EditorTarget(const float dims[3]);
 void EditorPicked(int side, float u, float v);
@@ -67,4 +70,8 @@ int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);
 // The player's car's name (the game's, while a race runs: discord.cpp's hook)
 void SetPlayerCar(const char* name);
 bool WantsCarName();
+// The player's car's place in GT4's world (metres, y up: telemetry.cpp's hook, each step of a race), and the last
+// one given in the last second (false: none)
+void SetPlayerPlace(const float pos[3]);
+bool PlayerPlace(float pos[3]);
 }
