@@ -709,6 +709,42 @@ const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion)
     return g_any || g_open ? g_blob.data() : nullptr;
 }
 
+bool HeadlightTint(int livery, float rgb[3])
+{
+    std::lock_guard lock(g_m);
+    if (livery < 0 || livery >= int(g_liveries.size()) || g_liveries[size_t(livery)].paintSlot < 0 || g_blob.size() != kBytes)
+        return false;
+    // (kept until the paint changes: the face is a quarter of a million pixels)
+    static uint64_t seenDirty = ~0ull;
+    static int seenLivery = -1;
+    static float tint[3];
+    static bool have = false;
+    static uint32_t seenVersion = 0;
+    if (seenLivery != livery || seenVersion != g_tableVersion || seenDirty != g_paintDirty)
+    {
+        seenLivery = livery, seenVersion = g_tableVersion, seenDirty = g_paintDirty;
+        const uint8_t* px = PaintFace(g_liveries[size_t(livery)].paintSlot, 1, 3); // (lights and trim, the front)
+        double sum[3] = {}, alpha = 0, painted = 0;
+        for (uint32_t i = 0; i < kPaintFaceBytes; i += 4)
+            if (const float a = float(px[i + 3]) / 255.0f; a > 0.02f)
+            {
+                for (int c = 0; c < 3; c++)
+                    sum[c] += px[i + c] * a;
+                alpha += a, painted++;
+            }
+        have = alpha > 4.0;
+        if (have)
+        {
+            const double hi = std::max({ sum[0], sum[1], sum[2], 1e-6 }), cover = std::min(1.0, alpha / painted);
+            for (int c = 0; c < 3; c++)
+                tint[c] = float(1.0 - cover + cover * sum[c] / hi);
+        }
+    }
+    if (have)
+        memcpy(rgb, tint, sizeof tint);
+    return have;
+}
+
 uint64_t TakePaintDirty()
 {
     std::lock_guard lock(g_m);

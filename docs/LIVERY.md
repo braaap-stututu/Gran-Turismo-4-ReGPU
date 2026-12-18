@@ -42,6 +42,13 @@ How the parts are told apart: glass is what the game draws see-through. GT4 draw
 everything else is lights and trim. `GT4_LIVERY_CLASSES=1` tints each kind (paint green, lights and trim red, glass
 blue, the reflection yellow), to check it on a car.
 
+### Coloured headlights
+
+Paint your headlights (Paint on: **Lights and trim**, on the front) and their light takes that colour: the glow GT4
+draws on the lamps at night and the flares they throw, on your car only. The colour is the paint's on the front lights,
+as strong as it is painted (a thin spray tints the light a little). GT4 does not light the road ahead with your
+headlights, so there is no beam on it to colour.
+
 ### Gloss
 
 Each decal has a **Gloss** row (`gloss=` in the file), and the paint one (**Paint gloss**, the number on the `paint`

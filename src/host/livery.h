@@ -65,6 +65,9 @@ void Copy(uint8_t* dst, size_t from, size_t bytes);
 // The paint faces changed since the last call: bit slot * 15 + kind * 5 + face (their bytes at kPaintOffset + that *
 // kPaintFaceBytes)
 uint64_t TakePaintDirty();
+// The colour the paint on a livery's front lights gives their light (its lights-and-trim paint on the front, by its
+// alpha; the brightest channel 1, mixed with white as thinly as it is painted): false when they are not painted
+bool HeadlightTint(int livery, float rgb[3]);
 // Any decals to draw, or the editor open
 bool On();
 // The livery for a body (its size in GT4's units): its number, -1 none. who: 1 the player's car (its livery found by

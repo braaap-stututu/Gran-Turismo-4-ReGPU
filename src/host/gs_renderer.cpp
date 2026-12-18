@@ -5665,6 +5665,9 @@ constexpr size_t kShapeBytes = 512; // a shape's constants in the picture's uplo
 // n-th body of a picture (0: the first drawn).
 std::vector<int32_t> g_liveryBody;  // by GsFrame::shapes' index: -1, or the body's number
 std::vector<uint8_t> g_liveryClass; // by GsFrame::shapes' index: what the shape is (LiveryClass)
+// The player's headlights' light in the colour painted on them (livery::HeadlightTint): the flare sprites (by prim) and GT4's
+// lamp glows (tint shapes, by GsFrame::shapes' index) at the front of the player's car, and the colour
+std::unordered_map<uint32_t, std::array<float, 3>> g_beamSprites, g_beamShapes;
 // A car body's shape's texture, for the livery: its mean colour and how busy it is (the mean change from a texel to the
 // next, in RGB summed): kept by the texture's hash. Untextured: none (busy 0, colour -1).
 struct TexLook { float rgb[3] = { -1, -1, -1 }; float busy = 0; };
@@ -5862,12 +5865,42 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
     // (the course matrix and scale are the ones that put some body nearest the player's place; every body is then
     // measured through those: another matrix or scale could put another car there by chance)
     int best = -1;
-    static const float kScales[] = { 500.0f, 1.0f, 1000.0f, 250.0f, 100.0f };
+    // (the scale that last found the player first: one that only now and then puts some other car there, with the player's
+    // own car not drawn (the bumper and cockpit views), would take it for the player's)
+    static float lastScale = 500.0f;
+    float kScales[] = { lastScale, 500.0f, 1.0f, 1000.0f, 250.0f, 100.0f };
     std::vector<std::array<double, 3>> found(bodies.size()), bestFound;
     for (size_t i = 0; i < top.size() && i < 4; i++)
     {
         double inv[4][4];
         if (!Invert4(f.shapes[f.prims[top[i].second].v[2].rgba].k, inv))
+            continue;
+        // (the camera alone, if the course's shapes were drawn through it as the cars are: then each car's matrix through its
+        // inverse is a car's place in the world, a turn and a move at one scale, with nothing of a perspective left; through
+        // another (the mirror's view, a piece of the course placed on its own) the cars come out in a row)
+        bool camera = true;
+        for (size_t b = 0; b < bodies.size() && camera; b++)
+        {
+            const native::ShapeDraw& bs = f.shapes[f.prims[bodies[b].first].v[2].rgba];
+            double w[4][4];
+            for (int r = 0; r < 4; r++)
+                for (int c = 0; c < 4; c++)
+                    w[r][c] = bs.k[r][0] * inv[0][c] + bs.k[r][1] * inv[1][c] + bs.k[r][2] * inv[2][c] + bs.k[r][3] * inv[3][c];
+            if (std::fabs(w[3][3]) < 1e-12)
+            {
+                camera = false;
+                break;
+            }
+            double lo = 1e300, hi = 0, persp = 0;
+            for (int r = 0; r < 3; r++)
+            {
+                const double n = std::sqrt(w[r][0] * w[r][0] + w[r][1] * w[r][1] + w[r][2] * w[r][2]) / std::fabs(w[3][3]);
+                lo = std::min(lo, n), hi = std::max(hi, n), persp = std::max(persp, std::fabs(w[r][3] / w[3][3]));
+            }
+            // (one scale within 5 %; the perspective over a car's length (4 m at 4096 to the metre) under 1 %)
+            camera = lo > 0 && hi / lo < 1.05 && persp * 16384.0 < 0.01;
+        }
+        if (!camera)
             continue;
         for (size_t b = 0; b < bodies.size(); b++)
         {
@@ -5878,7 +5911,7 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
                 clip[c] = bs.k[0][c] * mid[0] + bs.k[1][c] * mid[1] + bs.k[2][c] * mid[2] + bs.k[3][c];
             for (int c = 0; c < 4; c++)
                 wp[c] = clip[0] * inv[0][c] + clip[1] * inv[1][c] + clip[2] * inv[2][c] + clip[3] * inv[3][c];
-            found[b] = { std::fabs(wp[3]) > 1e-12 ? wp[0] / wp[3] : 1e30, 0.0, std::fabs(wp[3]) > 1e-12 ? wp[2] / wp[3] : 1e30 };
+            found[b] = { std::fabs(wp[3]) > 1e-12 ? wp[0] / wp[3] : 1e30, std::fabs(wp[3]) > 1e-12 ? wp[1] / wp[3] : 1e30, std::fabs(wp[3]) > 1e-12 ? wp[2] / wp[3] : 1e30 };
         }
         // (the most used matrix and the usual scale first: the first that puts a body within 1 m of the place is taken)
         for (const float s : kScales)
@@ -5887,9 +5920,10 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
             int b0 = -1;
             for (size_t b = 0; b < bodies.size(); b++)
             {
-                const double dx = found[b][0] / s - pp[0], dz = found[b][2] / s - pp[2];
-                const float e = float(std::sqrt(dx * dx + dz * dz)); // (across the ground: a reflection is below it)
-                if (e < e0)
+                // across the ground within 1 m, and in height within 2.5 m (a wet road's reflection is a little below)
+                const double dx = found[b][0] / s - pp[0], dz = found[b][2] / s - pp[2], dy = found[b][1] / s - pp[1];
+                const float e = float(std::sqrt(dx * dx + dz * dz));
+                if (e < e0 && std::fabs(dy) < 2.5)
                     e0 = e, b0 = int(b);
             }
             if (e0 < error)
@@ -5898,15 +5932,28 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
             {
                 bestFound = found;
                 for (auto& p : bestFound)
-                    p[0] /= s, p[2] /= s;
+                    p[0] /= s, p[1] /= s, p[2] /= s;
+                lastScale = s;
                 break;
             }
         }
         if (!bestFound.empty())
             break;
     }
+    if (static const bool log = getenv("GT4_LIVERY_LOG") != nullptr; log)
+    {
+        static ULONGLONG at = 0;
+        if (GetTickCount64() - at > 2000)
+        {
+            at = GetTickCount64();
+            Log("livery place: player %.2f %.2f %.2f, scale %.0f", pp[0], pp[1], pp[2], double(lastScale));
+            for (size_t b = 0; b < bestFound.size(); b++)
+                Log("livery place:   body %zu at %.2f %.2f %.2f (first prim %zu)", b, bestFound[b][0], bestFound[b][1], bestFound[b][2], bodies[b].first);
+        }
+    }
     for (size_t b = 0; b < bestFound.size(); b++)
-        off[b] = float(std::sqrt((bestFound[b][0] - pp[0]) * (bestFound[b][0] - pp[0]) + (bestFound[b][2] - pp[2]) * (bestFound[b][2] - pp[2])));
+        off[b] = std::fabs(bestFound[b][1] - pp[1]) < 2.5 ? float(std::sqrt((bestFound[b][0] - pp[0]) * (bestFound[b][0] - pp[0]) + (bestFound[b][2] - pp[2]) * (bestFound[b][2] - pp[2])))
+                                                       : 1e30f;
     return error < 1.0f ? best : -1;
 }
 void LiveryBodies(const hal::GsFrame& f)
@@ -5972,6 +6019,30 @@ void LiveryBodies(const hal::GsFrame& f)
         run.push_back(k);
     }
     close();
+    // GT4_BEAM_LOG=1 (tests): a picture's shapes that are no body's, by lighting kind, every 3 s (the headlights' beams)
+    if (static const bool beams = getenv("GT4_BEAM_LOG") != nullptr; beams)
+    {
+        static ULONGLONG at = 0;
+        if (GetTickCount64() - at > 3000)
+        {
+            at = GetTickCount64();
+            for (size_t k = 0; k < f.prims.size(); k++)
+            {
+                const hal::GsPrim& p = f.prims[k];
+                if (p.type != native::kPrimShape)
+                    continue;
+                const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+                if (sd.light != 7 && sd.light != 8 && sd.light != 10 && sd.light != 5 && sd.light != 14)
+                    continue;
+                bool inBody = false;
+                for (const Body& b : bodies)
+                    inBody |= memcmp(f.shapes[f.prims[b.run[0]].v[2].rgba].k, sd.k, 64) == 0;
+                LiveryTexLook(f, p); // (GT4_LIVERY_DUMP: its texture's picture too)
+                Log("beam log: prim %zu light %u pre %u verts %u alpha %llx tex0 %llx prim %x zw %d inBody %d box %.0f %.0f .. %.0f %.0f", k, sd.light, sd.pre, sd.verts,
+                    (unsigned long long)p.alpha, (unsigned long long)p.tex0, p.prim, int(!((p.zbuf >> 32) & 1)), int(inBody), sd.box[0], sd.box[1], sd.box[2], sd.box[3]);
+            }
+        }
+    }
     if (bodies.empty())
         return;
     // the player's car: by its place in the world; while the game gives none (the garage, the showroom), not known
@@ -5983,6 +6054,7 @@ void LiveryBodies(const hal::GsFrame& f)
     const bool placeKnown = livery::PlayerPlace(pp);
     std::vector<float> off;
     const int player = LiveryPlayerBody(f, places, error, off);
+    int playerLivery = -1;
     // GT4_LIVERY_LOG=1 (tests): which body is the player's, every 2 s
     static const bool log = getenv("GT4_LIVERY_LOG") != nullptr;
     static ULONGLONG logAt = 0;
@@ -5992,8 +6064,8 @@ void LiveryBodies(const hal::GsFrame& f)
         Log("livery: %zu bodies, player's place %s, player's body %d (%.2f m off), nearest %d", bodies.size(), placeKnown ? "known" : "unknown", player, error,
             int(std::min_element(bodies.begin(), bodies.end(), [](const Body& a, const Body& b) { return (a.w > 0 ? a.w : 1e30f) < (b.w > 0 ? b.w : 1e30f); }) - bodies.begin()));
         for (const Body& b : bodies)
-            Log("livery:   body %.2f x %.2f x %.2f m (%zu shapes, first light %u)", (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre,
-                (b.hi[2] - b.lo[2]) * b.metre, b.run.size(), f.shapes[f.prims[b.run[0]].v[2].rgba].light);
+            Log("livery:   body %.2f x %.2f x %.2f m (%zu shapes, first light %u, w %.1f)", (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre,
+                (b.hi[2] - b.lo[2]) * b.metre, b.run.size(), f.shapes[f.prims[b.run[0]].v[2].rgba].light, b.w);
     }
     for (size_t i = 0; i < bodies.size(); i++)
     {
@@ -6002,6 +6074,8 @@ void LiveryBodies(const hal::GsFrame& f)
         // a livery for the player's car alone goes on the body found to be the player's in a race; elsewhere on a body of
         // its size on the screens that show the player's own cars (not a dealer's: livery.cpp)
         const int id = livery::Match(dims, !placeKnown ? 2 : player >= 0 && off[i] < 1.0f ? 1 : 0);
+        if (int(i) == player)
+            playerLivery = id;
         if (id < 0 || (only >= 0 && only != int(i)))
             continue;
         const int32_t slot = int32_t(g_liveryBoxes.size() / 8);
@@ -6095,6 +6169,54 @@ void LiveryBodies(const hal::GsFrame& f)
             }
         }
     }
+    // the player's headlights in the colour painted on them: the front fifth of the body's box on the picture (with room
+    // round it), and in it the additive flare sprites' middles and GT4's lamp glows (tint shapes outside any body)
+    g_beamSprites.clear(), g_beamShapes.clear();
+    float tint[3];
+    if (player >= 0 && playerLivery >= 0 && livery::HeadlightTint(playerLivery, tint))
+    {
+        const Body& b = bodies[size_t(player)];
+        const hal::GsPrim& p0 = f.prims[b.run[0]];
+        const native::ShapeDraw& s0 = f.shapes[p0.v[2].rgba];
+        const float ox = float(int32_t(p0.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p0.xyoffset >> 32) & 0xFFFF)) / 16.0f;
+        float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
+        bool seen = false;
+        for (int corner = 0; corner < 8; corner++)
+        {
+            const float q[3] = { corner & 1 ? b.hi[0] : b.lo[0], corner & 2 ? b.hi[1] : b.lo[1], b.lo[2] + (corner & 4 ? 0.2f : 0.0f) * (b.hi[2] - b.lo[2]) };
+            const auto row = [&](int c) { return s0.k[0][c] * q[0] + s0.k[1][c] * q[1] + s0.k[2][c] * q[2] + s0.k[3][c]; };
+            const float w = row(3);
+            if (w <= 0.01f)
+                continue;
+            const float gx = row(0) / w * s0.k[4][0] + s0.k[5][0] - ox, gy = row(1) / w * s0.k[4][1] + s0.k[5][1] - oy;
+            lo[0] = std::min(lo[0], gx), hi[0] = std::max(hi[0], gx), lo[1] = std::min(lo[1], gy), hi[1] = std::max(hi[1], gy), seen = true;
+        }
+        if (seen)
+        {
+            const float room = 0.5f * std::max(hi[0] - lo[0], hi[1] - lo[1]);
+            lo[0] -= room, lo[1] -= room, hi[0] += room, hi[1] += room;
+            const std::array<float, 3> colour = { tint[0], tint[1], tint[2] };
+            for (size_t k = 0; k < f.prims.size(); k++)
+            {
+                const hal::GsPrim& p = f.prims[k];
+                const bool additive = ((p.prim >> 6) & 1) && ((p.alpha >> 2) & 3) == 2 && ((p.alpha >> 6) & 3) == 1; // ((Cs - 0) * x + Cd)
+                if (p.type == 6 && additive)
+                {
+                    const float cx = (p.v[0].x + p.v[1].x) * 0.5f, cy = (p.v[0].y + p.v[1].y) * 0.5f;
+                    if (cx >= lo[0] && cx <= hi[0] && cy >= lo[1] && cy <= hi[1])
+                        g_beamSprites[uint32_t(k)] = colour;
+                }
+                else if (p.type == native::kPrimShape && f.shapes[p.v[2].rgba].light == 7 && g_liveryBody[p.v[2].rgba] < 0)
+                {
+                    const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+                    const float px = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, py = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
+                    const float cx = (sd.box[0] + sd.box[2]) * 0.5f - px, cy = (sd.box[1] + sd.box[3]) * 0.5f - py;
+                    if (cx >= lo[0] && cx <= hi[0] && cy >= lo[1] && cy <= hi[1])
+                        g_beamShapes[p.v[2].rgba] = colour;
+                }
+            }
+        }
+    }
     // the editor: the player's car, or where that is not known the one nearest the camera
     if (editing)
     {
@@ -6145,6 +6267,12 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     const size_t lights = s.light >= 11 ? 16 : 9; // (the routines with eight lights)
     memcpy(k[7], s.k[7], lights * 16);
     static_assert(sizeof k <= kShapeBytes);
+    // the player's headlights' glow in the colour painted on them: the tint's scale, limit and offset (rows 7-9) times it
+    if (s.light == 7 && !g_beamShapes.empty())
+        if (const auto it = g_beamShapes.find(index); it != g_beamShapes.end())
+            for (int r = 7; r <= 9; r++)
+                for (int c = 0; c < 3; c++)
+                    k[r][c] *= it->second[size_t(c)];
     if (body >= 0) // (the livery: the body's box in rows 23 and 24, after the most lighting constants there are)
     {
         memcpy(k[23], &g_liveryBoxes[size_t(body) * 8], 32);
@@ -9374,7 +9502,23 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 if (jb.at == kShapeJob)
                     BakeShape(f, p, f.shapes[p.v[2].rgba], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.v[2].rgba) * kShapeBytes));
                 else
+                {
                     PrimVertices(f, p, g_vertexRuns[jb.run], vb + jb.at);
+                    // the player's headlights' flares in the colour painted on them (a sprite's vertices up to the next job's)
+                    if (!g_beamSprites.empty())
+                        if (const auto it = g_beamSprites.find(jb.prim); it != g_beamSprites.end())
+                        {
+                            uint32_t end = jb.at + 6;
+                            for (size_t y = x + 1; y < g_vertexJobs.size(); y++)
+                                if (g_vertexJobs[y].at != kShapeJob)
+                                {
+                                    end = g_vertexJobs[y].at;
+                                    break;
+                                }
+                            for (uint32_t v = jb.at; v < end && v < jb.at + 6; v++)
+                                vb[v].r *= it->second[0], vb[v].g *= it->second[1], vb[v].b *= it->second[2];
+                        }
+                }
             }
         };
         if (g_vertexJobs.size() < 600)
