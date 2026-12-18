@@ -70,8 +70,8 @@ const std::vector<Page>& Pages()
                 [](double v) { S().fullscreen = v != 0; PresenterSetFullscreen(v != 0); },
                 { { "Fullscreen", 1, "true" }, { "Windowed", 0, "false" } } },
               { "Resolution", "Drawing resolution. The game must be restarted to apply it.", "render_scale",
-                [] { return g_scale > 0 ? g_scale : double(S().renderScale); }, nullptr,
-                { { "1x (PS2)", 1, "1" }, { "2x (896p)", 2, "2" }, { "3x (1344p)", 3, "3" }, { "4x (1792p)", 4, "4" }, { "5x (2240p)", 5, "5" }, { "6x (2688p)", 6, "6" } } },
+                [] { return g_scale >= 0 ? g_scale : S().renderScale > 0 ? std::max(1.0, double(S().renderScale)) : 0.0; }, nullptr, // (a hand-set 0.25-0.5 shows 1x, not Native)
+                { { "Native", 0, "native" }, { "1x (PS2)", 1, "1" }, { "2x (896p)", 2, "2" }, { "3x (1344p)", 3, "3" }, { "4x (1792p)", 4, "4" }, { "5x (2240p)", 5, "5" }, { "6x (2688p)", 6, "6" } } },
               { "Aspect ratio", "The shape of the picture.", "aspect", [] { return double(S().aspect); }, [](double v) { S().aspect = AspectMode(int(v)); },
                 { { "Fill the screen", double(AspectMode::Native), "native" }, { "16:9", double(AspectMode::Wide), "16:9" }, { "4:3", double(AspectMode::Classic), "4:3" } } },
               { "Ultrawide races", "On a display wider than 16:9, races fill the whole screen.", "ultrawide", [] { return double(S().ultrawide); },
