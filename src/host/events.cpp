@@ -1,3 +1,4 @@
+#include "host/livery.h"
 #include "hal/game_abi.h"
 #include "events.h"
 
@@ -63,6 +64,8 @@ void Event(const char* tag, const char* fmt, ...)
     g_writing.clear(std::memory_order_release);
     Log("event: %s: %s", tag, text);
     PresenceNote(tag, text);
+    if (!strcmp(tag, "page"))
+        livery::NotePage(text);
 }
 
 void EventsDump()

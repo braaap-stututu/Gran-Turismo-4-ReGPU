@@ -277,6 +277,8 @@ uint16_t WheelButtons()
     static int tapBit = -1;
     static double phaseEnd = 0;   // the press, then the release, end here
     static bool pressing = false;
+    if (livery::EditorOpen()) // (the wheel sizes and turns the livery's decal then: LiveryInput)
+        return 0;
     for (int axis = 0; axis < 2; axis++)
         pending[axis] = std::clamp(pending[axis] + PresenterTakeWheel(axis == 1), -8, 8); // a fast spin is not a long scroll
     const double now = ScriptNow();

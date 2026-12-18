@@ -136,3 +136,34 @@ void gt4_presence_step(char *conductor, char *race, unsigned step, int runMode)
     }
     gt4_presence_race(course, car, label, runMode, rank, count, lap, I(race, 0));
 }
+
+/* The riding car's name, for the livery (src/host/livery.h: a livery for the player's car goes on it in the menus as in
+   races). The game data (D_00622F4C, as the direct race hook has it) holds at +0x348 (func_0043A528) the object with the garage at +0xB8E8 (func_0043ACC0):
+   1000 records of 0x20 bytes from +8, the riding one's index at +0x81C8 (-1: none), its full record at +0x7D08
+   (MGarage get_riding_car). The car's 64-bit id is looked up in CAR_NAME as gt4_presence_step does. Run as each menu
+   page starts (title_quit.c). */
+extern char *D_00622F4C;
+extern void gt4_dbg(const char *, ...);
+extern void gt4_livery_riding_car(const char *name);
+extern int gt4_livery_wanted(void);
+void gt4_riding_car_note(void)
+{
+    static int told;
+    const char *garage, *rec;
+    int idx, row[16];
+    long long id;
+    if (!gt4_livery_wanted() || !D_00622F4C)
+        return;
+    garage = D_00622F4C + 0x348 + 0xB8E8;
+    idx = I(garage, 0x81C8);
+    if (idx < 0 || idx >= 1000)
+        return;
+    rec = garage + 8 + idx * 0x20;
+    id = *(const long long *)rec; /* (the record's first 8 bytes: the car's id) */
+    if (id <= 0 || !SPEC_DATABASE__DatabaseStorage__getRow_2(D_006235A8, (int)id, 0x27, row))
+        return;
+    if (!told) /* (the rest of the record, once: what else tells a car from another of its model) */
+        told = 1, gt4_dbg("livery: riding car record %08X %08X %08X %08X %08X %08X %08X %08X", I(rec, 0), I(rec, 4), I(rec, 8), I(rec, 12),
+                          I(rec, 16), I(rec, 20), I(rec, 24), I(rec, 28));
+    gt4_livery_riding_car(func_00449CD8(I(D_006235A8, 0x1E4), row[0]));
+}

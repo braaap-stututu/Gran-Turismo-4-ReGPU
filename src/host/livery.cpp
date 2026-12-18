@@ -1,4 +1,5 @@
 // Liveries: decals projected onto the cars' bodies, and their editor (see livery.h).
+#include "hal/game_abi.h"
 #include "host/livery.h"
 
 #include <windows.h>
@@ -58,6 +59,7 @@ uint32_t g_tableVersion = 0, g_atlasVersion = 0;
 bool g_any = false;
 ULONGLONG g_checked = 0;
 std::string g_playerCar;
+std::string g_ridingCar; // (the menus' player's car)
 
 // the editor
 bool g_open = false;
@@ -264,7 +266,12 @@ void LoadAll()
                     l.name = rest;
                 }
                 else if (w == "body")
+                {
                     sscanf(line + at, "%f %f %f", &l.dims[0], &l.dims[1], &l.dims[2]);
+                    if (l.dims[2] > 100.0f) // (a first version's file: GT4's units)
+                        for (float& d : l.dims)
+                            d /= kUnitsPerMetre;
+                }
                 else if (w == "for")
                 {
                     char who[16] = {};
@@ -333,7 +340,7 @@ void Save(Livery& l)
     fprintf(f, "# GT4 livery (src/host/livery.h). decal picture side u v size angle opacity [mirror]\n");
     fprintf(f, "car %s\n", l.name.c_str());
     if (l.Sized())
-        fprintf(f, "body %.0f %.0f %.0f\nfor %s\n", l.dims[0], l.dims[1], l.dims[2], l.mine ? "mine" : "all");
+        fprintf(f, "body %.3f %.3f %.3f\nfor %s\n", l.dims[0], l.dims[1], l.dims[2], l.mine ? "mine" : "all");
     for (const Decal& d : l.decals)
         fprintf(f, "decal %s %s %.3f %.3f %.3f %.1f %.2f%s\n", d.picture.c_str(), kSides[d.side], d.u, d.v, d.size, d.angle, d.opacity, d.mirror ? " mirror" : "");
     fclose(f);
@@ -364,18 +371,48 @@ bool FilesChanged()
     return false;
 }
 
+// The menu page (events.cpp's notes): whether it shows the player's own cars (not a dealer's, a prize's or the
+// Arcade's choice)
+std::string g_page;
+bool OwnCarsShown()
+{
+    static const char* const kOthers[] = { "NationRoot", "DealerRoot", "BuyCarRoot", "UsedCarRoot", "PrizeRoot", "CarRoot", "MakerRoot",
+                                           "MissionRoot", "LicenseRoot", "LicenseDetailRoot" };
+    for (const char* o : kOthers)
+        if (g_page == o)
+            return false;
+    return true;
+}
+
 bool Off()
 {
     static const bool off = getenv("GT4_LIVERY") && atoi(getenv("GT4_LIVERY")) == 0;
     return off;
 }
 
+// how far apart two bodies' sizes are: the largest share of the three
+float SizeOff(const float a[3], const float b[3])
+{
+    float err = 0;
+    for (int c = 0; c < 3; c++)
+        err = std::max(err, std::fabs(a[c] - b[c]) / std::max(b[c], 0.1f));
+    return err;
+}
+
+// who: 1 the player's car in a race, 0 another car in a race, 2 no race (a menu's car)
 int MatchLocked(const float dims[3], bool sizedOnly, int who = 2)
 {
-    // the player's car: its own livery by its name (a body's size changes a little with its level of detail)
+    // in a race, the player's car: its own livery by its name (a body's size changes a little with its level of detail)
     if (who == 1 && !g_playerCar.empty())
         for (size_t i = 0; i < g_liveries.size(); i++)
             if (g_liveries[i].mine && g_liveries[i].name == g_playerCar)
+                return int(i);
+    // on the screens of the player's own cars, the riding car (its name from the garage): its livery on a body of about
+    // its size (the menus' models are drawn otherwise than a race's, and another of the player's cars may be shown)
+    const bool own = who == 2 && OwnCarsShown();
+    if (own && !g_ridingCar.empty())
+        for (size_t i = 0; i < g_liveries.size(); i++)
+            if (g_liveries[i].mine && g_liveries[i].name == g_ridingCar && (!g_liveries[i].Sized() || SizeOff(g_liveries[i].dims, dims) < 0.15f))
                 return int(i);
     int best = -1, any = -1;
     float bestErr = 0.08f;
@@ -388,11 +425,11 @@ int MatchLocked(const float dims[3], bool sizedOnly, int who = 2)
                 any = int(i);
             continue;
         }
-        if (l.mine && who == 0)
+        // (a livery for the player's car alone, by size: a race's player's car whose name has none, or a menu's car
+        // where the riding car is not known)
+        if (l.mine && !(who == 1 || (own && g_ridingCar.empty())))
             continue;
-        float err = 0;
-        for (int c = 0; c < 3; c++)
-            err = std::max(err, std::fabs(l.dims[c] - dims[c]) / std::max(dims[c], 1.0f));
+        const float err = SizeOff(l.dims, dims);
         if (err < bestErr)
             bestErr = err, best = int(i);
     }
@@ -469,7 +506,7 @@ void EditorToggle()
     Log("livery: editor %s", g_open ? "opened" : "closed");
 }
 
-void EditorTarget(const float dims[3])
+void EditorTarget(const float dims[3], bool race)
 {
     std::lock_guard lock(g_m);
     memcpy(g_target, dims, sizeof g_target);
@@ -477,13 +514,15 @@ void EditorTarget(const float dims[3])
         return;
     g_targetSeen = true;
     // the livery of the car in front of the camera, or a new one for it (written with its first decal)
-    const int found = MatchLocked(dims, true, 1);
+    // (in a race the car's name is the race's, in the menus the riding car's)
+    const std::string& car = race ? g_playerCar : g_ridingCar;
+    const int found = MatchLocked(dims, true, race ? 1 : 2);
     if (found >= 0)
         g_editing = found;
     else
     {
         Livery l;
-        l.name = g_playerCar.empty() ? "My car" : g_playerCar;
+        l.name = car.empty() ? "My car" : car;
         memcpy(l.dims, dims, sizeof l.dims);
         g_liveries.push_back(l);
         g_editing = int(g_liveries.size()) - 1;
@@ -687,6 +726,20 @@ int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
     return n;
 }
 
+void SetRidingCar(const char* name)
+{
+    if (!name)
+        return;
+    std::string n = name;
+    for (char& c : n)
+        if (c == '`')
+            c = '\''; // (GT4 writes an apostrophe as a backquote)
+    std::lock_guard lock(g_m);
+    if (n != g_ridingCar)
+        Log("livery: riding car %s", n.c_str());
+    g_ridingCar = n;
+}
+
 void SetPlayerCar(const char* name)
 {
     if (!name)
@@ -696,6 +749,17 @@ void SetPlayerCar(const char* name)
 }
 
 bool WantsCarName() { return !Off(); }
+
+void NotePage(const char* page)
+{
+    if (!page)
+        return;
+    const std::string p = page;
+    if (p.find("Dialog") != std::string::npos || p.find("Popup") != std::string::npos || p == "LoadRoot" || p == "MovieRoot")
+        return;
+    std::lock_guard lock(g_m);
+    g_page = p;
+}
 
 namespace
 {
@@ -715,3 +779,7 @@ bool PlayerPlace(float pos[3])
     return g_placeAt && GetTickCount64() - g_placeAt < 1000;
 }
 } // namespace livery
+
+// --- from the game's code (src/game/runtime/telemetry.c)
+extern "C" int GT4_GAME_ABI gt4_livery_wanted(void) { return livery::WantsCarName() ? 1 : 0; }
+extern "C" void GT4_GAME_ABI gt4_livery_riding_car(const char* name) { livery::SetRidingCar(name); }

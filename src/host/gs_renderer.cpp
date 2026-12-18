@@ -408,9 +408,9 @@ ByteAddressBuffer meshes : register(t8);
 // (GT4_SHAPE_MERGE: many shapes in one draw, each index carrying its shape's number in its top 16 bits: the constants
 // read from the picture's buffer of them)
 ByteAddressBuffer shapeK : register(t9);
-static float4 sk[23];
+static float4 sk[25];
 #else
-cbuffer S2 : register(b2) { float4 sk[23]; };
+cbuffer S2 : register(b2) { float4 sk[25]; }; // (23, 24: a car body's box for the livery: livery.h)
 #endif
 #define SH_OUT(n) out float n
 #define SH_K(i, j) sk[(i) < 4 ? (i) : (i) - 1][j]
@@ -476,7 +476,7 @@ float3 LiveryDecals(float3 mp, float4 mh, float3 c) {
 NV vsn(uint vid : SV_VertexID) {
 #ifdef MERGED
     const uint slot = vid >> 16, id = vid & 0xFFFFu;
-    [unroll] for (uint k = 0; k < 23; k++) sk[k] = asfloat(shapeK.Load4(slot * 512u + k * 16u));
+    [unroll] for (uint k = 0; k < 25; k++) sk[k] = asfloat(shapeK.Load4(slot * 512u + k * 16u));
 #else
     const uint id = vid;
 #endif
@@ -505,9 +505,10 @@ NV vsn(uint vid : SV_VertexID) {
     o.v.t = float4(S * sk[5].x, T * sk[5].y, W, float((flags >> 25) & 1u));
     o.v.f = !((flags >> 17) & 1u) ? -1.0 : W <= 0.0 ? 1.0 : saturate(floor(min(W, sk[4].z) / W * sk[4].x + sk[4].y) / 255.0);
     o.cd = (flags >> 16) & 1u ? float2(W - zv, W + zv) : float2(1.0, 1.0);
-    // a car body's piece (flag 26, BakeShape): its point from the body's middle (sk[16], w the livery), half the box (sk[17])
-    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[16].xyz) / 4096.0, 1.0) : float4(0.0, 0.0, 0.0, 0.0);
-    o.v.mh = float4(sk[17].xyz / 4096.0, sk[16].w);
+    // a car body's piece (flag 26, BakeShape): its point from the body's middle (sk[23], w the livery), half the box (sk[24])
+    // (sk[24].w: metres to the unit: about 1 / 4096 for a race's whole-number vertices, 1 for the menus' models)
+    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0) : float4(0.0, 0.0, 0.0, 0.0);
+    o.v.mh = float4(sk[24].xyz * sk[24].w, sk[23].w);
     return o;
 }
 #endif
@@ -5602,7 +5603,7 @@ static void LiveryPick(const hal::GsFrame& f, const std::vector<size_t>& run, co
     {
         const hal::GsPrim& p = f.prims[k];
         const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-        if (sd.light == 6 || ((p.prim >> 6) & 1))
+        if (sd.light == 6 || sd.light == 9 || ((p.prim >> 6) & 1))
             continue;
         const float sx = float((p.scissor >> 16) & 0x7FF) + 1.0f, sy = float((p.scissor >> 48) & 0x7FF) + 1.0f;
         const float mx = u * sx, my = v * sy;
@@ -5771,21 +5772,26 @@ void LiveryBodies(const hal::GsFrame& f)
         return;
     static const int only = getenv("GT4_LIVERY_CAR") ? atoi(getenv("GT4_LIVERY_CAR")) : -1;
     const bool editing = livery::EditorOpen();
-    struct Body { std::vector<size_t> run; float lo[3], hi[3], w; };
+    struct Body { std::vector<size_t> run; float lo[3], hi[3], w, metre; }; // (metre: metres to the unit)
     std::vector<Body> bodies;
     std::vector<size_t> run;
     const auto close = [&] {
         if (run.size() >= 12)
         {
+            // (lit: two, four or eight lights, the menus' paint among them; reflected: a sphere map or a box)
             bool lit = false, reflected = false;
             for (const size_t k : run)
             {
                 const uint8_t l = f.shapes[f.prims[k].v[2].rgba].light;
-                lit |= l >= 1 && l <= 5, reflected |= l == 6;
+                lit |= (l >= 1 && l <= 5) || l >= 11, reflected |= l == 6 || l == 9;
             }
             if (lit && reflected)
             {
-                Body b{ run, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0 };
+                Body b{ run, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0, 1.0f };
+                // a race's cars have whole-number vertices, about 4096 to the metre; the menus' models are in metres
+                for (const size_t k : run)
+                    if (const uint8_t pre = f.shapes[f.prims[k].v[2].rgba].pre; pre >= 1 && pre <= 3)
+                        b.metre = 1.0f / livery::kUnitsPerMetre;
                 for (const size_t k : run)
                 {
                     const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
@@ -5839,13 +5845,16 @@ void LiveryBodies(const hal::GsFrame& f)
         logAt = GetTickCount64();
         Log("livery: %zu bodies, player's place %s, player's body %d (%.2f m off), nearest %d", bodies.size(), placeKnown ? "known" : "unknown", player, error,
             int(std::min_element(bodies.begin(), bodies.end(), [](const Body& a, const Body& b) { return (a.w > 0 ? a.w : 1e30f) < (b.w > 0 ? b.w : 1e30f); }) - bodies.begin()));
+        for (const Body& b : bodies)
+            Log("livery:   body %.2f x %.2f x %.2f m (%zu shapes, first light %u)", (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre,
+                (b.hi[2] - b.lo[2]) * b.metre, b.run.size(), f.shapes[f.prims[b.run[0]].v[2].rgba].light);
     }
     for (size_t i = 0; i < bodies.size(); i++)
     {
         const Body& b = bodies[i];
-        const float dims[3] = { b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2] };
-        // a livery for the player's car alone goes on the body found to be the player's, or on any body of its size
-        // where the player's place is not known
+        const float dims[3] = { (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre, (b.hi[2] - b.lo[2]) * b.metre };
+        // a livery for the player's car alone goes on the body found to be the player's in a race; elsewhere on a body of
+        // its size on the screens that show the player's own cars (not a dealer's: livery.cpp)
         const int id = livery::Match(dims, !placeKnown ? 2 : player >= 0 && off[i] < 1.0f ? 1 : 0);
         if (id < 0 || (only >= 0 && only != int(i)))
             continue;
@@ -5855,12 +5864,12 @@ void LiveryBodies(const hal::GsFrame& f)
         g_liveryBoxes.push_back(float(id));
         for (int c = 0; c < 3; c++)
             g_liveryBoxes.push_back((b.hi[c] - b.lo[c]) * 0.5f);
-        g_liveryBoxes.push_back(0.0f);
+        g_liveryBoxes.push_back(b.metre);
         for (const size_t k : b.run)
         {
             const hal::GsPrim& p = f.prims[k];
             const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-            if (sd.light != 6 && sd.light < 11 && !((p.prim >> 6) & 1)) // (the paint: no reflection layer, nothing blended)
+            if (sd.light != 6 && sd.light != 9 && !((p.prim >> 6) & 1)) // (the paint: no reflection layer, nothing blended)
                 g_liveryBody[p.v[2].rgba] = slot;
         }
     }
@@ -5875,8 +5884,8 @@ void LiveryBodies(const hal::GsFrame& f)
         if (target >= 0)
         {
             const Body& b = bodies[size_t(target)];
-            const float dims[3] = { b.hi[0] - b.lo[0], b.hi[1] - b.lo[1], b.hi[2] - b.lo[2] };
-            livery::EditorTarget(dims);
+            const float dims[3] = { (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre, (b.hi[2] - b.lo[2]) * b.metre };
+            livery::EditorTarget(dims, placeKnown);
             float u, v;
             if (livery::EditorTakeClick(u, v))
                 LiveryPick(f, b.run, b.lo, b.hi, u, v);
@@ -5896,7 +5905,7 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     const float xx = s.k[4][0] * sx, xw = (s.k[5][0] - ox + 0.5f - cut) * sx - 1.0f;
     const float yy = -s.k[4][1] * sy, yw = 1.0f - (s.k[5][1] - oy + 0.5f - cut + dy) * sy;
     const float zz = s.k[4][2] * iz, zw = s.k[5][2] * iz;
-    alignas(16) float k[23][4];
+    alignas(16) float k[25][4];
     for (int i = 0; i < 4; i++)
     {
         const float* m = s.k[i];
@@ -5914,10 +5923,10 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     const size_t lights = s.light >= 11 ? 16 : 9; // (the routines with eight lights)
     memcpy(k[7], s.k[7], lights * 16);
     static_assert(sizeof k <= kShapeBytes);
-    if (body >= 0) // (the livery: the body's box in rows 16 and 17, free with one or two lights)
+    if (body >= 0) // (the livery: the body's box in rows 23 and 24, after the most lighting constants there are)
     {
-        memcpy(k[16], &g_liveryBoxes[size_t(body) * 8], 32);
-        memcpy(out, k, 18 * 16);
+        memcpy(k[23], &g_liveryBoxes[size_t(body) * 8], 32);
+        memcpy(out, k, 25 * 16);
     }
     else
         memcpy(out, k, (7 + lights) * 16);

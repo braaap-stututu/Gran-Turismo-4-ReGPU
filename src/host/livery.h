@@ -9,7 +9,7 @@
 // One file a car in the livery folder beside gt4pc.exe (name.txt; # starts a comment):
 //
 //     car Ford Ka '01                      (its name: shown, not used to match)
-//     body 7520 5521 13735                 (the body's box in GT4's units, as the editor measured it;
+//     body 1.930 1.527 3.800               (the body's box in metres, as the editor measured it;
 //                                           left out: the livery goes on every car without one of its own)
 //     for mine                             (mine: on the player's car alone, the default with a body line;
 //                                           all: on every car of that model)
@@ -61,7 +61,7 @@ void EditorToggle();
 void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButtons, int wheel, bool shift);
 // The renderer, each picture while the editor is open: the player's car's body (its size), and where the
 // last click landed on it (side 0..4 as livery.txt's order left, right, top, front, back; u, v on that face)
-void EditorTarget(const float dims[3]);
+void EditorTarget(const float dims[3], bool race); // (race: the player's car found by its place)
 void EditorPicked(int side, float u, float v);
 // Where the last click was (0..1 on the picture), once: false when there is none to look for
 bool EditorTakeClick(float& u, float& v);
@@ -69,7 +69,11 @@ int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);
 
 // The player's car's name (the game's, while a race runs: discord.cpp's hook)
 void SetPlayerCar(const char* name);
+// The riding car's name (the game's, as each menu page starts: telemetry.c): the player's car on the menus' screens
+void SetRidingCar(const char* name);
 bool WantsCarName();
+// The game's menu page as it changes (events.cpp)
+void NotePage(const char* page);
 // The player's car's place in GT4's world (metres, y up: telemetry.cpp's hook, each step of a race), and the last
 // one given in the last second (false: none)
 void SetPlayerPlace(const float pos[3]);

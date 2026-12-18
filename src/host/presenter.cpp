@@ -1,3 +1,4 @@
+#include "host/livery.h"
 #include "hal/game_abi.h"
 #include "presenter.h"
 
@@ -609,6 +610,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         const uint32_t xy = (uint32_t(uint16_t(GET_Y_LPARAM(lp))) << 16) | uint16_t(GET_X_LPARAM(lp));
         g_mouseXY = xy;
+        if (livery::EditorOpen()) // (the livery editor has the mouse: the game's pointer stays)
+            return 0;
         if (g_mouseMode)
             g_mouseMoves++;
         else if (!g_anchorSet.exchange(true))
@@ -641,6 +644,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_RBUTTONDOWN:
     case WM_MBUTTONDOWN:
         SetCapture(hwnd);
+        if (livery::EditorOpen())
+        {
+            g_mouseRaw = ((wp & MK_LBUTTON) ? 1u : 0u) | ((wp & MK_RBUTTON) ? 2u : 0u) | ((wp & MK_MBUTTON) ? 4u : 0u);
+            return 0;
+        }
         if (msg == WM_LBUTTONDOWN && !g_mouseMode)
         {
             // the click that hands the menus to the mouse: the pointer goes where the mouse is (g_mouseXY,
@@ -658,6 +666,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         unsigned held = ((wp & MK_LBUTTON) ? 1u : 0u) | ((wp & MK_RBUTTON) ? 2u : 0u) | ((wp & MK_MBUTTON) ? 4u : 0u);
         g_mouseRaw = held;
+        if (livery::EditorOpen()) // (the livery editor has the mouse: the game sees no button)
+        {
+            g_mouseButtons = 0;
+            if (!held)
+                ReleaseCapture();
+            return 0;
+        }
         if (g_swallowLeft)
         {
             if (!(held & 1))
