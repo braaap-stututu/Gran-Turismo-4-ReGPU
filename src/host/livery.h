@@ -1,43 +1,70 @@
 // Liveries: decals projected onto the cars' bodies (native renderer only).
 //
 // GT4's car bodies are drawn as native shapes (docs/NATIVE-RENDERER.md): a car's body pieces share one matrix and
-// their vertices are in the car's own space (x across, y up, z along). The renderer finds each car's body in a
-// picture, gives its pieces the body's box (BakeShape), and the pixel shader projects the decals from the sides,
-// the top or the ends of that box onto the paint, before fog and before GT4's reflection layer goes over it.
+// their vertices are in the car's own space (x across, y up, z along; about 4096 to the metre). The renderer finds
+// each car's body in a picture and measures its box; a livery made for a body of that size (one car model) goes on
+// it. The pixel shader projects the decals from the sides, the top or the ends of the box onto the paint, before
+// fog and before GT4's reflection layer goes over it.
 //
-// livery/livery.txt beside gt4pc.exe, one decal a line (# starts a comment):
+// One file a car in the livery folder beside gt4pc.exe (name.txt; # starts a comment):
 //
-//     picture.png  side  u0 u1  v0 v1  [mirror] [opacity]
+//     car Ford Ka '01                      (its name: shown, not used to match)
+//     body 7520 5521 13735                 (the body's box in GT4's units, as the editor measured it;
+//                                           left out: the livery goes on every car without one of its own)
+//     decal roundel7.png right 0 -0.35 0.5 0 1 mirror
 //
-//   side: left, right, top, front or back: where it is projected from.
-//   u, v: the decal's rectangle on that face of the body's box, each from -1 to 1:
-//         sides: u along the car (-1 back .. 1 front), v up (-1 bottom .. 1 top)
-//         top:   u across (-1 left .. 1 right), v along (-1 back .. 1 front: the picture's top to the front)
-//         ends:  u across (-1 left .. 1 right), v up
-//   Each picture is shown the right way round from outside the car (on the right side and on the back its
-//   left edge is at u1).
-//   mirror: on a side, the same decal at the same place on the other side too.
-//   opacity: 0..1, 1 if left out.
+//   decal picture side u v size angle opacity [mirror]
+//     side: left, right, top, front or back: where it is projected from.
+//     u, v: the picture's middle on that face of the box, each from -1 to 1:
+//           sides: u along the car (-1 back .. 1 front), v up (-1 bottom .. 1 top)
+//           top:   u across (-1 left .. 1 right), v along (-1 back .. 1 front: the picture's top to the front)
+//           ends:  u across (-1 left .. 1 right), v up
+//     size: the picture's height in metres (its width as its proportions make it); angle: turned, degrees.
+//     Each picture is shown the right way round from outside the car.
+//     mirror: on a side, the same decal at the same place on the other side too.
 //
-// The pictures (PNG, JPG, BMP; their alpha used) are packed into one 2048 x 2048 atlas. livery.txt is read again
-// within a second of being saved, so a livery can be edited with the game running.
-//
-// For now every car in the race gets the livery (GT4_LIVERY_CAR=n: only the n-th body drawn in a picture), and a
-// decal is lit by the paint's own brightness under it. GT4_LIVERY=0: off.
+// The pictures (PNG, JPG, BMP; their alpha used) are packed into one 2048 x 2048 atlas. The files are read again
+// within a second of being saved. The editor (F4 in a race) writes them. GT4_LIVERY=0: off.
 #pragma once
 #include <cstddef>
 #include <cstdint>
+
+struct ChasePageRow;
 
 namespace livery
 {
 constexpr uint32_t kAtlas = 2048;                          // atlas side, pixels
 constexpr uint32_t kHeaderBytes = 4096;                    // the decal table before the atlas
-constexpr uint32_t kMaxDecals = (kHeaderBytes - 16) / 64;  // 63
+constexpr uint32_t kDecalBytes = 80;
+constexpr uint32_t kMaxDecals = (kHeaderBytes - 16) / kDecalBytes; // 51
 constexpr uint32_t kBytes = kHeaderBytes + kAtlas * kAtlas * 4;
+constexpr float kUnitsPerMetre = 4096.0f;
 
-// The decal table and the atlas, as the shader reads them (kBytes), once loaded; null when there are no decals.
-// `version` changes when they do (loaded again).
-const uint8_t* Blob(uint32_t& version);
-// Any decals to draw
+// The decal table and the atlas as the shader reads them (kBytes): null when there are no decals. tableVersion
+// changes with the table (the first kHeaderBytes), atlasVersion with the atlas.
+const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion);
+// bytes of it from `from` on, copied while nothing changes it
+void Copy(uint8_t* dst, size_t from, size_t bytes);
+// Any decals to draw, or the editor open
 bool On();
+// The livery for a body of this size (GT4's units): its number, -1 none
+int Match(const float dims[3]);
+
+// --- the editor (F4 in a race; it takes the pad's report while open, as the triple screen page does)
+bool EditorOpen();
+void EditorToggle();
+// One pad report while open: the buttons held (report bits, set = pressed); the mouse's place on the picture
+// (0..1, or -1 when off it), its buttons (bit 0 left) and wheel notches (Shift: turning)
+void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButtons, int wheel, bool shift);
+// The renderer, each picture while the editor is open: the body nearest the camera (its size), and where the
+// last click landed on it (side 0..4 as livery.txt's order left, right, top, front, back; u, v on that face)
+void EditorTarget(const float dims[3]);
+void EditorPicked(int side, float u, float v);
+// Where the last click was (0..1 on the picture), once: false when there is none to look for
+bool EditorTakeClick(float& u, float& v);
+int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);
+
+// The player's car's name (the game's, while a race runs: discord.cpp's hook)
+void SetPlayerCar(const char* name);
+bool WantsCarName();
 }

@@ -391,7 +391,8 @@ float4 Sampled(float2 uv, float q) {
 struct V { float4 p : POSITION; float4 c : COLOR; float4 t : TEXCOORD; float f : FOG; };
 struct P { float4 p : SV_Position; float4 c : COLOR; float4 t : TEXCOORD; noperspective float f : FOG;
 #ifdef NATIVE
-    float4 mp : TEXCOORD1; // a car body's point in its box (-1..1 each way), w 1: the livery's decals go on it (livery.h)
+    float4 mp : TEXCOORD1; // a car body's point from its box's middle (metres), w 1: the livery's decals go on it (livery.h)
+    nointerpolation float4 mh : TEXCOORD2; // half the box's size (metres), w the livery's number
 #endif
 };
 P vs(V i) { P o; o.p = float4(i.p.x * scale.x - 1.0, 1.0 - i.p.y * scale.y, i.p.z, 1.0); o.c = i.c; o.t = i.t; o.f = i.f; return o; }
@@ -426,27 +427,33 @@ float4 LiveryTexel(int2 at) {
     const uint v = meshes.Load(kLivery + 4096u + (uint(at.y) * 2048u + uint(at.x)) * 4u);
     return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
 }
-float3 LiveryDecals(float3 mp, float3 c) {
-    const uint n = min(meshes.Load(kLivery), 63u);
-    mp.xz = -mp.xz; // (GT4's cars face -z, their left at +x: x made 1 on the right, z 1 at the front)
-    // the surface's direction in the box (the plane of this pixel's 2x2 quad): a decal only where the surface faces its side
+float3 LiveryDecals(float3 mp, float4 mh, float3 c) {
+    const uint n = min(meshes.Load(kLivery), 51u);
+    mp.xz = -mp.xz; // (GT4's cars face -z, their left at +x: x made + on the right, z + at the front)
+    // the surface's direction (the plane of this pixel's 2x2 quad): a decal only where the surface faces its side
     const float3 nrm = normalize(cross(ddx(mp), ddy(mp)) + 1e-12);
     // how lit the paint is here, for the decal's own colour: GT4's lighting is already in the paint's colour
     const float shade = clamp(max(c.r, max(c.g, c.b)) * 1.6, 0.2, 1.15);
     for (uint k = 0; k < n; k++) {
-        const uint at = kLivery + 16u + k * 64u;
-        const float4 e0 = asfloat(meshes.Load4(at)), e1 = asfloat(meshes.Load4(at + 16u)), e2 = asfloat(meshes.Load4(at + 32u));
+        const uint at = kLivery + 16u + k * 80u;
+        const float4 e0 = asfloat(meshes.Load4(at)), e1 = asfloat(meshes.Load4(at + 16u)), e2 = asfloat(meshes.Load4(at + 32u)),
+                     e3 = asfloat(meshes.Load4(at + 48u));
+        if (abs(e3.z - mh.w) > 0.5) continue; // (another car's livery)
         const uint axis = uint(e0.x);
         const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
         const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
         float side = e0.y;
-        if (e0.z > 0.5 && axis == 0u) side = along >= 0.0 ? 1.0 : -1.0; // mirrored onto the other side
+        if (e0.z > 0.5) side = along >= 0.0 ? 1.0 : -1.0; // mirrored onto the other side
         if (along * side < 0.0 || facing < 0.35) continue;
-        // (u, v) on that face: sides u along the car, v up; top u across, v along (the front at the picture's top); ends
-        // u across, v up
-        const float u = axis == 0u ? mp.z : mp.x, v = axis == 1u ? mp.z : mp.y;
-        if (u < e1.x || u > e1.y || v < e1.z || v > e1.w) continue;
-        float2 f = float2((u - e1.x) / (e1.y - e1.x), 1.0 - (v - e1.z) / (e1.w - e1.z)); // (picture rows go down)
+        // (u, v) on that face in metres: sides along the car and up; top across and along; ends across and up. The
+        // picture's middle at e1.xy of the face (-1..1), half its size e1.zw, turned by e3.xy (cos, sin)
+        const float2 p = axis == 0u ? mp.zy : axis == 1u ? mp.xz : mp.xy;
+        const float2 half = axis == 0u ? mh.zy : axis == 1u ? mh.xz : mh.xy;
+        const float2 d = p - e1.xy * half;
+        const float2 r = float2(d.x * e3.x + d.y * e3.y, -d.x * e3.y + d.y * e3.x);
+        float2 f = r / (2.0 * e1.zw) + 0.5;
+        if (any(f < 0.0) || any(f > 1.0)) continue;
+        f.y = 1.0 - f.y; // (picture rows go down)
         // the picture the right way round from outside: on the right side the front is to the viewer's left, and on the
         // back the car's left is
         if ((axis == 0u && side > 0.0) || (axis == 2u && side < 0.0)) f.x = 1.0 - f.x;
@@ -457,6 +464,11 @@ float3 LiveryDecals(float3 mp, float3 c) {
         const int2 i1 = min(i0 + 1, int2(e2.xy + e2.zw - 1.0));
         const float4 t = lerp(lerp(LiveryTexel(i0), LiveryTexel(int2(i1.x, i0.y)), w.x), lerp(LiveryTexel(int2(i0.x, i1.y)), LiveryTexel(i1), w.x), w.y);
         c = lerp(c, saturate(t.rgb * shade), t.a * e0.w * smoothstep(0.35, 0.5, facing));
+        // the decal being edited: its frame drawn (editor, livery.cpp)
+        if (e3.w > 0.5) {
+            const float2 edge = min(f, 1.0 - f) * 2.0 * e1.zw; // metres from the frame
+            if (min(edge.x, edge.y) < 0.012) c = float3(1.0, 0.85, 0.1);
+        }
     }
     return c;
 }
@@ -492,8 +504,9 @@ NV vsn(uint vid : SV_VertexID) {
     o.v.t = float4(S * sk[5].x, T * sk[5].y, W, float((flags >> 25) & 1u));
     o.v.f = !((flags >> 17) & 1u) ? -1.0 : W <= 0.0 ? 1.0 : saturate(floor(min(W, sk[4].z) / W * sk[4].x + sk[4].y) / 255.0);
     o.cd = (flags >> 16) & 1u ? float2(W - zv, W + zv) : float2(1.0, 1.0);
-    // a car body's piece (flag 26, BakeShape): its point in the body's box, sk[16] its middle, sk[17] 1 / half its size
-    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[16].xyz) * sk[17].xyz, 1.0) : float4(0.0, 0.0, 0.0, 0.0);
+    // a car body's piece (flag 26, BakeShape): its point from the body's middle (sk[16], w the livery), half the box (sk[17])
+    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[16].xyz) / 4096.0, 1.0) : float4(0.0, 0.0, 0.0, 0.0);
+    o.v.mh = float4(sk[17].xyz / 4096.0, sk[16].w);
     return o;
 }
 #endif
@@ -611,7 +624,7 @@ PO ps(P i) {
 #ifdef NATIVE
     // the livery's decals (livery.h): projected from the sides, top or ends of the car body's box onto its paint
     if (i.mp.w > 0.5)
-        c.rgb = LiveryDecals(i.mp.xyz, c.rgb);
+        c.rgb = LiveryDecals(i.mp.xyz, i.mh, c.rgb);
 #endif
     // fog (PRIM.FGE), on the GS's bytes: ((C - FOGCOL) * F >> 8) + FOGCOL, FOGCOL in m7.z
     if (i.f >= 0.0) {
@@ -3557,6 +3570,41 @@ void DrawChaseOverlay(ID3D12GraphicsCommandList* list)
     CopyOverlay(list, o, bb, x, y);
 }
 
+// The livery editor's page (host/livery.h), at the picture's left, middle height, while open
+OverlayPicture g_liveryPage;
+uint32_t g_liveryPageVersion = 0;
+void DrawLiveryOverlay(ID3D12GraphicsCommandList* list)
+{
+    if (!livery::EditorOpen())
+        return;
+    ID3D12Resource* bb = PresenterBackBuffer();
+    const D3D12_RESOURCE_DESC bd = bb->GetDesc();
+    const float scale = std::clamp(float(bd.Height) / 1080.0f, 0.75f, 2.0f);
+    OverlayPicture& o = g_liveryPage;
+    ChasePageRow rows[16];
+    int selected = 0;
+    uint32_t version = 0;
+    const int n = livery::EditorRows(rows, 16, selected, version);
+    if (!n)
+        return;
+    if (!o.have || scale != o.scale || version != g_liveryPageVersion)
+    {
+        uint32_t w, h;
+        LiveryPageCompose(scale, rows, n, selected, w, h, o.px);
+        if (!UploadOverlay(list, o, w, h))
+            return;
+        o.scale = scale, o.have = true, g_liveryPageVersion = version;
+    }
+    uint32_t px, py, pw, ph;
+    GetSettings().PictureRect(uint32_t(bd.Width), bd.Height, px, py, pw, ph);
+    const UINT margin = UINT(40 * scale);
+    if (o.w + margin > pw || o.h + margin > ph)
+        return;
+    if (!o.told)
+        o.told = true, Log("gs renderer: livery editor page shown");
+    CopyOverlay(list, o, bb, UINT(px) + margin, UINT(py + (ph - o.h) / 2));
+}
+
 uint64_t g_slotFence[kFrames] = {}; // the fence value of each frame slot's last picture (DrawPicture)
 
 // The triple screen layout page's calibration grid: a wall 4 m ahead (lines across at 0.5 m steps of
@@ -5423,7 +5471,6 @@ constexpr uint32_t kNativeBit = 1u << 24;
 inline uint32_t NativeKey(uint32_t cull) { return kNativeBit | cull << 25; }
 ComPtr<ID3D12Resource> g_meshRing;
 uint8_t* g_meshMirror = nullptr; // the same bytes for the CPU (the cars' triangles for the ray-traced shadows)
-uint8_t* g_meshMirrorFwd() { return g_meshMirror; }
 
 // The meshes the VU1 thread has put in its ring since the last picture, into the GPU's copy of it
 void UploadMeshes(ID3D12GraphicsCommandList* list)
@@ -5469,18 +5516,23 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
         for (const native::MeshUpload& u : ups)
             g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), u.at, from, off + u.from, u.bytes);
     }
-    // the livery's decals, when they are new or changed
-    static uint32_t liveryVersion = 0;
-    uint32_t version = 0;
-    if (const uint8_t* blob = livery::Blob(version); blob && version != liveryVersion)
-    {
-        liveryVersion = version;
-        uint8_t* at;
-        const auto [from, off] = RingAlloc(livery::kBytes, at);
-        memcpy(at, blob, livery::kBytes);
-        to(D3D12_RESOURCE_STATE_COPY_DEST);
-        g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing, from, off, livery::kBytes);
-    }
+    // the livery's decals: the table when it changed, the atlas when its pictures did
+    static uint32_t liveryTable = 0, liveryAtlas = 0;
+    uint32_t tv = 0, av = 0;
+    if (livery::Blob(tv, av))
+        for (const bool atlas : { false, true })
+        {
+            uint32_t& seen = atlas ? liveryAtlas : liveryTable;
+            if ((atlas ? av : tv) == seen)
+                continue;
+            seen = atlas ? av : tv;
+            const size_t start = atlas ? livery::kHeaderBytes : 0, bytes = atlas ? livery::kBytes - livery::kHeaderBytes : livery::kHeaderBytes;
+            uint8_t* at;
+            const auto [from, off] = RingAlloc(bytes, at);
+            livery::Copy(at, start, bytes);
+            to(D3D12_RESOURCE_STATE_COPY_DEST);
+            g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, bytes);
+        }
     to(kRead);
 }
 
@@ -5522,21 +5574,98 @@ D3D12_GPU_VIRTUAL_ADDRESS ShapeConstants(ID3D12GraphicsCommandList* list, ID3D12
 }
 
 constexpr size_t kShapeBytes = 512; // a shape's constants in the picture's upload memory (a constant buffer starts at a multiple of 256)
-uint8_t* g_meshMirrorFwd(); // (below)
-// The livery (livery.h): which of the picture's shapes are a car body's paint, and that body's box (middle, 1 / half
-// its size). A car's body is a run of shapes with one matrix, lit, with GT4's reflection layer among them; its wheels
-// and the course have matrices of their own. GT4_LIVERY_CAR=n: only the n-th body of a picture (0: the first drawn).
+// The livery (livery.h): which of the picture's shapes are a car body's paint, and that body's box. A car's body is a
+// run of shapes with one matrix, lit, with GT4's reflection layer among them, car-shaped; its wheels and the course
+// have matrices of their own. A body gets the livery made for its size (one car model). GT4_LIVERY_CAR=n: only the
+// n-th body of a picture (0: the first drawn).
 std::vector<int32_t> g_liveryBody;  // by GsFrame::shapes' index: -1, or the body's number
-std::vector<float> g_liveryBoxes;   // 8 a body
+std::vector<float> g_liveryBoxes;   // 8 a body: its middle and livery, half its size (GT4's units)
+// a model-space point of a shape's vertex n
+static void ShapePoint(const native::ShapeDraw& sd, uint32_t n, float q[3])
+{
+    const uint8_t* at = g_meshMirror + sd.mesh + n * native::kVertexBytes;
+    if (sd.pre >= 1 && sd.pre <= 3)
+    {
+        int32_t iq[3];
+        memcpy(iq, at, 12);
+        q[0] = float(iq[0]), q[1] = float(iq[1]), q[2] = float(iq[2]);
+    }
+    else
+        memcpy(q, at, 12);
+}
+// The livery editor's click: where on the body (its run of prims, box lo..hi) the picture's point (u, v: 0..1) lands
+static void LiveryPick(const hal::GsFrame& f, const std::vector<size_t>& run, const float lo[3], const float hi[3], float u, float v)
+{
+    float bestW = 1e30f, hit[3] = {}, nrm[3] = {};
+    for (const size_t k : run)
+    {
+        const hal::GsPrim& p = f.prims[k];
+        const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+        if (sd.light == 6 || ((p.prim >> 6) & 1))
+            continue;
+        const float sx = float((p.scissor >> 16) & 0x7FF) + 1.0f, sy = float((p.scissor >> 48) & 0x7FF) + 1.0f;
+        const float mx = u * sx, my = v * sy;
+        const float ox = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
+        const uint32_t nv = std::min<uint32_t>(sd.verts, 128);
+        float sp[128][3], mq[128][3];
+        for (uint32_t n = 0; n < nv; n++)
+        {
+            ShapePoint(sd, n, mq[n]);
+            const float* q = mq[n];
+            const auto row = [&](int c) { return sd.k[0][c] * q[0] + sd.k[1][c] * q[1] + sd.k[2][c] * q[2] + sd.k[3][c]; };
+            const float w = row(3);
+            sp[n][2] = w;
+            if (w > 0.01f)
+                sp[n][0] = row(0) / w * sd.k[4][0] + sd.k[5][0] - ox, sp[n][1] = row(1) / w * sd.k[4][1] + sd.k[5][1] - oy;
+        }
+        const uint16_t* ix = reinterpret_cast<const uint16_t*>(g_meshMirror) + sd.index;
+        for (uint32_t n = 0; n + 2 < sd.indices; n += 3)
+        {
+            const uint16_t a = ix[n], b = ix[n + 1], c = ix[n + 2];
+            if (a >= nv || b >= nv || c >= nv || sp[a][2] <= 0.01f || sp[b][2] <= 0.01f || sp[c][2] <= 0.01f)
+                continue;
+            const float d = (sp[b][1] - sp[c][1]) * (sp[a][0] - sp[c][0]) + (sp[c][0] - sp[b][0]) * (sp[a][1] - sp[c][1]);
+            if (std::fabs(d) < 1e-6f)
+                continue;
+            const float l0 = ((sp[b][1] - sp[c][1]) * (mx - sp[c][0]) + (sp[c][0] - sp[b][0]) * (my - sp[c][1])) / d;
+            const float l1 = ((sp[c][1] - sp[a][1]) * (mx - sp[c][0]) + (sp[a][0] - sp[c][0]) * (my - sp[c][1])) / d, l2 = 1.0f - l0 - l1;
+            if (l0 < 0 || l1 < 0 || l2 < 0)
+                continue;
+            const float w = l0 * sp[a][2] + l1 * sp[b][2] + l2 * sp[c][2];
+            if (w >= bestW)
+                continue;
+            bestW = w;
+            for (int i = 0; i < 3; i++)
+                hit[i] = l0 * mq[a][i] + l1 * mq[b][i] + l2 * mq[c][i];
+            const float e1[3] = { mq[b][0] - mq[a][0], mq[b][1] - mq[a][1], mq[b][2] - mq[a][2] }, e2[3] = { mq[c][0] - mq[a][0], mq[c][1] - mq[a][1], mq[c][2] - mq[a][2] };
+            nrm[0] = e1[1] * e2[2] - e1[2] * e2[1], nrm[1] = e1[2] * e2[0] - e1[0] * e2[2], nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
+        }
+    }
+    if (bestW >= 1e30f)
+        return;
+    // in the shader's terms (livery.h): x 1 on the right, y up, z 1 at the front (GT4's cars face -z, their left at +x)
+    float b[3];
+    for (int i = 0; i < 3; i++)
+        b[i] = (hit[i] - (lo[i] + hi[i]) * 0.5f) / std::max((hi[i] - lo[i]) * 0.5f, 1.0f);
+    b[0] = -b[0], b[2] = -b[2];
+    const float ax = std::fabs(nrm[0]), ay = std::fabs(nrm[1]), az = std::fabs(nrm[2]);
+    if (ax >= ay && ax >= az)
+        livery::EditorPicked(b[0] > 0 ? 1 : 0, b[2], b[1]);
+    else if (ay >= az)
+        livery::EditorPicked(2, b[0], b[2]);
+    else
+        livery::EditorPicked(b[2] > 0 ? 3 : 4, b[0], b[1]);
+}
 void LiveryBodies(const hal::GsFrame& f)
 {
     g_liveryBody.assign(f.shapes.size(), -1);
     g_liveryBoxes.clear();
-    const uint8_t* mirror = g_meshMirrorFwd();
-    if (!mirror || !livery::On())
+    if (!g_meshMirror || !livery::On())
         return;
     static const int only = getenv("GT4_LIVERY_CAR") ? atoi(getenv("GT4_LIVERY_CAR")) : -1;
-    std::vector<size_t> run;
+    const bool editing = livery::EditorOpen();
+    std::vector<size_t> run, nearRun;
+    float nearW = 1e30f, nearLo[3] = {}, nearHi[3] = {};
     int bodies = 0;
     const auto close = [&] {
         if (run.size() >= 12)
@@ -5555,16 +5684,8 @@ void LiveryBodies(const hal::GsFrame& f)
                     const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
                     for (uint32_t n = 0; n < sd.verts && n < 128; n++)
                     {
-                        const uint8_t* at = mirror + sd.mesh + n * native::kVertexBytes;
                         float q[3];
-                        if (sd.pre >= 1 && sd.pre <= 3)
-                        {
-                            int32_t iq[3];
-                            memcpy(iq, at, 12);
-                            q[0] = float(iq[0]), q[1] = float(iq[1]), q[2] = float(iq[2]);
-                        }
-                        else
-                            memcpy(q, at, 12);
+                        ShapePoint(sd, n, q);
                         for (int c = 0; c < 3; c++)
                             lo[c] = std::min(lo[c], q[c]), hi[c] = std::max(hi[c], q[c]);
                     }
@@ -5573,14 +5694,22 @@ void LiveryBodies(const hal::GsFrame& f)
                 const float w = hi[0] - lo[0], h = hi[1] - lo[1], l = hi[2] - lo[2];
                 const bool carLike = w > 0 && std::fabs(hi[0] + lo[0]) < 0.1f * w && l > 1.3f * w && l < 4.0f * w && h < 1.3f * w;
                 const int body = carLike ? bodies++ : -1;
-                if (carLike && (only < 0 || only == body))
+                const float dims[3] = { w, h, l };
+                const int id = carLike ? livery::Match(dims) : -1;
+                // (the nearest car to the camera: its matrix's w at the body's middle)
+                const native::ShapeDraw& s0 = f.shapes[f.prims[run[0]].v[2].rgba];
+                const float mid[3] = { (lo[0] + hi[0]) * 0.5f, (lo[1] + hi[1]) * 0.5f, (lo[2] + hi[2]) * 0.5f };
+                const float wm = s0.k[0][3] * mid[0] + s0.k[1][3] * mid[1] + s0.k[2][3] * mid[2] + s0.k[3][3];
+                if (carLike && editing && wm > 0 && wm < nearW)
+                    nearW = wm, nearRun = run, memcpy(nearLo, lo, sizeof lo), memcpy(nearHi, hi, sizeof hi);
+                if (id >= 0 && (only < 0 || only == body))
                 {
                     const int32_t slot = int32_t(g_liveryBoxes.size() / 8);
                     for (int c = 0; c < 3; c++)
-                        g_liveryBoxes.push_back((lo[c] + hi[c]) * 0.5f);
-                    g_liveryBoxes.push_back(0.0f);
+                        g_liveryBoxes.push_back(mid[c]);
+                    g_liveryBoxes.push_back(float(id));
                     for (int c = 0; c < 3; c++)
-                        g_liveryBoxes.push_back(2.0f / (hi[c] - lo[c]));
+                        g_liveryBoxes.push_back((hi[c] - lo[c]) * 0.5f);
                     g_liveryBoxes.push_back(0.0f);
                     for (const size_t k : run)
                     {
@@ -5604,7 +5733,16 @@ void LiveryBodies(const hal::GsFrame& f)
         run.push_back(k);
     }
     close();
+    if (editing && !nearRun.empty())
+    {
+        const float dims[3] = { nearHi[0] - nearLo[0], nearHi[1] - nearLo[1], nearHi[2] - nearLo[2] };
+        livery::EditorTarget(dims);
+        float u, v;
+        if (livery::EditorTakeClick(u, v))
+            LiveryPick(f, nearRun, nearLo, nearHi, u, v);
+    }
 }
+
 // A shape's constants for the vertex shader (vsn), into the picture's upload memory: PrimVertices' arithmetic on
 // the matrix instead of on each vertex
 void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeDraw& s, const VertexRun& r, float* out)
@@ -9259,7 +9397,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     GrowTarget(list, *tt, UINT(x0) + UINT(srcW) + pad, UINT(y0) + UINT(srcH) + pad);
                 DrawShaderPanel(list); // (this picture is presented here: the panel and toast go on it too)
                 DrawMouseToast(list);
-                DrawChaseOverlay(list);
+                DrawChaseOverlay(list), DrawLiveryOverlay(list);
                 DrawTripleOverlay(list);
                 ID3D12Resource* from = win ? PresenterBackBuffer() : tt->tex.Get();
                 D3D12_RESOURCE_BARRIER bb{};
@@ -9514,7 +9652,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     }
     DrawShaderPanel(list);
     DrawMouseToast(list);
-    DrawChaseOverlay(list);
+    DrawChaseOverlay(list), DrawLiveryOverlay(list);
     DrawTripleOverlay(list);
     PhaseMark("shown picture");
     PresenterEndFrame();

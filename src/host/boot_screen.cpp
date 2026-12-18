@@ -911,3 +911,11 @@ void TriplePageCompose(float scale, const ChasePageRow* rows, int n, int selecte
                        "Screens: your monitors' real size, angles and gaps. Simple: one field of view", true, true };
     SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
 }
+
+void LiveryPageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+{
+    const PageText pt{ "LIVERY", "LIVE", "Saved as you go, in the livery folder beside the game",
+                       "Click the car: the decal goes there   Wheel size   Shift+wheel turn",
+                       "Up/Down choose   Left/Right change   Enter pick   F4 close", true, false };
+    SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
+}

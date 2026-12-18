@@ -25,6 +25,7 @@
 #include "hal/memory.h"
 #include "chase_camera.h"
 #include "triple.h"
+#include "host/livery.h"
 #include "host/log.h"
 #include "host/presenter.h"
 #include "host/ps_pad.h"
@@ -127,7 +128,7 @@ bool ScriptedKey(int vk)
         static const struct { const char* name; int vk; } names[] = {
             { "SPACE", VK_SPACE }, { "ENTER", VK_RETURN }, { "ESC", VK_ESCAPE }, { "BACK", VK_BACK }, { "TAB", VK_TAB },
             { "SHIFT", VK_SHIFT }, { "CTRL", VK_CONTROL }, { "UP", VK_UP }, { "DOWN", VK_DOWN }, { "LEFT", VK_LEFT },
-            { "RIGHT", VK_RIGHT }, { "F7", VK_F7 },
+            { "RIGHT", VK_RIGHT }, { "F7", VK_F7 }, { "F4", VK_F4 },
         };
         std::vector<Press> v;
         const char* e = getenv("GT4_INPUT");
@@ -846,6 +847,54 @@ bool TripleInput(uint16_t& pressed, uint8_t sticks[4], uint16_t padButtons)
     return empty;
 }
 
+// The livery editor (host/livery.h): F4 opens and shuts it; open, it takes the keyboard (arrows / WASD, Enter / Space
+// pick, Esc shuts), the controller and the mouse (a click puts the decal there, the wheel sizes it, Shift+wheel turns
+// it), and the game sees nothing pressed (nor after it shuts, until every button is let go). True while the report
+// is emptied.
+bool LiveryInput(uint16_t& pressed, uint8_t sticks[4], uint16_t padButtons)
+{
+    static bool f4Held = false, swallow = false;
+    const bool focused = Focused();
+    const auto key = [&](int vk) { return (focused && (GetAsyncKeyState(vk) & 0x8000)) || ScriptedKey(vk); };
+    const bool f4 = key(VK_F4) && !key(VK_MENU);
+    if (f4 && !f4Held)
+        livery::EditorToggle();
+    f4Held = f4;
+    bool empty = false;
+    if (livery::EditorOpen())
+    {
+        uint16_t held = padButtons;
+        if (key(VK_UP) || key('W'))
+            held |= 1u << 4;
+        if (key(VK_DOWN) || key('S'))
+            held |= 1u << 6;
+        if (key(VK_LEFT) || key('A'))
+            held |= 1u << 7;
+        if (key(VK_RIGHT) || key('D'))
+            held |= 1u << 5;
+        if (key(VK_RETURN) || key(VK_SPACE))
+            held |= 1u << 14;
+        if (key(VK_ESCAPE) || (padButtons & (1u << 13)))
+            livery::EditorToggle();
+        float u = -1, v = -1; // (the mouse's messages come only to the window it is over: scripted ones, hidden, too)
+        if (!PresenterMousePicture(u, v))
+            u = v = -1;
+        const int wheel = PresenterTakeWheel(false), turn = -PresenterTakeWheel(true);
+        livery::EditorInput(held, u, v, PresenterMouseRaw(), turn ? turn : wheel, turn != 0);
+        swallow = empty = true;
+    }
+    else if (swallow)
+    {
+        if (pressed)
+            empty = true;
+        else
+            swallow = false;
+    }
+    if (empty)
+        pressed = 0, sticks[0] = sticks[1] = sticks[2] = sticks[3] = 0x80;
+    return empty;
+}
+
 // Write a fresh report into the socket's newer DMA slot: 2 button bytes and 4 stick bytes, then
 // the 5-byte field map (fields 0-15 buttons, 16-19 sticks), and a new stamp.
 void WriteReport(uint32_t socket)
@@ -879,7 +928,9 @@ void WriteReport(uint32_t socket)
             sticks[axis] = 0x00;
         else if (pushes & (2u << (axis * 2)))
             sticks[axis] = 0xFF;
-    if (socket == 0 && TripleInput(pressed, sticks, padIn ? pad.buttons : 0))
+    if (socket == 0 && LiveryInput(pressed, sticks, padIn ? pad.buttons : 0))
+        pad.l2 = pad.r2 = 0;
+    else if (socket == 0 && TripleInput(pressed, sticks, padIn ? pad.buttons : 0))
         pad.l2 = pad.r2 = 0;
     else if (socket == 0 && ChaseInput(pressed, sticks))
         pad.l2 = pad.r2 = 0;

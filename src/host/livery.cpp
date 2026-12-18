@@ -1,4 +1,4 @@
-// Liveries: decals projected onto the cars' bodies (see livery.h).
+// Liveries: decals projected onto the cars' bodies, and their editor (see livery.h).
 #include "host/livery.h"
 
 #include <windows.h>
@@ -6,11 +6,15 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include "hal/chase_camera.h" // (ChasePageRow)
 #include "log.h"
 
 using Microsoft::WRL::ComPtr;
@@ -19,11 +23,54 @@ namespace livery
 {
 namespace
 {
-std::vector<uint8_t> g_blob;  // the table and the atlas (kBytes) once there are decals
-uint32_t g_version = 0;
-bool g_on = false;
-FILETIME g_stamp{};           // livery.txt's time when last read
-ULONGLONG g_checked = 0;      // when it was last looked at (it is read again when it changes)
+const char* const kSides[5] = { "left", "right", "top", "front", "back" };
+
+struct Decal
+{
+    std::string picture;
+    int side = 1;
+    float u = 0, v = 0, size = 0.4f, angle = 0, opacity = 1;
+    bool mirror = true;
+};
+struct Livery
+{
+    std::wstring file;    // its path
+    std::string name;
+    float dims[3] = {};   // the body's box (GT4's units); 0: any car
+    std::vector<Decal> decals;
+    bool Sized() const { return dims[0] > 0 && dims[1] > 0 && dims[2] > 0; }
+};
+struct Picture
+{
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+    uint32_t x = 0, y = 0; // in the atlas
+    bool placed = false;
+};
+
+std::mutex g_m;
+std::vector<Livery> g_liveries;
+std::map<std::string, Picture> g_pictures; // by file name, loaded
+std::map<std::wstring, FILETIME> g_stamps;  // the livery files as last read or written
+std::vector<uint8_t> g_blob;
+uint32_t g_tableVersion = 0, g_atlasVersion = 0;
+bool g_any = false;
+ULONGLONG g_checked = 0;
+std::string g_playerCar;
+
+// the editor
+bool g_open = false;
+int g_row = 1, g_decal = 0, g_editing = -1; // the row picked, the decal, the livery (g_liveries' index)
+float g_target[3] = {};
+bool g_targetSeen = false;
+bool g_clickWanted = false;
+float g_clickU = 0, g_clickV = 0;
+uint16_t g_lastHeld = 0;
+ULONGLONG g_repeatAt = 0;
+unsigned g_lastMouse = 0;
+bool g_dirty = false;
+ULONGLONG g_changedAt = 0;
+uint32_t g_rowsVersion = 1;
 
 std::wstring Folder()
 {
@@ -31,9 +78,24 @@ std::wstring Folder()
     std::wstring exe(p, GetModuleFileNameW(nullptr, p, MAX_PATH));
     return exe.substr(0, exe.find_last_of(L"\\/") + 1) + L"livery\\";
 }
+std::wstring Wide(const std::string& s)
+{
+    std::wstring w(size_t(MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0)), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), int(w.size()));
+    if (!w.empty())
+        w.pop_back();
+    return w;
+}
+std::string Narrow(const std::wstring& w)
+{
+    std::string s(size_t(WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr)), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), int(s.size()), nullptr, nullptr);
+    if (!s.empty())
+        s.pop_back();
+    return s;
+}
 
-// A picture as RGBA, at most `maxSide` on its longer side
-bool LoadPicture(const std::wstring& path, uint32_t maxSide, std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h)
+bool LoadPicture(const std::wstring& path, uint32_t maxSide, Picture& out)
 {
     static ComPtr<IWICImagingFactory> factory;
     if (!factory)
@@ -60,135 +122,559 @@ bool LoadPicture(const std::wstring& path, uint32_t maxSide, std::vector<uint8_t
             return false;
         src = scaler.Get(), fw = w2, fh = h2;
     }
-    rgba.resize(size_t(fw) * fh * 4);
-    if (FAILED(src->CopyPixels(nullptr, fw * 4, UINT(rgba.size()), rgba.data())))
+    out.rgba.resize(size_t(fw) * fh * 4);
+    if (FAILED(src->CopyPixels(nullptr, fw * 4, UINT(out.rgba.size()), out.rgba.data())))
         return false;
-    w = fw, h = fh;
+    out.w = fw, out.h = fh;
     return true;
 }
 
-struct Decal
+// The pictures in the folder, by name
+std::vector<std::string> PictureFiles()
 {
-    std::wstring picture;
-    int axis = 0;     // 0 x (the sides), 1 y (the top), 2 z (the ends)
-    float sign = 1;   // which side of it
-    float u0 = -1, u1 = 1, v0 = -1, v1 = 1;
-    bool mirror = false;
-    float opacity = 1;
-};
+    std::vector<std::string> names;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((Folder() + L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return names;
+    do
+    {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        std::wstring n = fd.cFileName, ext = n.substr(n.find_last_of(L'.') + 1);
+        for (wchar_t& c : ext)
+            c = wchar_t(towlower(c));
+        if (ext == L"png" || ext == L"jpg" || ext == L"jpeg" || ext == L"bmp")
+            names.push_back(Narrow(n));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    std::sort(names.begin(), names.end());
+    return names;
+}
 
-void Load()
+// The table (and the atlas when its pictures changed) from g_liveries
+void Build()
 {
-    g_on = false;
-    const std::wstring dir = Folder();
-    FILE* file = _wfopen((dir + L"livery.txt").c_str(), L"rb");
-    if (!file)
-        return;
-    std::vector<Decal> decals;
-    char line[1024];
-    int number = 0;
-    while (fgets(line, sizeof line, file))
+    if (g_blob.size() != kBytes)
+        g_blob.assign(kBytes, 0);
+    // the atlas: every picture a decal uses, on shelves, at most 1024 on its longer side, 2 pixels apart
+    bool newPictures = false;
+    for (const Livery& l : g_liveries)
+        for (const Decal& d : l.decals)
+            if (!g_pictures.count(d.picture))
+            {
+                Picture& p = g_pictures[d.picture];
+                if (!LoadPicture(Folder() + Wide(d.picture), 1024, p))
+                    Log("livery: %s could not be read", d.picture.c_str());
+                newPictures = true;
+            }
+    if (newPictures)
     {
-        number++;
-        if (char* hash = strchr(line, '#'))
-            *hash = 0;
-        char pic[512] = {}, side[32] = {}, w1[32] = {}, w2[32] = {};
-        Decal d;
-        const int n = sscanf(line, " %511s %31s %f %f %f %f %31s %31s", pic, side, &d.u0, &d.u1, &d.v0, &d.v1, w1, w2);
-        if (n <= 0)
-            continue;
-        if (n < 6)
+        uint32_t* rgba = reinterpret_cast<uint32_t*>(g_blob.data() + kHeaderBytes);
+        memset(rgba, 0, size_t(kAtlas) * kAtlas * 4);
+        uint32_t x = 0, y = 0, shelf = 0;
+        for (auto& [name, p] : g_pictures)
         {
-            Log("livery: line %d: picture, side and four numbers wanted", number);
-            continue;
+            p.placed = false;
+            if (!p.w)
+                continue;
+            if (x + p.w > kAtlas)
+                x = 0, y += shelf + 2, shelf = 0;
+            if (y + p.h > kAtlas)
+            {
+                Log("livery: no room left in the atlas for %s", name.c_str());
+                continue;
+            }
+            for (uint32_t r = 0; r < p.h; r++)
+                memcpy(rgba + size_t(y + r) * kAtlas + x, p.rgba.data() + size_t(r) * p.w * 4, size_t(p.w) * 4);
+            p.x = x, p.y = y, p.placed = true;
+            x += p.w + 2, shelf = std::max(shelf, p.h);
         }
-        const std::string s = side;
-        if (s == "left") d.axis = 0, d.sign = -1;
-        else if (s == "right") d.axis = 0, d.sign = 1;
-        else if (s == "top") d.axis = 1, d.sign = 1;
-        else if (s == "front") d.axis = 2, d.sign = 1;
-        else if (s == "back") d.axis = 2, d.sign = -1;
-        else
-        {
-            Log("livery: line %d: side '%s' is none of left, right, top, front, back", number, side);
-            continue;
-        }
-        for (const char* word : { w1, w2 })
-            if (!strcmp(word, "mirror"))
-                d.mirror = true;
-            else if (*word)
-                d.opacity = std::clamp(float(atof(word)), 0.0f, 1.0f);
-        const std::string p = pic;
-        d.picture = dir + std::wstring(p.begin(), p.end());
-        if (decals.size() < kMaxDecals)
-            decals.push_back(d);
+        g_atlasVersion++;
     }
-    fclose(file);
-    // the atlas: shelves of pictures, each at most 1024 on its longer side, 2 pixels apart
-    g_blob.assign(kBytes, 0);
+    // the table: 80 bytes a decal after the count's 16
+    memset(g_blob.data(), 0, kHeaderBytes);
     float* table = reinterpret_cast<float*>(g_blob.data());
-    uint32_t* rgba = reinterpret_cast<uint32_t*>(g_blob.data() + kHeaderBytes);
-    uint32_t x = 0, y = 0, shelf = 0, count = 0;
-    for (const Decal& d : decals)
-    {
-        std::vector<uint8_t> px;
-        uint32_t w = 0, h = 0;
-        if (!LoadPicture(d.picture, 1024, px, w, h))
+    uint32_t count = 0;
+    for (size_t li = 0; li < g_liveries.size(); li++)
+        for (size_t di = 0; di < g_liveries[li].decals.size() && count < kMaxDecals; di++)
         {
-            Log("livery: %ls could not be read", d.picture.c_str());
+            const Decal& d = g_liveries[li].decals[di];
+            const auto it = g_pictures.find(d.picture);
+            if (it == g_pictures.end() || !it->second.placed)
+                continue;
+            const Picture& p = it->second;
+            float* e = table + 4 + count * (kDecalBytes / 4);
+            const int axis = d.side < 2 ? 0 : d.side == 2 ? 1 : 2;
+            const float sign = d.side == 0 || d.side == 4 ? -1.0f : 1.0f;
+            e[0] = float(axis), e[1] = sign, e[2] = d.mirror && axis == 0 ? 1.0f : 0.0f, e[3] = d.opacity;
+            e[4] = d.u, e[5] = d.v, e[6] = d.size * float(p.w) / float(p.h) * 0.5f, e[7] = d.size * 0.5f;
+            e[8] = float(p.x), e[9] = float(p.y), e[10] = float(p.w), e[11] = float(p.h);
+            const float a = d.angle * 3.14159265f / 180.0f;
+            e[12] = std::cos(a), e[13] = std::sin(a), e[14] = float(li);
+            e[15] = g_open && int(li) == g_editing && int(di) == g_decal ? 1.0f : 0.0f; // (outlined while edited)
+            count++;
+        }
+    reinterpret_cast<uint32_t*>(table)[0] = count;
+    g_any = count > 0;
+    g_tableVersion++;
+}
+
+FILETIME Stamp(const std::wstring& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    return GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) ? a.ftLastWriteTime : FILETIME{};
+}
+
+// Every livery file in the folder
+void LoadAll()
+{
+    g_liveries.clear();
+    g_stamps.clear();
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((Folder() + L"*.txt").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            Livery l;
+            l.file = Folder() + fd.cFileName;
+            FILE* f = _wfopen(l.file.c_str(), L"rb");
+            if (!f)
+                continue;
+            g_stamps[l.file] = Stamp(l.file);
+            char line[1024];
+            int number = 0;
+            while (fgets(line, sizeof line, f))
+            {
+                number++;
+                if (char* hash = strchr(line, '#'))
+                    *hash = 0;
+                char word[32] = {};
+                int at = 0;
+                if (sscanf(line, " %31s%n", word, &at) != 1)
+                    continue;
+                const std::string w = word;
+                if (w == "car")
+                {
+                    std::string rest = line + at;
+                    rest.erase(0, rest.find_first_not_of(" \t"));
+                    rest.erase(rest.find_last_not_of(" \t\r\n") + 1);
+                    l.name = rest;
+                }
+                else if (w == "body")
+                    sscanf(line + at, "%f %f %f", &l.dims[0], &l.dims[1], &l.dims[2]);
+                else if (w == "decal")
+                {
+                    char pic[512] = {}, side[32] = {}, extra[32] = {};
+                    Decal d;
+                    d.mirror = false;
+                    const int n = sscanf(line + at, " %511s %31s %f %f %f %f %f %31s", pic, side, &d.u, &d.v, &d.size, &d.angle, &d.opacity, extra);
+                    int s = -1;
+                    for (int k = 0; k < 5; k++)
+                        if (!strcmp(side, kSides[k]))
+                            s = k;
+                    if (n < 5 || s < 0)
+                    {
+                        Log("livery: %ls line %d: decal picture side u v size [angle opacity mirror] wanted", fd.cFileName, number);
+                        continue;
+                    }
+                    d.side = s, d.picture = pic, d.mirror = !strcmp(extra, "mirror");
+                    d.u = std::clamp(d.u, -1.5f, 1.5f), d.v = std::clamp(d.v, -1.5f, 1.5f), d.size = std::clamp(d.size, 0.02f, 10.0f);
+                    d.opacity = n >= 7 ? std::clamp(d.opacity, 0.0f, 1.0f) : 1.0f;
+                    if (n < 6)
+                        d.angle = 0;
+                    l.decals.push_back(d);
+                }
+            }
+            fclose(f);
+            if (l.name.empty())
+                l.name = Narrow(std::wstring(fd.cFileName).substr(0, wcslen(fd.cFileName) - 4));
+            g_liveries.push_back(std::move(l));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    size_t decals = 0;
+    for (const Livery& l : g_liveries)
+        decals += l.decals.size();
+    Log("livery: %zu liveries, %zu decals", g_liveries.size(), decals);
+    g_editing = -1;
+    Build();
+}
+
+void Save(Livery& l)
+{
+    CreateDirectoryW(Folder().c_str(), nullptr);
+    if (l.file.empty())
+    {
+        std::string base;
+        for (const char c : l.name)
+            base += isalnum(uint8_t(c)) ? c : '_';
+        if (base.empty())
+            base = "car";
+        std::wstring file = Folder() + Wide(base) + L".txt";
+        for (int k = 2; GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES; k++)
+            file = Folder() + Wide(base) + L"_" + std::to_wstring(k) + L".txt";
+        l.file = file;
+    }
+    FILE* f = _wfopen(l.file.c_str(), L"wb");
+    if (!f)
+    {
+        Log("livery: %ls could not be written", l.file.c_str());
+        return;
+    }
+    fprintf(f, "# GT4 livery (src/host/livery.h). decal picture side u v size angle opacity [mirror]\n");
+    fprintf(f, "car %s\n", l.name.c_str());
+    if (l.Sized())
+        fprintf(f, "body %.0f %.0f %.0f\n", l.dims[0], l.dims[1], l.dims[2]);
+    for (const Decal& d : l.decals)
+        fprintf(f, "decal %s %s %.3f %.3f %.3f %.1f %.2f%s\n", d.picture.c_str(), kSides[d.side], d.u, d.v, d.size, d.angle, d.opacity, d.mirror ? " mirror" : "");
+    fclose(f);
+    g_stamps[l.file] = Stamp(l.file);
+}
+
+// whether any livery file was changed, added or removed since it was read
+bool FilesChanged()
+{
+    std::map<std::wstring, FILETIME> now;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((Folder() + L"*.txt").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+            now[Folder() + fd.cFileName] = fd.ftLastWriteTime;
+        while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (now.size() != g_stamps.size())
+        return true;
+    for (const auto& [file, t] : now)
+    {
+        const auto it = g_stamps.find(file);
+        if (it == g_stamps.end() || CompareFileTime(&it->second, &t) != 0)
+            return true;
+    }
+    return false;
+}
+
+bool Off()
+{
+    static const bool off = getenv("GT4_LIVERY") && atoi(getenv("GT4_LIVERY")) == 0;
+    return off;
+}
+
+int MatchLocked(const float dims[3], bool sizedOnly)
+{
+    int best = -1, any = -1;
+    float bestErr = 0.04f;
+    for (size_t i = 0; i < g_liveries.size(); i++)
+    {
+        const Livery& l = g_liveries[i];
+        if (!l.Sized())
+        {
+            if (any < 0)
+                any = int(i);
             continue;
         }
-        if (x + w > kAtlas)
-            x = 0, y += shelf + 2, shelf = 0;
-        if (y + h > kAtlas)
-        {
-            Log("livery: no room left in the atlas for %ls", d.picture.c_str());
-            break;
-        }
-        for (uint32_t r = 0; r < h; r++)
-            memcpy(rgba + size_t(y + r) * kAtlas + x, px.data() + size_t(r) * w * 4, size_t(w) * 4);
-        float* e = table + 4 + count * 16; // 4 float4 a decal, after the count's float4
-        e[0] = float(d.axis), e[1] = d.sign, e[2] = d.mirror ? 1.0f : 0.0f, e[3] = d.opacity;
-        e[4] = std::min(d.u0, d.u1), e[5] = std::max(d.u0, d.u1), e[6] = std::min(d.v0, d.v1), e[7] = std::max(d.v0, d.v1);
-        e[8] = float(x), e[9] = float(y), e[10] = float(w), e[11] = float(h);
-        count++;
-        x += w + 2, shelf = std::max(shelf, h);
+        float err = 0;
+        for (int c = 0; c < 3; c++)
+            err = std::max(err, std::fabs(l.dims[c] - dims[c]) / std::max(dims[c], 1.0f));
+        if (err < bestErr)
+            bestErr = err, best = int(i);
     }
-    reinterpret_cast<uint32_t*>(table)[0] = count;
-    g_on = count > 0;
-    g_version++;
-    Log("livery: %u decals from livery.txt", count);
+    return best >= 0 || sizedOnly ? best : any;
+}
+
+void Changed()
+{
+    g_dirty = true, g_changedAt = GetTickCount64(), g_rowsVersion++;
+    Build();
 }
 } // namespace
 
-const uint8_t* Blob(uint32_t& version)
+const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion)
 {
-    static const bool off = getenv("GT4_LIVERY") && atoi(getenv("GT4_LIVERY")) == 0;
-    if (off)
+    if (Off())
         return nullptr;
+    std::lock_guard lock(g_m);
     const ULONGLONG now = GetTickCount64();
-    if (now - g_checked >= 1000)
+    if (g_tableVersion == 0)
+        g_checked = now, LoadAll();
+    else if (now - g_checked >= 1000)
     {
         g_checked = now;
-        WIN32_FILE_ATTRIBUTE_DATA a{};
-        const bool there = GetFileAttributesExW((Folder() + L"livery.txt").c_str(), GetFileExInfoStandard, &a) != 0;
-        const FILETIME stamp = there ? a.ftLastWriteTime : FILETIME{};
-        if (CompareFileTime(&stamp, &g_stamp) != 0 || (g_version == 0 && there))
+        if (g_dirty && now - g_changedAt > 500 && g_editing >= 0 && g_editing < int(g_liveries.size()))
+            Save(g_liveries[size_t(g_editing)]), g_dirty = false;
+        else if (!g_dirty && FilesChanged())
         {
-            g_stamp = stamp;
-            if (there)
-                Load();
-            else
-                g_on = false, g_version++;
+            const std::string keep = g_editing >= 0 && g_editing < int(g_liveries.size()) ? Narrow(g_liveries[size_t(g_editing)].file) : "";
+            LoadAll();
+            for (size_t i = 0; i < g_liveries.size(); i++)
+                if (Narrow(g_liveries[i].file) == keep)
+                    g_editing = int(i);
+            g_rowsVersion++;
         }
     }
-    version = g_version;
-    return g_on ? g_blob.data() : nullptr;
+    tableVersion = g_tableVersion, atlasVersion = g_atlasVersion;
+    return g_any || g_open ? g_blob.data() : nullptr;
+}
+
+void Copy(uint8_t* dst, size_t from, size_t bytes)
+{
+    std::lock_guard lock(g_m);
+    if (g_blob.size() >= from + bytes)
+        memcpy(dst, g_blob.data() + from, bytes);
 }
 
 bool On()
 {
-    uint32_t v;
-    return Blob(v) != nullptr;
+    uint32_t a, b;
+    return Blob(a, b) != nullptr;
 }
+
+int Match(const float dims[3])
+{
+    std::lock_guard lock(g_m);
+    return MatchLocked(dims, false);
+}
+
+// --- the editor
+
+bool EditorOpen() { return g_open; }
+
+void EditorToggle()
+{
+    if (Off())
+        return;
+    std::lock_guard lock(g_m);
+    g_open = !g_open;
+    if (!g_open && g_dirty && g_editing >= 0 && g_editing < int(g_liveries.size()))
+        Save(g_liveries[size_t(g_editing)]), g_dirty = false;
+    g_targetSeen = false, g_rowsVersion++;
+    Build();
+    Log("livery: editor %s", g_open ? "opened" : "closed");
+}
+
+void EditorTarget(const float dims[3])
+{
+    std::lock_guard lock(g_m);
+    memcpy(g_target, dims, sizeof g_target);
+    if (g_targetSeen)
+        return;
+    g_targetSeen = true;
+    // the livery of the car in front of the camera, or a new one for it (written with its first decal)
+    const int found = MatchLocked(dims, true);
+    if (found >= 0)
+        g_editing = found;
+    else
+    {
+        Livery l;
+        l.name = g_playerCar.empty() ? "My car" : g_playerCar;
+        memcpy(l.dims, dims, sizeof l.dims);
+        g_liveries.push_back(l);
+        g_editing = int(g_liveries.size()) - 1;
+    }
+    g_decal = std::min<int>(g_decal, std::max<int>(0, int(g_liveries[size_t(g_editing)].decals.size()) - 1));
+    g_rowsVersion++;
+    Build();
+}
+
+void EditorPicked(int side, float u, float v)
+{
+    std::lock_guard lock(g_m);
+    if (g_editing < 0 || g_editing >= int(g_liveries.size()))
+        return;
+    Livery& l = g_liveries[size_t(g_editing)];
+    if (l.decals.empty())
+    {
+        const std::vector<std::string> pics = PictureFiles();
+        if (pics.empty())
+            return;
+        Decal d;
+        d.picture = pics[0];
+        l.decals.push_back(d), g_decal = 0;
+    }
+    Decal& d = l.decals[size_t(std::clamp(g_decal, 0, int(l.decals.size()) - 1))];
+    d.side = side, d.u = u, d.v = v;
+    Changed();
+}
+
+bool EditorTakeClick(float& u, float& v)
+{
+    std::lock_guard lock(g_m);
+    if (!g_open || !g_clickWanted)
+        return false;
+    g_clickWanted = false, u = g_clickU, v = g_clickV;
+    return true;
+}
+
+namespace
+{
+enum Row { kCar, kDecal, kPicture, kSide, kU, kV, kSize, kAngle, kOpacity, kMirror, kAdd, kRemove, kRows };
+}
+
+void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButtons, int wheel, bool shift)
+{
+    std::lock_guard lock(g_m);
+    if (!g_open)
+        return;
+    const uint16_t pressed = held & ~g_lastHeld;
+    const ULONGLONG now = GetTickCount64();
+    const uint16_t lr = (1u << 5) | (1u << 7), ud = (1u << 4) | (1u << 6);
+    bool repeat = false;
+    if (held & (lr | ud) & g_lastHeld)
+    {
+        if (now >= g_repeatAt)
+            repeat = true, g_repeatAt = now + 60;
+    }
+    else
+        g_repeatAt = now + 350;
+    g_lastHeld = held;
+    const uint16_t act = pressed | (repeat ? held & (lr | ud) : 0);
+    // the mouse: a click or a drag puts the decal there (the renderer finds where on the car)
+    if ((mouseButtons & 1) && mouseU >= 0 && mouseU <= 1 && mouseV >= 0 && mouseV <= 1)
+        g_clickWanted = true, g_clickU = mouseU, g_clickV = mouseV;
+    g_lastMouse = mouseButtons;
+    if (act & (1u << 4))
+        g_row = (g_row + kRows - 1) % kRows, g_rowsVersion++;
+    if (act & (1u << 6))
+        g_row = (g_row + 1) % kRows, g_rowsVersion++;
+    if (g_editing < 0 || g_editing >= int(g_liveries.size()))
+        return;
+    Livery& l = g_liveries[size_t(g_editing)];
+    const int step = (act & (1u << 5)) ? 1 : (act & (1u << 7)) ? -1 : 0;
+    const bool pick = (pressed & (1u << 14)) != 0;
+    Decal* d = l.decals.empty() ? nullptr : &l.decals[size_t(std::clamp(g_decal, 0, int(l.decals.size()) - 1))];
+    if (d && wheel)
+    {
+        if (shift)
+            d->angle = std::remainder(d->angle + 5.0f * float(wheel), 360.0f);
+        else
+            d->size = std::clamp(d->size * std::pow(1.08f, float(wheel)), 0.02f, 10.0f);
+        Changed();
+    }
+    if (!step && !pick)
+        return;
+    switch (g_row)
+    {
+    case kDecal:
+        if (!l.decals.empty())
+            g_decal = (g_decal + step + int(l.decals.size())) % int(l.decals.size()), g_rowsVersion++, Build();
+        break;
+    case kPicture:
+        if (d)
+        {
+            const std::vector<std::string> pics = PictureFiles();
+            if (!pics.empty())
+            {
+                int at = int(std::find(pics.begin(), pics.end(), d->picture) - pics.begin());
+                at = (at + step + int(pics.size())) % int(pics.size());
+                d->picture = pics[size_t(at)], Changed();
+            }
+        }
+        break;
+    case kSide:
+        if (d)
+            d->side = (d->side + step + 5) % 5, Changed();
+        break;
+    case kU:
+        if (d)
+            d->u = std::clamp(d->u + 0.02f * float(step), -1.5f, 1.5f), Changed();
+        break;
+    case kV:
+        if (d)
+            d->v = std::clamp(d->v + 0.02f * float(step), -1.5f, 1.5f), Changed();
+        break;
+    case kSize:
+        if (d)
+            d->size = std::clamp(d->size * (step > 0 ? 1.05f : 1.0f / 1.05f), 0.02f, 10.0f), Changed();
+        break;
+    case kAngle:
+        if (d)
+            d->angle = std::remainder(d->angle + 5.0f * float(step), 360.0f), Changed();
+        break;
+    case kOpacity:
+        if (d)
+            d->opacity = std::clamp(d->opacity + 0.05f * float(step), 0.0f, 1.0f), Changed();
+        break;
+    case kMirror:
+        if (d)
+            d->mirror = !d->mirror, Changed();
+        break;
+    case kAdd:
+        if (pick)
+        {
+            const std::vector<std::string> pics = PictureFiles();
+            if (!pics.empty() && l.decals.size() < kMaxDecals)
+            {
+                Decal n = d ? *d : Decal{};
+                if (!d)
+                    n.picture = pics[0];
+                n.v = std::clamp(n.v - 0.2f, -1.0f, 1.0f);
+                l.decals.push_back(n), g_decal = int(l.decals.size()) - 1, Changed();
+            }
+        }
+        break;
+    case kRemove:
+        if (pick && d)
+        {
+            l.decals.erase(l.decals.begin() + std::clamp(g_decal, 0, int(l.decals.size()) - 1));
+            g_decal = std::max(0, g_decal - 1), Changed();
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
+{
+    std::lock_guard lock(g_m);
+    version = g_rowsVersion;
+    selected = g_row;
+    const Livery* l = g_editing >= 0 && g_editing < int(g_liveries.size()) ? &g_liveries[size_t(g_editing)] : nullptr;
+    const Decal* d = l && !l->decals.empty() ? &l->decals[size_t(std::clamp(g_decal, 0, int(l->decals.size()) - 1))] : nullptr;
+    int n = 0;
+    const auto row = [&](const char* label, const char* value, float fill = -1.0f) -> ChasePageRow& {
+        ChasePageRow& r = rows[n++];
+        r = ChasePageRow{};
+        snprintf(r.label, sizeof r.label, "%s", label);
+        snprintf(r.value, sizeof r.value, "%s", value);
+        r.fill = fill;
+        return r;
+    };
+    char v[64];
+    if (max < kRows)
+        return 0;
+    row("Car", l ? l->name.c_str() : (g_targetSeen ? "" : "no car in sight"));
+    snprintf(v, sizeof v, l && !l->decals.empty() ? "%d of %zu" : "none yet", g_decal + 1, l ? l->decals.size() : size_t(0));
+    row("Decal", v);
+    row("Picture", d ? d->picture.c_str() : "click the car");
+    row("Side", d ? kSides[d->side] : "-");
+    snprintf(v, sizeof v, "%.2f", d ? d->u : 0.0f);
+    row(d && d->side == 2 ? "Across" : "Along", v, d ? std::clamp((d->u + 1) * 0.5f, 0.0f, 1.0f) : -1.0f);
+    snprintf(v, sizeof v, "%.2f", d ? d->v : 0.0f);
+    row(d && d->side == 2 ? "Along" : "Up", v, d ? std::clamp((d->v + 1) * 0.5f, 0.0f, 1.0f) : -1.0f);
+    snprintf(v, sizeof v, "%.2f m", d ? d->size : 0.0f);
+    row("Size (wheel)", v, d ? std::clamp(d->size / 3.0f, 0.0f, 1.0f) : -1.0f);
+    snprintf(v, sizeof v, "%.0f deg", d ? d->angle : 0.0f);
+    row("Angle (Shift+wheel)", v, d ? (d->angle + 180.0f) / 360.0f : -1.0f);
+    snprintf(v, sizeof v, "%.0f %%", d ? d->opacity * 100.0f : 0.0f);
+    row("Opacity", v, d ? d->opacity : -1.0f);
+    ChasePageRow& m = row("Mirror on the other side", "");
+    m.check = true, m.checked = d && d->mirror;
+    row("Add a decal", "", -1.0f).button = true;
+    row("Remove this decal", "", -1.0f).button = true;
+    return n;
+}
+
+void SetPlayerCar(const char* name)
+{
+    if (!name)
+        return;
+    std::lock_guard lock(g_m);
+    g_playerCar = name;
+}
+
+bool WantsCarName() { return !Off(); }
 } // namespace livery

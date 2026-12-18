@@ -41,3 +41,5 @@ void ChasePageCompose(float scale, const ChasePageRow* rows, int n, int selected
 // the triple screen layout's page (hal/triple.h), as the chase camera's
 void VrHudPageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba);
 void TriplePageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba);
+// the livery editor's page (host/livery.h), as the chase camera's
+void LiveryPageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba);

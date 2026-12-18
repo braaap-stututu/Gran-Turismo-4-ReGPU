@@ -1,3 +1,4 @@
+#include "host/livery.h"
 #include "discord.h"
 #include "hal/game_abi.h"
 
@@ -785,8 +786,9 @@ void PresenceNote(const char* tag, const char* text)
 // --- from the game's code (src/game/runtime/telemetry.c)
 extern "C" int GT4_GAME_ABI gt4_presence_on(void)
 {
+    // (the livery editor names a new livery after the player's car: host/livery.h)
     if (!On())
-        return 0;
+        return livery::WantsCarName() ? 1 : 0;
     Start();
     return 1;
 }
@@ -794,11 +796,15 @@ extern "C" int GT4_GAME_ABI gt4_presence_on(void)
 extern "C" void GT4_GAME_ABI gt4_presence_race(const char* course, const char* car, const char* label, int runMode, int rank, int cars,
                                   int lap, int laps)
 {
+    // (GT4 writes an apostrophe as a backquote: "Ka `01")
+    auto name = [](const char* n) { std::string o = Utf8Of(n); for (char& ch : o) if (ch == '`') ch = '\''; return o; };
+    if (car)
+        livery::SetPlayerCar(name(car).c_str());
+    if (!On())
+        return;
     const ULONGLONG now = GetTickCount64();
     std::lock_guard lock(g_lock);
     Race& r = g_state.race;
-    // (GT4 writes an apostrophe as a backquote: "Ka `01")
-    auto name = [](const char* n) { std::string o = Utf8Of(n); for (char& ch : o) if (ch == '`') ch = '\''; return o; };
     const char* known = course ? CourseName(course) : nullptr;
     const std::string c = known ? std::string(known) : name(course), l = label ? label : "";
     const bool fresh = !r.at || now - r.at > 5000 || c != r.course || l != r.label || (runMode >= 2) != (r.runMode >= 2) ||

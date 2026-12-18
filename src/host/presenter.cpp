@@ -93,6 +93,7 @@ Presenter g_p;
 // Mouse state for the pad, written by the window thread and read by the IOP pad service.
 std::atomic<int> g_wheel[2]{};       // [0] vertical, [1] horizontal, in notches
 std::atomic<unsigned> g_mouseButtons{};
+std::atomic<unsigned> g_mouseRaw{}; // the buttons as they are, none swallowed (the livery editor)
 // The cursor over the client area (physical pixels), bumped on every move, for the game's own pointer;
 // and when the game last drew that pointer (GetTickCount64), to hide the Windows cursor meanwhile.
 std::atomic<uint32_t> g_mouseXY{}, g_mouseMoves{};
@@ -656,6 +657,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MBUTTONUP:
     {
         unsigned held = ((wp & MK_LBUTTON) ? 1u : 0u) | ((wp & MK_RBUTTON) ? 2u : 0u) | ((wp & MK_MBUTTON) ? 4u : 0u);
+        g_mouseRaw = held;
         if (g_swallowLeft)
         {
             if (!(held & 1))
@@ -670,7 +672,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KILLFOCUS:
     case WM_CAPTURECHANGED:
         if (msg == WM_KILLFOCUS || HWND(lp) != hwnd)
-            g_mouseButtons = 0;
+            g_mouseButtons = 0, g_mouseRaw = 0;
         break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -836,6 +838,19 @@ void* PresenterWindow() { return g_p.window; }
 extern "C" void GT4_GAME_ABI gt4_quit_game() { PostMessageW(g_p.window, WM_CLOSE, 0, 0); } // the title menu's Quit: as the window's close button
 bool PresenterTakeCapture() { return g_captures.exchange(0) != 0; }
 unsigned PresenterMouseButtons() { return g_mouseButtons; }
+unsigned PresenterMouseRaw() { return g_mouseRaw; }
+bool PresenterMousePicture(float& u, float& v)
+{
+    if (!g_p.width || !g_p.height)
+        return false;
+    const uint32_t xy = g_mouseXY;
+    uint32_t px, py, pw, ph;
+    GetSettings().PictureRect(g_p.width, g_p.height, px, py, pw, ph);
+    if (!pw || !ph)
+        return false;
+    u = (float(int16_t(xy & 0xFFFF)) - float(px) + 0.5f) / float(pw), v = (float(int16_t(xy >> 16)) - float(py) + 0.5f) / float(ph);
+    return true;
+}
 
 extern "C" int GT4_GAME_ABI gt4_mouse_moved(float* u, float* v)
 {
