@@ -12,6 +12,7 @@
 #include <cstdlib>
 
 #include "hal/kernel.h"
+#include "host/automation.h"
 #include "host/log.h"
 #include "host/settings.h"
 
@@ -88,6 +89,8 @@ double Ease(int kind, unsigned serial, float t)
 // `serial` (0..1).
 extern "C" void GT4_GAME_ABI gt4_look_view(float* m, int kind, const float* pivot, unsigned serial, float t)
 {
+    if (host::AutomationCameraView(m))
+        return;
     if (!gt4_look_camera())
         return;
     if (kind && pivot)

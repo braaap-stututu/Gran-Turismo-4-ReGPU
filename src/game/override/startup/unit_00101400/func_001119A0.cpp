@@ -17,6 +17,7 @@ extern "C" void func_00387EF0(void *, int, int);
    behind) and no introduction: its command (the race runner's hud, D_006187A8, +0) is START the
    first time and EXIT once the race is over (+0x46C set), as the screen leaves it. */
 extern "C" int gt4_direct_racing;
+extern "C" int gt4_auto_force_exit;
 extern "C" s32 *D_006187A8;
 
 extern "C" void func_001119A0(Self *arg0) {
@@ -29,9 +30,14 @@ extern "C" void func_001119A0(Self *arg0) {
     func_00387EF0(arg0, 4, 1);
     func_0012BFC0((int)arg0);
     func_0012BFD0(1);
-    if (gt4_direct_racing) {
+    if (gt4_direct_racing || gt4_auto_force_exit) {
         s32 *hud = D_006187A8;
-        hud[0] = hud[0x46C / 4] == 0 ? 1 : 2;
+        if (gt4_auto_force_exit) {
+            gt4_auto_force_exit = 0;
+            hud[0] = 2;
+        } else {
+            hud[0] = hud[0x46C / 4] == 0 ? 1 : 2;
+        }
     } else {
         func_0010FE40(D_0068D3B8);
     }

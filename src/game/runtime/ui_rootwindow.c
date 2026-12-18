@@ -46,6 +46,11 @@ extern void func_0024B248(void *, int);
 extern int gt4_mouse_mode(void); /* host: the mouse moved since the last key or pad button */
 extern int gt4_dialog_pointer(void *window); /* input_natives.c: the mouse points at a dialog's buttons */
 extern int gt4_mouse_pointer_wanted(void); /* host: mouse mode, and the mouse moved in the last seconds */
+extern int gt4_auto_active(void);
+extern void gt4_auto_ui_begin_frame(unsigned root_win, unsigned focus_widget, unsigned hover_widget,
+                                    float cursor_x, float cursor_y, int pointer_shown);
+extern int gt4_auto_ui_take_focus(unsigned *out_widget);
+extern void func_00235C80(void *window, void *widget);
 
 #define I32(p, o) (*(int *)((char *)(p) + (o)))
 #define F32(p, o) (*(float *)((char *)(p) + (o)))
@@ -104,6 +109,19 @@ void game_22FFD0(char *self)
 
     I32(self, 0x1D00) = 0;              /* transform stack depth */
     I32(self, 0x1D54) += 1;             /* frame counter */
+    if (gt4_auto_active())
+    {
+        unsigned wantFocus = 0;
+        void *curFocus = func_0022F350(self);
+        if (!curFocus) curFocus = func_0022F2A0(self);
+        if (gt4_auto_ui_take_focus(&wantFocus) && wantFocus)
+            func_00235C80(self, (void *)(unsigned long)wantFocus);
+        gt4_auto_ui_begin_frame((unsigned)(unsigned long)self,
+                                (unsigned)(unsigned long)curFocus,
+                                (unsigned)(unsigned long)func_0022F0F8(self),
+                                F32(sx, 8), F32(sy, 8),
+                                I32(self, 0x1D48) != 0 ? 1 : 0);
+    }
     r = (float *)func_002314A8(self);
     if ((char *)r != self + 0x720)
     {

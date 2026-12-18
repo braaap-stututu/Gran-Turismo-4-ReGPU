@@ -41,6 +41,7 @@ extern "C" void gt4_fpe_thread_init();
 #include "hal/game.h"
 #include "hal/gs.h"
 #include "hal/iop.h"
+#include "host/automation.h"
 #include "host/log.h"
 
 using namespace hal;
@@ -462,6 +463,10 @@ DWORD WINAPI TimerThread(void*)
             lastNow = now.QuadPart;
         }
         double secs = before + speed * double(now.QuadPart - start.QuadPart - held) / double(freq.QuadPart);
+        // Live automation speed change (set_speed RPC): rebase smoothly without clock jumps.
+        const double dynSpeed = host::AutomationSpeedOverride(speed);
+        if (std::fabs(dynSpeed - speed) > 1e-6)
+            before = secs, start = now, speed = dynSpeed, held = 0;
         // (by the VBLANKs given, game time: the clock runs ahead of them when the host falls behind;
         // the clock itself goes on from where it is, never back: alarms wait on its hsyncs)
         if (speed != 1.0 && (double(g_vsyncs) / 59.94 >= until || hal::MarkSeconds() >= 0.0))

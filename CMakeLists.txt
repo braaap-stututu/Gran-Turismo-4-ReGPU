@@ -93,7 +93,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 else()
     target_compile_options(gt4pc PRIVATE /arch:${GT4_ARCH} /utf-8 /Zc:preprocessor)
 endif()
-target_link_libraries(gt4pc PRIVATE zlibstatic chdr-static d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid windowscodecs ole32 mfplat mfreadwrite mfuuid)
+target_link_libraries(gt4pc PRIVATE zlibstatic chdr-static d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid windowscodecs ole32 mfplat mfreadwrite mfuuid ws2_32)
 # Whole-program and profile-guided optimisation of the host code (MSVC only; link with MSVC's link.exe, not lld-link:
 # configure a build folder of its own with -DCMAKE_LINKER=link.exe). GT4_PGO: off; ltcg (/GL + /LTCG); gen (instrumented:
 # run it, then exit normally, which writes gt4pc!N.pgc beside the .pgd); use (built with GT4_PGO_PGD and its .pgc files).

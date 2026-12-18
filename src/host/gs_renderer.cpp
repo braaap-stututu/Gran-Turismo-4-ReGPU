@@ -10,6 +10,7 @@
 #include "hal/game_abi.h"
 #include <set>
 #include <string>
+#include "host/automation.h"
 #include "gs_renderer.h"
 #include "hal/kernel.h"
 
@@ -1581,6 +1582,9 @@ constexpr uint32_t kCacheMagic = 0x43535447, kCacheVersion = 104; // 'GTSC'
 
 std::wstring CachePath()
 {
+    wchar_t custom[MAX_PATH];
+    if (const DWORD cn = GetEnvironmentVariableW(L"GT4_SHADER_CACHE_FILE", custom, MAX_PATH); cn > 0 && cn < MAX_PATH)
+        return std::wstring(custom, cn);
     wchar_t path[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
     std::wstring w(path, n);
@@ -9001,6 +9005,81 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             list->RSSetScissorRects(1, &rect);
             g_replay.meta[slot] = { hal::GameSeconds(), unsigned(g_r.number), shadow, unsigned((dispfb & 0x1FF) | ((dispfb >> 43) & 0x7FF) << 16), unsigned(f.why), unsigned(f.merged) };
             g_replay.count++;
+        }
+        // Live on-demand screenshot RPC (host/automation.h): captures target or window backbuffer
+        // immediately on this presented frame and returns RGBA8 to AutomationFinishShot.
+        if (host::AutoShotReq aReq; !shadow && !triHold && host::AutomationTakeShotReq(aReq))
+        {
+            const bool win = aReq.window;
+            const float sc = shown->sx;
+            const UINT w = win ? ow : UINT(std::lround(UINT(srcW) * sc));
+            const UINT h = win ? oh : UINT(std::lround(UINT(srcH) * shown->sy));
+            const UINT pitch = (w * 4 + 255) & ~255u;
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC rd{};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            rd.Width = UINT64(pitch) * h;
+            rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+            rd.SampleDesc.Count = 1;
+            rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ComPtr<ID3D12Resource> rb;
+            bool ok = false;
+            std::vector<uint8_t> rgba;
+            if (w > 0 && h > 0 && SUCCEEDED(g_r.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))))
+            {
+                Target* tt = &t;
+                if (!win)
+                    GrowTarget(list, *tt, UINT(x0) + UINT(srcW), UINT(y0) + UINT(srcH));
+                DrawShaderPanel(list);
+                DrawMouseToast(list);
+                DrawChaseOverlay(list);
+                DrawTripleOverlay(list);
+                ID3D12Resource* from = win ? PresenterBackBuffer() : tt->tex.Get();
+                D3D12_RESOURCE_BARRIER bb{};
+                bb.Transition.pResource = from;
+                bb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                bb.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                bb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                if (win)
+                    NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &bb);
+                else
+                    Transition(list, *tt, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                D3D12_TEXTURE_COPY_LOCATION dst{ rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, src{ from, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                dst.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch };
+                src.SubresourceIndex = 0;
+                const D3D12_BOX box{ win ? 0 : UINT(x0 * sc), win ? 0 : UINT(y0 * shown->sy), 0, (win ? 0 : UINT(x0 * sc)) + w, (win ? 0 : UINT(y0 * shown->sy)) + h, 1 };
+                g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                if (win)
+                {
+                    std::swap(bb.Transition.StateBefore, bb.Transition.StateAfter);
+                    NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &bb);
+                }
+                Transition(list, *tt, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                Transition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                PresenterEndFrame();
+                g_slotFence[g_r.frame] = PresenterLastFence();
+                PresenterWaitIdle();
+                SyncReadbacksDone(f);
+                rgba.resize(size_t(w) * h * 4);
+                void* m = nullptr;
+                const D3D12_RANGE range{ 0, SIZE_T(rd.Width) };
+                if (SUCCEEDED(rb->Map(0, &range, &m)))
+                {
+                    for (UINT y = 0; y < h; y++)
+                        memcpy(&rgba[size_t(y) * w * 4], static_cast<uint8_t*>(m) + size_t(y) * pitch, size_t(w) * 4);
+                    rb->Unmap(0, nullptr);
+                    for (size_t i = 3; i < rgba.size(); i += 4)
+                    {
+                        if (aReq.alpha)
+                            rgba[i - 3] = rgba[i - 2] = rgba[i - 1] = rgba[i];
+                        rgba[i] = 255;
+                    }
+                    ok = true;
+                }
+                host::AutomationFinishShot(aReq.id, ok, w, h, rgba, aReq.path);
+                return;
+            }
+            host::AutomationFinishShot(aReq.id, false, 0, 0, rgba, aReq.path);
         }
         // GT4_SHOT=t1,t2,...: at those seconds after the first frame, copy the shown picture to a
         // readback buffer and write it to frame_<t>.png in the working directory (a test aid that

@@ -37,6 +37,7 @@
 #include <thread>
 #include <vector>
 
+#include "host/automation.h"
 #include "host/log.h"
 #include "host/presenter.h"
 #include "host/settings.h"
@@ -1084,6 +1085,8 @@ extern "C" int GT4_GAME_ABI gt4_wheel_shift(void)
 
 bool WheelPresent()
 {
+    if (host::AutomationWheelPresent())
+        return true;
     std::lock_guard<std::mutex> l(g.lock);
     if (!g.started)
         Start();
@@ -1092,6 +1095,22 @@ bool WheelPresent()
 
 bool WheelRead(WheelInput& in)
 {
+    float as = 0, at = 0, ab = 0, ah = 0;
+    int agear = -1;
+    uint32_t abtn = 0;
+    uint8_t ahat = 0xFF;
+    if (host::AutomationWheelOverride(as, at, ab, ah, agear, abtn, ahat))
+    {
+        in = WheelInput{};
+        in.steer = int16_t(std::lround(std::clamp(as, -1.0f, 1.0f) * 32767.0f));
+        in.throttle = uint16_t(std::clamp(at, 0.0f, 1.0f) * 65535.0f);
+        in.brake = uint16_t(std::clamp(ab, 0.0f, 1.0f) * 65535.0f);
+        in.handbrake = std::clamp(ah, 0.0f, 1.0f);
+        in.gear = agear;
+        in.buttons = abtn;
+        in.hat = ahat;
+        return true;
+    }
     if (!WheelPresent())
         return false;
     if (g.fake)
