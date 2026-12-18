@@ -6183,7 +6183,11 @@ void UltrawideHud(hal::GsFrame& f)
     // a fill of the whole screen (a replay's fade) is sprites side by side, 64 pixels wide each: the
     // last of those that together reach from edge to edge
     size_t across = 0;
-    uint8_t drawn[512]{}; // by FBP, what this frame has drawn there so far: 1 sprites of the game's own textures, 2 anything else
+    // by FBP, what was last drawn there: 1 sprites of the game's own textures, 2 anything else. Kept from earlier frames for
+    // a buffer this frame leaves alone: the tyre display's is redrawn only every few pictures, and on the others its copy
+    // onto the screen was not taken for HUD, so it jumped between its squeezed place and its 16:9 one (a flicker).
+    static uint8_t drawn[512]{};
+    bool seen[512]{}; // (drawn into this frame: its kind starts again)
     const auto fill = [&](const hal::GsPrim& p) {
         return p.type == 6 && p.count == 2 && !((p.prim >> 4) & 1) && uint32_t(p.frame & 0x1FF) * 32 == fbp;
     };
@@ -6195,6 +6199,8 @@ void UltrawideHud(hal::GsFrame& f)
         const uint32_t into = uint32_t(p.frame & 0x1FF);
         if (into * 32 != fbp)
         {
+            if (!seen[into])
+                seen[into] = true, drawn[into] = 0;
             drawn[into] |= p.type == 6 && p.fbTex < 0 && !p.Mem() ? 1 : 2;
             continue;
         }
@@ -6315,7 +6321,8 @@ void VrHud(hal::GsFrame& f, int eye)
             for (int n = 0; n < p.count; n++)
                 it->second.first = std::min(it->second.first, p.v[n].x), it->second.second = std::max(it->second.second, p.v[n].x);
         }
-    uint8_t drawn[512]{}; // (as UltrawideHud's: a small buffer of plain sprites, the tyre display's, is HUD too)
+    static uint8_t drawn[512]{}; // (as UltrawideHud's: a small buffer of plain sprites, the tyre display's, is HUD too, also
+    bool seen[512]{};            // on a picture that leaves it as it was)
     for (hal::GsPrim& p : f.prims)
     {
         if (p.type == kDeadPrim)
@@ -6323,6 +6330,8 @@ void VrHud(hal::GsFrame& f, int eye)
         const uint32_t into = uint32_t(p.frame & 0x1FF);
         if (into * 32 != fbp)
         {
+            if (!seen[into])
+                seen[into] = true, drawn[into] = 0;
             drawn[into] |= p.type == 6 && p.fbTex < 0 && !p.Mem() ? 1 : 2;
             continue;
         }
@@ -6971,13 +6980,16 @@ void TripleHud(hal::GsFrame& f)
         w = 640;
     const float x0 = float((f.displayFb >> 32) & 0x7FF);
     size_t dropped = 0;
-    uint8_t drawn[512]{}; // (as UltrawideHud's: a small buffer of plain sprites, the tyre display's, is HUD too)
+    static uint8_t drawn[512]{}; // (as UltrawideHud's: a small buffer of plain sprites, the tyre display's, is HUD too, also
+    bool seen[512]{};            // on a picture that leaves it as it was)
     std::erase_if(f.prims, [&](const hal::GsPrim& p) {
         if (p.type == kDeadPrim)
             return false;
         const uint32_t into = uint32_t(p.frame & 0x1FF);
         if (into * 32 != fbp)
         {
+            if (!seen[into])
+                seen[into] = true, drawn[into] = 0;
             drawn[into] |= p.type == 6 && p.fbTex < 0 && !p.Mem() ? 1 : 2;
             return false;
         }
