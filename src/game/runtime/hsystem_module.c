@@ -652,6 +652,12 @@ unsigned func_00579330(unsigned *rng);
 float game_578598(unsigned *rng) __asm__("_func_00578598");
 float game_578598(unsigned *rng)
 {
+    /* A replay camera can ask with no state set (its +0x180 still 0: a 32-car GT Mode replay crashed here,
+       func_003814A0 -> func_00384928). The PS2 reads and writes the word at address 0 then; natively there is
+       nothing at 0, so the same thing on a word of its own. */
+    static unsigned zero_page;
+    if (!rng)
+        rng = &zero_page;
     unsigned v = func_00579330(rng), bits = 0;
     if (v != 0)
     {
