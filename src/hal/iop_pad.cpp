@@ -171,7 +171,7 @@ bool ScriptedKey(int vk)
 }
 
 // GT4_INPUT also takes time:@X/Y (the mouse moves to X, Y: fractions of the window's client area) and
-// time:@click / time:@rclick (a left / right click of 0.1 s there), posted to the game window as its
+// time:@click / time:@rclick (a left / right click of 0.1 s there), time:@down / time:@up (the left button, for drags), posted to the game window as its
 // Windows mouse messages, so scripted runs drive the mouse as a real one does (hidden windows too).
 void ScriptedMouse()
 {
@@ -190,7 +190,9 @@ void ScriptedMouse()
             c = end ? end + 1 : "";
             if (item.empty() || item[0] != '@')
                 continue;
-            if (item == "@click" || item == "@rclick")
+            if (item == "@down" || item == "@up") // (the left button pressed or let go, for drags)
+                v.push_back({ at, UINT(item == "@down" ? WM_LBUTTONDOWN : WM_LBUTTONUP), -1, -1 });
+            else if (item == "@click" || item == "@rclick")
             {
                 const bool left = item == "@click";
                 v.push_back({ at, UINT(left ? WM_LBUTTONDOWN : WM_RBUTTONDOWN), -1, -1 });

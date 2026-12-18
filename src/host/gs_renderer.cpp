@@ -20,6 +20,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -424,9 +425,34 @@ R"(
 struct NV { P v; float2 cd : SV_ClipDistance0; };
 // The livery (livery.h): its table at the end of the mesh ring, then a 2048 x 2048 RGBA atlas
 static const uint kLivery = 64u << 20;
+float4 LiveryPaintTexel(uint at, int2 p) {
+    const uint v = meshes.Load(at + (uint(p.y) * 512u + uint(p.x)) * 4u);
+    return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
+}
 float4 LiveryTexel(int2 at) {
     const uint v = meshes.Load(kLivery + 4096u + (uint(at.y) * 2048u + uint(at.x)) * 4u);
     return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
+}
+// The livery's paint (the editor's brush and spray can): a 512 x 512 picture for each face of the body's box, in slot s
+// after the atlas; each face's where the surface faces it, blended where two meet
+float3 LiveryPaint(float3 mp, float4 mh, float3 nrm, float3 c, uint s, float shade) {
+    const uint base = kLivery + 4096u + 2048u * 2048u * 4u + s * 5u * 512u * 512u * 4u;
+    [unroll] for (uint face = 0; face < 5; face++) {
+        const uint axis = face < 2u ? 0u : face == 2u ? 1u : 2u;
+        const float sign = face == 0u || face == 4u ? -1.0 : 1.0;
+        const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
+        const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
+        if (along * sign < 0.0 || facing < 0.3) continue;
+        const float2 uv = axis == 0u ? mp.zy / mh.zy : axis == 1u ? mp.xz / mh.xz : mp.xy / mh.xy;
+        const float2 px = clamp((float2(uv.x, -uv.y) * 0.5 + 0.5) * 512.0 - 0.5, 0.0, 511.0);
+        const int2 i0 = int2(floor(px)), i1 = min(i0 + 1, 511);
+        const float2 w = px - float2(i0);
+        const uint at = base + face * 512u * 512u * 4u;
+        const float4 t = lerp(lerp(LiveryPaintTexel(at, i0), LiveryPaintTexel(at, int2(i1.x, i0.y)), w.x),
+                              lerp(LiveryPaintTexel(at, int2(i0.x, i1.y)), LiveryPaintTexel(at, i1), w.x), w.y);
+        c = lerp(c, saturate(t.rgb * shade), t.a * smoothstep(0.3, 0.55, facing));
+    }
+    return c;
 }
 float3 LiveryDecals(float3 mp, float4 mh, float3 c) {
     const uint n = min(meshes.Load(kLivery), 51u);
@@ -440,6 +466,10 @@ float3 LiveryDecals(float3 mp, float4 mh, float3 c) {
         const float4 e0 = asfloat(meshes.Load4(at)), e1 = asfloat(meshes.Load4(at + 16u)), e2 = asfloat(meshes.Load4(at + 32u)),
                      e3 = asfloat(meshes.Load4(at + 48u));
         if (abs(e3.z - mh.w) > 0.5) continue; // (another car's livery)
+        if (uint(e0.x) == 5u) { // its paint (the decals after it go over it)
+            c = LiveryPaint(mp, mh, nrm, c, uint(e2.x), shade);
+            continue;
+        }
         const uint axis = uint(e0.x);
         const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
         const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
@@ -3583,10 +3613,10 @@ void DrawLiveryOverlay(ID3D12GraphicsCommandList* list)
     const D3D12_RESOURCE_DESC bd = bb->GetDesc();
     const float scale = std::clamp(float(bd.Height) / 1080.0f, 0.75f, 2.0f);
     OverlayPicture& o = g_liveryPage;
-    ChasePageRow rows[16];
+    ChasePageRow rows[24];
     int selected = 0;
     uint32_t version = 0;
-    const int n = livery::EditorRows(rows, 16, selected, version);
+    const int n = livery::EditorRows(rows, 24, selected, version);
     if (!n)
         return;
     if (!o.have || scale != o.scale || version != g_liveryPageVersion)
@@ -5535,6 +5565,16 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
             to(D3D12_RESOURCE_STATE_COPY_DEST);
             g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, bytes);
         }
+    // the paint faces painted on since the last picture (1 MB each)
+    for (uint32_t dirty = livery::TakePaintDirty(); dirty; dirty &= dirty - 1)
+    {
+        const size_t start = livery::kPaintOffset + size_t(std::countr_zero(dirty)) * livery::kPaintFaceBytes;
+        uint8_t* at;
+        const auto [from, off] = RingAlloc(livery::kPaintFaceBytes, at);
+        livery::Copy(at, start, livery::kPaintFaceBytes);
+        to(D3D12_RESOURCE_STATE_COPY_DEST);
+        g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, livery::kPaintFaceBytes);
+    }
     to(kRead);
 }
 

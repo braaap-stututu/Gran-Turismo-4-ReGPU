@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <utility>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -39,6 +40,8 @@ struct Livery
     std::string name;
     float dims[3] = {};   // the body's box (GT4's units); 0: any car
     bool mine = true;     // on the player's car alone (with a size)
+    bool painted = false; // the editor's paint (its five pictures beside the file)
+    int paintSlot = -1;   // where its paint is in the blob (kPaintSlots of them)
     std::vector<Decal> decals;
     bool Sized() const { return dims[0] > 0 && dims[1] > 0 && dims[2] > 0; }
 };
@@ -74,6 +77,24 @@ unsigned g_lastMouse = 0;
 bool g_dirty = false;
 ULONGLONG g_changedAt = 0;
 uint32_t g_rowsVersion = 1;
+// painting (the editor's brush, spray can and eraser)
+struct Colour { const char* name; uint8_t r, g, b; };
+const Colour kColours[] = { { "White", 245, 245, 245 }, { "Black", 12, 12, 12 }, { "Red", 210, 20, 20 }, { "Orange", 245, 120, 10 },
+                            { "Yellow", 250, 210, 20 }, { "Lime", 140, 220, 30 }, { "Green", 20, 140, 50 }, { "Cyan", 20, 200, 220 },
+                            { "Blue", 20, 70, 220 }, { "Navy", 15, 25, 90 }, { "Purple", 120, 40, 180 }, { "Pink", 240, 110, 170 },
+                            { "Silver", 190, 192, 196 }, { "Grey", 100, 100, 104 }, { "Gold", 200, 160, 60 }, { "Brown", 110, 65, 30 } };
+const char* const kTools[4] = { "Decals", "Brush", "Spray can", "Eraser" };
+int g_tool = 0, g_colour = 0;
+float g_brush = 0.06f, g_flow = 0.7f; // the brush's radius in metres, how much a pass puts on
+bool g_mirrorPaint = false;           // a stroke on one side made on the other too
+bool g_strokeOn = false;              // the mouse button held since the last point
+int g_strokeFace = 0;
+float g_strokeU = 0, g_strokeV = 0;
+uint32_t g_paintDirty = 0;            // bit slot * 5 + face: to the GPU
+uint32_t g_rng = 12345;
+
+struct Livery;
+std::wstring PaintFile(const Livery& l, int face);
 
 std::wstring Folder()
 {
@@ -199,6 +220,14 @@ void Build()
     memset(g_blob.data(), 0, kHeaderBytes);
     float* table = reinterpret_cast<float*>(g_blob.data());
     uint32_t count = 0;
+    // a painted livery's paint first (the decals go over it): kind 5, its slot
+    for (size_t li = 0; li < g_liveries.size() && count < kMaxDecals; li++)
+        if (g_liveries[li].paintSlot >= 0)
+        {
+            float* e = table + 4 + count * (kDecalBytes / 4);
+            e[0] = 5.0f, e[3] = 1.0f, e[8] = float(g_liveries[li].paintSlot), e[14] = float(li);
+            count++;
+        }
     for (size_t li = 0; li < g_liveries.size(); li++)
         for (size_t di = 0; di < g_liveries[li].decals.size() && count < kMaxDecals; di++)
         {
@@ -215,7 +244,7 @@ void Build()
             e[8] = float(p.x), e[9] = float(p.y), e[10] = float(p.w), e[11] = float(p.h);
             const float a = d.angle * 3.14159265f / 180.0f;
             e[12] = std::cos(a), e[13] = std::sin(a), e[14] = float(li);
-            e[15] = g_open && int(li) == g_editing && int(di) == g_decal ? 1.0f : 0.0f; // (outlined while edited)
+            e[15] = g_open && g_tool == 0 && int(li) == g_editing && int(di) == g_decal ? 1.0f : 0.0f; // (outlined while edited)
             count++;
         }
     reinterpret_cast<uint32_t*>(table)[0] = count;
@@ -272,6 +301,8 @@ void LoadAll()
                         for (float& d : l.dims)
                             d /= kUnitsPerMetre;
                 }
+                else if (w == "paint")
+                    l.painted = true;
                 else if (w == "for")
                 {
                     char who[16] = {};
@@ -308,12 +339,62 @@ void LoadAll()
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
+    // the painted liveries' paint, into the blob's slots
+    if (g_blob.size() != kBytes)
+        g_blob.assign(kBytes, 0);
+    memset(g_blob.data() + kPaintOffset, 0, size_t(kPaintSlots) * 5 * kPaintFaceBytes);
+    int slots = 0;
+    for (Livery& l : g_liveries)
+    {
+        if (!l.painted || slots >= int(kPaintSlots))
+            continue;
+        l.paintSlot = slots++;
+        for (int face = 0; face < 5; face++)
+        {
+            Picture p;
+            if (LoadPicture(PaintFile(l, face), kPaintSide, p) && p.w == kPaintSide && p.h == kPaintSide)
+                memcpy(g_blob.data() + kPaintOffset + (size_t(l.paintSlot) * 5 + size_t(face)) * kPaintFaceBytes, p.rgba.data(), kPaintFaceBytes);
+        }
+    }
+    g_paintDirty = (1u << (kPaintSlots * 5)) - 1;
     size_t decals = 0;
     for (const Livery& l : g_liveries)
         decals += l.decals.size();
     Log("livery: %zu liveries, %zu decals", g_liveries.size(), decals);
     g_editing = -1;
     Build();
+}
+
+// a paint face's picture: beside the livery's file, its name and the side's
+std::wstring PaintFile(const Livery& l, int face)
+{
+    const std::wstring base = l.file.size() > 4 ? l.file.substr(0, l.file.size() - 4) : l.file;
+    return base + L"_" + Wide(kSides[face]) + L".png";
+}
+
+bool SavePng(const std::wstring& path, const uint8_t* rgba, uint32_t w, uint32_t h)
+{
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICStream> stream;
+    ComPtr<IWICBitmapEncoder> enc;
+    ComPtr<IWICBitmapFrameEncode> frame;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) || FAILED(factory->CreateStream(&stream)) ||
+        FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) || FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) ||
+        FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) || FAILED(enc->CreateNewFrame(&frame, nullptr)) || FAILED(frame->Initialize(nullptr)) ||
+        FAILED(frame->SetSize(w, h)))
+        return false;
+    // (PNG's encoder takes BGRA)
+    std::vector<uint8_t> bgra(rgba, rgba + size_t(w) * h * 4);
+    for (size_t i = 0; i < bgra.size(); i += 4)
+        std::swap(bgra[i], bgra[i + 2]);
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(frame->SetPixelFormat(&fmt)) || fmt != GUID_WICPixelFormat32bppBGRA || FAILED(frame->WritePixels(h, w * 4, w * h * 4, bgra.data())) ||
+        FAILED(frame->Commit()) || FAILED(enc->Commit()))
+    {
+        Log("livery: %ls could not be written", path.c_str());
+        return false;
+    }
+    return true;
 }
 
 void Save(Livery& l)
@@ -343,6 +424,12 @@ void Save(Livery& l)
         fprintf(f, "body %.3f %.3f %.3f\nfor %s\n", l.dims[0], l.dims[1], l.dims[2], l.mine ? "mine" : "all");
     for (const Decal& d : l.decals)
         fprintf(f, "decal %s %s %.3f %.3f %.3f %.1f %.2f%s\n", d.picture.c_str(), kSides[d.side], d.u, d.v, d.size, d.angle, d.opacity, d.mirror ? " mirror" : "");
+    if (l.painted && l.paintSlot >= 0)
+    {
+        fprintf(f, "paint\n");
+        for (int face = 0; face < 5; face++)
+            SavePng(PaintFile(l, face), g_blob.data() + kPaintOffset + (size_t(l.paintSlot) * 5 + size_t(face)) * kPaintFaceBytes, kPaintSide, kPaintSide);
+    }
     fclose(f);
     g_stamps[l.file] = Stamp(l.file);
 }
@@ -441,6 +528,114 @@ void Changed()
     g_dirty = true, g_changedAt = GetTickCount64(), g_rowsVersion++;
     Build();
 }
+
+// half a paint face's size in metres (its u, v), from the livery's body (a middling car's without one)
+void FaceHalf(const Livery& l, int face, float& hu, float& hv)
+{
+    const float d[3] = { l.Sized() ? l.dims[0] : 1.8f, l.Sized() ? l.dims[1] : 1.3f, l.Sized() ? l.dims[2] : 4.3f };
+    hu = (face < 2 ? d[2] : d[0]) * 0.5f, hv = (face == 2 ? d[2] : d[1]) * 0.5f;
+}
+
+// the livery's paint slot, one taken (and cleared) if it has none: -1 when all are in use
+int PaintSlot(Livery& l)
+{
+    if (l.paintSlot >= 0)
+        return l.paintSlot;
+    bool used[kPaintSlots] = {};
+    for (const Livery& o : g_liveries)
+        if (o.paintSlot >= 0)
+            used[o.paintSlot] = true;
+    for (int s = 0; s < int(kPaintSlots); s++)
+        if (!used[s])
+        {
+            l.paintSlot = s;
+            memset(g_blob.data() + kPaintOffset + size_t(s) * 5 * kPaintFaceBytes, 0, size_t(5) * kPaintFaceBytes);
+            g_paintDirty |= 31u << (s * 5);
+            Build();
+            return s;
+        }
+    Log("livery: paint on at most %u cars", kPaintSlots);
+    return -1;
+}
+
+float Random() // 0..1
+{
+    g_rng = g_rng * 1664525u + 1013904223u;
+    return float(g_rng >> 8) / 16777216.0f;
+}
+
+// One dab of the brush, spray can or eraser at u, v (-1..1) of a face
+void Stamp(Livery& l, int face, float u, float v)
+{
+    const int s = PaintSlot(l);
+    if (s < 0 || g_blob.size() != kBytes)
+        return;
+    float hu, hv;
+    FaceHalf(l, face, hu, hv);
+    const float n = float(kPaintSide);
+    const float cx = (u * 0.5f + 0.5f) * n, cy = (0.5f - v * 0.5f) * n;
+    const float rx = std::max(g_brush / (2.0f * hu) * n, 0.75f), ry = std::max(g_brush / (2.0f * hv) * n, 0.75f);
+    uint8_t* px = g_blob.data() + kPaintOffset + (size_t(s) * 5 + size_t(face)) * kPaintFaceBytes;
+    const Colour& col = kColours[g_colour];
+    const auto put = [&](int x, int y, float a) {
+        if (x < 0 || y < 0 || x >= int(kPaintSide) || y >= int(kPaintSide) || a <= 0.0f)
+            return;
+        uint8_t* p = px + (size_t(y) * kPaintSide + size_t(x)) * 4;
+        if (g_tool == 3)
+        {
+            p[3] = uint8_t(std::lround(float(p[3]) * (1.0f - a)));
+            return;
+        }
+        const float da = float(p[3]) / 255.0f, oa = a + da * (1.0f - a);
+        const uint8_t c[3] = { col.r, col.g, col.b };
+        for (int k = 0; k < 3; k++)
+            p[k] = uint8_t(std::clamp((float(c[k]) * a + float(p[k]) * da * (1.0f - a)) / std::max(oa, 1e-6f) + 0.5f, 0.0f, 255.0f));
+        p[3] = uint8_t(std::lround(oa * 255.0f));
+    };
+    if (g_tool == 2) // the spray can: a mist of dots, thickest in the middle
+    {
+        const int dots = int(std::clamp(rx * ry * 0.8f, 6.0f, 4000.0f));
+        for (int k = 0; k < dots; k++)
+        {
+            const float r = 0.45f * std::sqrt(-2.0f * std::log(std::max(Random(), 1e-6f))), a = 6.2831853f * Random();
+            put(int(std::floor(cx + r * std::cos(a) * rx)), int(std::floor(cy + r * std::sin(a) * ry)), g_flow * 0.45f);
+        }
+    }
+    else // the brush and the eraser: a round dab with a soft edge
+        for (int y = int(std::floor(cy - ry - 1)); y <= int(std::ceil(cy + ry + 1)); y++)
+            for (int x = int(std::floor(cx - rx - 1)); x <= int(std::ceil(cx + rx + 1)); x++)
+            {
+                const float dx = (float(x) + 0.5f - cx) / rx, dy = (float(y) + 0.5f - cy) / ry;
+                const float d = std::sqrt(dx * dx + dy * dy);
+                put(x, y, g_flow * std::clamp((1.0f - d) / 0.25f, 0.0f, 1.0f) * (g_tool == 3 ? 0.6f : 0.4f));
+            }
+    g_paintDirty |= 1u << (s * 5 + face);
+    if (!l.painted)
+        l.painted = true, g_rowsVersion++;
+    g_dirty = true, g_changedAt = GetTickCount64();
+}
+
+// The stroke on to u, v of a face: dabs every third of the brush's radius from the last point
+void StrokeTo(Livery& l, int face, float u, float v)
+{
+    const auto dab = [&](float su, float sv) {
+        Stamp(l, face, su, sv);
+        if (g_mirrorPaint && face < 2)
+            Stamp(l, 1 - face, su, sv);
+    };
+    if (g_strokeOn && g_strokeFace == face)
+    {
+        float hu, hv;
+        FaceHalf(l, face, hu, hv);
+        const float metres = std::hypot((u - g_strokeU) * hu, (v - g_strokeV) * hv);
+        const int steps = std::clamp(int(std::ceil(metres / std::max(g_brush * 0.33f, 0.003f))), 1, 400);
+        for (int k = 1; k <= steps; k++)
+            dab(g_strokeU + (u - g_strokeU) * float(k) / float(steps), g_strokeV + (v - g_strokeV) * float(k) / float(steps));
+    }
+    else
+        dab(u, v);
+    g_strokeOn = true, g_strokeFace = face, g_strokeU = u, g_strokeV = v;
+}
 } // namespace
 
 const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion)
@@ -468,6 +663,12 @@ const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion)
     }
     tableVersion = g_tableVersion, atlasVersion = g_atlasVersion;
     return g_any || g_open ? g_blob.data() : nullptr;
+}
+
+uint32_t TakePaintDirty()
+{
+    std::lock_guard lock(g_m);
+    return std::exchange(g_paintDirty, 0u);
 }
 
 void Copy(uint8_t* dst, size_t from, size_t bytes)
@@ -538,6 +739,11 @@ void EditorPicked(int side, float u, float v)
     if (g_editing < 0 || g_editing >= int(g_liveries.size()))
         return;
     Livery& l = g_liveries[size_t(g_editing)];
+    if (g_tool != 0) // (painting: the stroke goes on to where the mouse is)
+    {
+        StrokeTo(l, side, u, v);
+        return;
+    }
     if (l.decals.empty())
     {
         const std::vector<std::string> pics = PictureFiles();
@@ -563,7 +769,8 @@ bool EditorTakeClick(float& u, float& v)
 
 namespace
 {
-enum Row { kCar, kMine, kDecal, kPicture, kSide, kU, kV, kSize, kAngle, kOpacity, kMirror, kAdd, kRemove, kRows };
+enum Row { kCar, kMine, kTool, kColour, kBrush, kFlow, kMirrorPaint, kClearPaint, kDecal, kPicture, kSide, kU, kV, kSize, kAngle, kOpacity, kMirror, kAdd,
+           kRemove, kRows };
 }
 
 void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButtons, int wheel, bool shift)
@@ -587,6 +794,8 @@ void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButton
     // the mouse: a click or a drag puts the decal there (the renderer finds where on the car)
     if ((mouseButtons & 1) && mouseU >= 0 && mouseU <= 1 && mouseV >= 0 && mouseV <= 1)
         g_clickWanted = true, g_clickU = mouseU, g_clickV = mouseV;
+    if (!(mouseButtons & 1))
+        g_strokeOn = false;
     g_lastMouse = mouseButtons;
     if (act & (1u << 4))
         g_row = (g_row + kRows - 1) % kRows, g_rowsVersion++;
@@ -598,6 +807,11 @@ void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButton
     const int step = (act & (1u << 5)) ? 1 : (act & (1u << 7)) ? -1 : 0;
     const bool pick = (pressed & (1u << 14)) != 0;
     Decal* d = l.decals.empty() ? nullptr : &l.decals[size_t(std::clamp(g_decal, 0, int(l.decals.size()) - 1))];
+    if (wheel && g_tool != 0)
+    {
+        g_brush = std::clamp(g_brush * std::pow(1.12f, float(wheel)), 0.005f, 1.0f), g_rowsVersion++;
+        return;
+    }
     if (d && wheel)
     {
         if (shift)
@@ -610,6 +824,29 @@ void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButton
         return;
     switch (g_row)
     {
+    case kTool:
+        g_tool = (g_tool + (step ? step : 1) + 4) % 4, g_rowsVersion++, Build();
+        break;
+    case kColour:
+        g_colour = (g_colour + (step ? step : 1) + int(std::size(kColours))) % int(std::size(kColours)), g_rowsVersion++;
+        break;
+    case kBrush:
+        g_brush = std::clamp(g_brush * (step < 0 ? 1.0f / 1.12f : 1.12f), 0.005f, 1.0f), g_rowsVersion++;
+        break;
+    case kFlow:
+        g_flow = std::clamp(g_flow + 0.05f * float(step ? step : 1), 0.05f, 1.0f), g_rowsVersion++;
+        break;
+    case kMirrorPaint:
+        g_mirrorPaint = !g_mirrorPaint, g_rowsVersion++;
+        break;
+    case kClearPaint:
+        if (pick && l.paintSlot >= 0)
+        {
+            memset(g_blob.data() + kPaintOffset + size_t(l.paintSlot) * 5 * kPaintFaceBytes, 0, size_t(5) * kPaintFaceBytes);
+            g_paintDirty |= 31u << (l.paintSlot * 5);
+            Changed();
+        }
+        break;
     case kDecal:
         if (!l.decals.empty())
             g_decal = (g_decal + step + int(l.decals.size())) % int(l.decals.size()), g_rowsVersion++, Build();
@@ -705,6 +942,15 @@ int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
     row("Car", l ? l->name.c_str() : (g_targetSeen ? "" : "your car is not in sight"));
     ChasePageRow& mine = row("On your car only (or all of this model)", "");
     mine.check = true, mine.checked = l && l->mine;
+    row("Tool (hold the mouse button on the car)", kTools[g_tool]);
+    row("Colour", kColours[g_colour].name);
+    snprintf(v, sizeof v, "%.1f cm", g_brush * 100.0f);
+    row("Brush size (wheel)", v, std::clamp(std::log(g_brush / 0.005f) / std::log(200.0f), 0.0f, 1.0f));
+    snprintf(v, sizeof v, "%.0f %%", g_flow * 100.0f);
+    row("Flow", v, g_flow);
+    ChasePageRow& mp = row("Paint both sides at once", "");
+    mp.check = true, mp.checked = g_mirrorPaint;
+    row("Clear the paint", "", -1.0f).button = true;
     snprintf(v, sizeof v, l && !l->decals.empty() ? "%d of %zu" : "none yet", g_decal + 1, l ? l->decals.size() : size_t(0));
     row("Decal", v);
     row("Picture", d ? d->picture.c_str() : "click the car");

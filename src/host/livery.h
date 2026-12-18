@@ -25,6 +25,9 @@
 //     Each picture is shown the right way round from outside the car.
 //     mirror: on a side, the same decal at the same place on the other side too.
 //
+//   paint                                  (the editor's painting: name_left.png, name_right.png, name_top.png,
+//                                           name_front.png and name_back.png beside the file, 512 x 512)
+//
 // The pictures (PNG, JPG, BMP; their alpha used) are packed into one 2048 x 2048 atlas. The files are read again
 // within a second of being saved. The editor (F4 in a race) writes them. GT4_LIVERY=0: off.
 #pragma once
@@ -39,7 +42,13 @@ constexpr uint32_t kAtlas = 2048;                          // atlas side, pixels
 constexpr uint32_t kHeaderBytes = 4096;                    // the decal table before the atlas
 constexpr uint32_t kDecalBytes = 80;
 constexpr uint32_t kMaxDecals = (kHeaderBytes - 16) / kDecalBytes; // 51
-constexpr uint32_t kBytes = kHeaderBytes + kAtlas * kAtlas * 4;
+// Paint (the editor's brush, spray can and eraser): a picture for each face of the body's box, 512 x 512, in the
+// face's own terms as u, v above (not turned to be read from outside); up to kPaintSlots liveries have paint
+constexpr uint32_t kPaintSide = 512;
+constexpr uint32_t kPaintSlots = 4;
+constexpr uint32_t kPaintFaceBytes = kPaintSide * kPaintSide * 4;
+constexpr uint32_t kPaintOffset = kHeaderBytes + kAtlas * kAtlas * 4;
+constexpr uint32_t kBytes = kPaintOffset + kPaintSlots * 5 * kPaintFaceBytes;
 constexpr float kUnitsPerMetre = 4096.0f;
 
 // The decal table and the atlas as the shader reads them (kBytes): null when there are no decals. tableVersion
@@ -47,6 +56,8 @@ constexpr float kUnitsPerMetre = 4096.0f;
 const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion);
 // bytes of it from `from` on, copied while nothing changes it
 void Copy(uint8_t* dst, size_t from, size_t bytes);
+// The paint faces changed since the last call: bit slot * 5 + face (their bytes at kPaintOffset + that * kPaintFaceBytes)
+uint32_t TakePaintDirty();
 // Any decals to draw, or the editor open
 bool On();
 // The livery for a body (its size in GT4's units): its number, -1 none. who: 1 the player's car (its livery found by

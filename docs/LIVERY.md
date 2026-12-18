@@ -28,6 +28,23 @@ How your car is recognised:
 
 The decal being edited has a yellow frame.
 
+### Painting
+
+The **Tool** row (the third) picks **Decals**, **Brush**, **Spray can** or **Eraser**. With a paint tool, hold the
+left mouse button on the car and move: the paint goes where the mouse is, on the side it is over.
+
+- **Colour**: sixteen to pick from (Left/Right).
+- **Brush size**: in centimetres, also with the mouse wheel.
+- **Flow**: how much each pass puts on (the spray can builds up as you go over it again).
+- **Paint both sides at once**: a stroke on one side is made on the other too.
+- **Clear the paint**: takes all of it off (Enter).
+
+Paint goes under the decals and under GT4's reflection, so the paint's shine runs over it. It is kept as five
+pictures beside the livery's file (`<car>_left.png`, `_right.png`, `_top.png`, `_front.png`, `_back.png`, 512 x 512
+each), which you can also edit in a paint program. The left, front and top pictures are those sides as seen from
+outside the car (on the top one the front is at the top); the right and back pictures are mirrored, as if seen
+through the car. Up to four cars can have paint.
+
 ## The file
 
 `livery/<car name>.txt`, which the editor writes and you can also edit by hand (it is read again when saved):
@@ -55,6 +72,8 @@ Details: `src/host/livery.h`. `GT4_LIVERY=0` turns liveries off.
 - A decal is projected straight from one side of the car's box, so on strongly curved panels it stretches a little,
   and it does not go on windows or lights.
 - Its brightness follows the paint under it; GT4's reflection goes over it.
+- Paint goes on everything solid on the body that faces that side: tail lights and grilles too (glass is left out).
+  On a curved panel between two sides, both sides' paint shows, blended.
 - A livery `for all` can go on another model of nearly the same size.
 - For a moment at a race's start, before the game reports your car's place, a livery goes on every car of its size.
 - Two cars of the same model in your garage share a livery in the menus (in a race, only the one you drive has it).
