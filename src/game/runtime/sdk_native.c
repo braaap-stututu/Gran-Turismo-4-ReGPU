@@ -1,5 +1,5 @@
 /* Native versions of PS2 SDK routines the decomp has no C for (config/asm_functions.txt or not
- * yet matched): written from their disassembly (tools/dis.py). Built into the game library by
+ * yet matched): written from their disassembly (tools/ee_dis.py). Built into the game library by
  * tools/port_link.py; their PS2 addresses resolve here instead of to stubs. */
 #if GT4_X64
 long long gt4_host_ticks(void); /* src/hal/game_host.cpp */

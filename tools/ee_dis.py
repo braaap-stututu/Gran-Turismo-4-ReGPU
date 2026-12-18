@@ -2,7 +2,7 @@
 """Disassemble PS2 (R5900) code from build/core/ram.bin (tools/core_dump.py) with rabbitizer
 (pip install rabbitizer). Calls are annotated with what the native build has for the target
 (a source, a stub, a syscall).
-Usage: py -3 tools/dis.py ADDR [END|+BYTES]   (default: to the first `jr ra` and its delay slot)"""
+Usage: py -3 tools/ee_dis.py ADDR [END|+BYTES]   (default: to the first `jr ra` and its delay slot)"""
 import struct, sys
 from pathlib import Path
 import rabbitizer

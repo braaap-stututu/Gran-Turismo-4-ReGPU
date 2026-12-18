@@ -5,7 +5,7 @@ For every function defined in a source (the imported build/game/src/<rel> when i
 src/game/override/<rel>) whose PS2 address is known (func_XXXXXXXX, or a name in the decomp's
 config/symbol_addrs.txt), three views are built and compared:
 
-  ASM  the original R5900 code from build/core/ram.bin (rabbitizer, as tools/dis.py): every memory
+  ASM  the original R5900 code from build/core/ram.bin (rabbitizer, as tools/ee_dis.py): every memory
        access `op rt, OFF(base)` whose base register provably holds an integer parameter (a0..a7)
        plus a constant: (param, offset, width, load/store).  Provenance is a forward dataflow over
        the function's instructions (delay slots, branch-likely, meet = intersection): copies

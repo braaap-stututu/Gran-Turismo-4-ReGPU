@@ -925,6 +925,12 @@ public static class Game
     public static async Task Start(string exe, string disc, string log, string game = "The game", Dictionary<string, string>? env = null, bool fallbacks = false)
     {
         var name = Path.GetFileName(exe);
+        // (Linux: without Microsoft's shader compiler the game starts and draws wrong: ShaderCompiler)
+        if (Platform.Linux && ShaderCompiler.Problem(exe) is { } compiler)
+        {
+            LauncherLog.Note($"launch: {exe} not started: {compiler}");
+            throw new InvalidOperationException(compiler);
+        }
         var runnerLog = Path.Combine(Path.GetDirectoryName(exe)!, "proton.log");
         var psi = Command(exe, ["--boot", Platform.WinePath(disc)], env, runnerLog);
         LauncherLog.Note($"launch: {exe} --boot \"{disc}\" (launcher {Updater.InstalledVersion()}{(Platform.Linux ? ", through " + (Proton() ?? Wine()) : "")})");

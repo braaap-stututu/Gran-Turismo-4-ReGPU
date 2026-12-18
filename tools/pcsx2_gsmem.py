@@ -2,7 +2,7 @@
 """GS local memory from a PCSX2 save state (tools/pcsx2_drive.py --state), for comparing a render
 target with the port's (GT4_SHOT_FBP=<fbp> captures the port's target as frame_<t>.png).
 
-    py -3 -P tools/pcsx2_gsmem.py STATE.p2s BP BW W H out.png [--alpha]    (-P: tools/dis.py shadows the stdlib)
+    py -3 -P tools/pcsx2_gsmem.py STATE.p2s BP BW W H out.png [--alpha]    (-P: no script here shadows the stdlib, tools/dis.py once did)
     py -3 -P tools/pcsx2_gsmem.py STATE.p2s 6720 10 640 448 scene.png   # GT4's race scene, before its colour curve
 
 BP is the base in 64-word blocks (GT4_PRIMLOG's "fbp"), BW the buffer width in 64-pixel units.

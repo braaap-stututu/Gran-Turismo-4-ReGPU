@@ -7,7 +7,13 @@
 CORE.GT4
 gt4.ini
 *.log
-/tools/llvm/
+# toolchains (linux/build.sh fetches these on Linux; no trailing slash: a link to another checkout's counts too)
+/tools/llvm
+/tools/llvm.new
+/tools/winsdk
+/tools/winsdk.new
+/tools/d3dcompiler
+/tools/dotnet
 /tools/dl/
 /third_party/gt4-decomp/
 __pycache__/

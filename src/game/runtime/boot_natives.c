@@ -1,5 +1,5 @@
 /* Native versions of boot-path game/SDK functions with no decomp source, written from their
- * disassembly (tools/dis.py). Unset arg registers are forwarded as the callee would see them. */
+ * disassembly (tools/ee_dis.py). Unset arg registers are forwarded as the callee would see them. */
 #include <string.h>
 
 typedef unsigned char u8;

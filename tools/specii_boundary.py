@@ -38,7 +38,7 @@ Outputs (build/specii/):
 
 Usage: py -3 tools/specii_boundary.py [--out build/specii]   (run from D:/GT4)"""
 import os, sys
-# tools/dis.py would shadow the stdlib "dis" (numpy -> inspect imports it): drop this script dir from the path first
+# a script here named like a stdlib module would shadow it (tools/dis.py did: numpy -> inspect imports dis): drop this script dir from the path first
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path = [p for p in sys.path if os.path.abspath(p or ".") != _here]
 import re, csv, bisect, struct, importlib.util, argparse, json

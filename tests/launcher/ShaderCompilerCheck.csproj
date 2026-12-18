@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The launcher's ShaderCompiler.Problem (launcher/GT4Launcher/ShaderCompiler.cs) on its own: run.sh builds and runs it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../launcher/GT4Launcher/ShaderCompiler.cs" Link="ShaderCompiler.cs" />
+  </ItemGroup>
+</Project>

@@ -28,7 +28,8 @@ GAME = ROOT / "build" / "game"
 SRC = GAME / "src"
 OBJ = GAME / "obj"
 INC = GAME / "include"
-CLANG = ROOT / "tools" / "llvm" / "bin" / "clang.exe"
+import host_toolchain  # noqa: E402
+CLANG = host_toolchain.llvm("clang")
 
 COMMON = [
     # i686-pc-windows-itanium: COFF objects, Itanium C++ names, GCC struct and bitfield layout with
@@ -440,12 +441,13 @@ def main():
                         "and what failed before, without walking the 30000 sources")
     ARGS = p.parse_args()
     global EE_INLINE_ARGS, EE_INLINE_TIME
-    EE_INLINE_ARGS = ee_inline_args()
-    EE_INLINE_TIME = ee_inline_bitcode().stat().st_mtime if EE_INLINE_ARGS else 0.0
     if not CLANG.exists():
         sys.exit(f"{CLANG} missing (README: Build)")
+    # before the EE-exact bitcode: the 64-bit build makes it through to_x64, which reads the table
     if X64 and (ARGS.force or not VARIADIC.exists()):
         scan_variadic()
+    EE_INLINE_ARGS = ee_inline_args()
+    EE_INLINE_TIME = ee_inline_bitcode().stat().st_mtime if EE_INLINE_ARGS else 0.0
     names()
     triage_path = GAME / "triage.json"
     previous = json.loads(triage_path.read_text()) if triage_path.exists() and not ARGS.only else {}

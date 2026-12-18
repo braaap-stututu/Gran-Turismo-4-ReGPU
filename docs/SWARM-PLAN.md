@@ -5,7 +5,7 @@ Scope: ordered, serial plan for the main tree. Only one agent may edit and build
 isolation, 3 3D path, 4 simulation, 5 performance, 6 64-bit, 7 cleanup.
 
 Hard rules apply to every task (do not modernise decomp logic; every PS2 address/bit cited to ps2tek, ps2sdk or
-PCSX2 or marked UNVERIFIED; fixed-width guest types; struct offsets proven with `tools/dis.py`; hardware isolated
+PCSX2 or marked UNVERIFIED; fixed-width guest types; struct offsets proven with `tools/ee_dis.py`; hardware isolated
 not rewritten; every change followed by build + test with real output reported; no commits; never edit
 third_party/ or ref_src/).
 
@@ -148,7 +148,7 @@ Known gaps in foundations: tests/hw/test_guest_types.cpp:109-113 mirrors the hea
 ### 0.5 CRT/IO guard for ios `__fmtflags` offset (analysis only) [P, S, risk L]
 - Goal: decide whether 6.2 can wait. Disassemble `0x591248`, `0x592E40`, `0x5933E0` and list which race code reads
   ios `_fill/_state/_exceptions/_precision` (rule 4).
-- Files: none (report only). Verify: `py -3 tools/dis.py 591248`, compare with `--all-overrides` WIDTH-C lines.
+- Files: none (report only). Verify: `py -3 tools/ee_dis.py 591248`, compare with `--all-overrides` WIDTH-C lines.
 - Deps: none. Size S.
 
 ---------------------------------------------------------------------------------------------------------------
@@ -327,7 +327,7 @@ Goal: SDK (sce*) calls, MIPS asm blocks and register pokes live in clean functio
   `(f32 fparg0)` and calls evalVMMethods with no argument.
 - Files: NEW src/game/override/race/unit_00394D48/CourseData__render_course_for_renderer.cpp (`(void*, float)`,
   asm label with leading underscore), stores `D_006214DC = dt`, calls `CourseData__evalVMMethods(course)`.
-  Read `tools/dis.py 396AD0` and `397638` first.
+  Read `tools/ee_dis.py 396AD0` and `397638` first.
 - Verify: `bash tools/rebuild.sh`; `py -3 tools/check_float_params.py` and `check_passthrough.py` no longer list it;
   log D_006214DC (0.0 from render_course, dt from updatePlay); LOOP; report whether any of 0x1508/0x10A8/0x5B0 now
   appears in vu1stats.
@@ -336,7 +336,7 @@ Goal: SDK (sce*) calls, MIPS asm blocks and register pokes live in clean functio
 ### 3.3 Float-arg mismatches along the render chain [S, M, risk M]
 - Candidates: CourseData__render_model, VisionList__getVoronoi callers, func_0033F1C8 / 0033F2E8 / 0033E6E0
   (decomp `(i,i,i,i,f)` vs recompiled call with all ints). Many checker lines are stale: confirm each with
-  `tools/dis.py` first.
+  `tools/ee_dis.py` first.
 - Verify: per function, dis shows which of a0-a3/t0/f12-f14 are read; checker line disappears; LOOP.
 - Deps: 3.2. Size M.
 
@@ -391,7 +391,7 @@ Goal: SDK (sce*) calls, MIPS asm blocks and register pokes live in clean functio
 - Files read-only: RaceBase::initialize 0x387FB0 (condition at 0x3883F0-0x388450 storing -1 into org+0xB4 at
   0x38842C), RaceOrganization__racePreUpdate 0x3C02F8 (case -1 posts event 24 value 12), RaceBase__updateCommon
   (vtbl +0x278 = 0x389D48 raceStart), mode vtbl +0x28.
-- Verify: `py -3 tools/dis.py 00387FB0`, plus the range above; deliverable is a concrete explanation of what posts
+- Verify: `py -3 tools/ee_dis.py 00387FB0`, plus the range above; deliverable is a concrete explanation of what posts
   the start for request -1, or a statement that none exists. Compare with how PCSX2 behaves for the same mode
   (Arcade; countdown option m40=2, m41=0).
 - Deps: none (static). Size M.
@@ -480,7 +480,7 @@ All tasks start from measurement; do not optimise by static ranking (C8).
 - Files: libio constructors 0x591248 (istream), 0x592E40 (ostream), 0x5933E0 (iostream); fix with a fixed-width
   guest type (u64 field in the import transform / override), never by editing third_party.
 - Verify: `py -3 tools/check_struct_offsets.py --all-overrides` WIDTH-C count drops from 6 to 0; `--selftest` still
-  passes; hand-check with `tools/dis.py` (`sd a1,0x10(t0)`); LOOP. Deps: 0.5. Size S. May move up if 0.5 shows
+  passes; hand-check with `tools/ee_dis.py` (`sd a1,0x10(t0)`); LOOP. Deps: 0.5. Size S. May move up if 0.5 shows
   race code reads these fields.
 
 ### 6.3 Close guard gaps [P, S, risk L]

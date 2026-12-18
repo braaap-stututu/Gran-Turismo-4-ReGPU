@@ -38,7 +38,7 @@ def main():
         # the MIPS: `lw $aN, OFF($a0)` (the inner geometry; N is the first argument register
         # the getter does not use), `lw v, 0(aN)`, `addiu v, v, SLOT*8`, then lh / lw / jalr
         import subprocess, sys
-        dis = subprocess.run([sys.executable, str(R / "tools/dis.py"), f"{a:08X}"], capture_output=True, text=True).stdout
+        dis = subprocess.run([sys.executable, str(R / "tools/ee_dis.py"), f"{a:08X}"], capture_output=True, text=True).stdout
         m = re.search(r"lw\s+\$a(\d), (0x[0-9A-F]+)\(\$a0\)\n[^\n]*lw\s+\$(\w+), 0x0\(\$a\1\)\n"
                       r"[^\n]*addiu\s+\$\3, \$\3, (0x[0-9A-F]+)\n[^\n]*lh\s+\$a0, 0x0\(\$\3\)\n"
                       r"[^\n]*lw\s+\$(\w+), 0x4\(\$\3\)\n[^\n]*jalr\s+\$\5", dis)

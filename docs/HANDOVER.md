@@ -72,7 +72,7 @@ start); black streaks (GS or VU1, plan phases 3.4-3.8); then 4.4-4.5, phase 5 pe
 - Race route: from PowerShell,
   `Start-Process cmd -ArgumentList "/c D:\GT4\tools\route_arcade.cmd 4"`.
   Output goes to `port_arc4/gt4.log` and `port_arc4/frame_<t>.png`. About 40 s of wall time.
-- Original MIPS code: `py -3 tools/dis.py ADDR` (hex, no `0x`). Native address to function:
+- Original MIPS code: `py -3 tools/ee_dis.py ADDR` (hex, no `0x`). Native address to function:
   `py -3 tools/addr2func.py ADDR`.
 - There is one build directory, so only one agent may change and build the main tree at a time.
 - More detail and the known bug classes are in the memory note `gt4-build-loop`.
