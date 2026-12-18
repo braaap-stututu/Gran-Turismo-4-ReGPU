@@ -15,6 +15,9 @@ extern "C" s32 func_00476558(void *item);
 extern "C" void func_00475870(void *item, void *node);
 extern "C" int gt4_race_menu_mouse(float *x, float *y); /* host: the pointer in 640x480 menu space, when the mouse is in use */
 extern "C" void gt4_race_menu_over(int over);           /* host: the pointer is over a button (a left click is Cross) */
+extern "C" int gt4_auto_active(void);
+extern "C" void gt4_auto_race_menu_begin(unsigned item);
+extern "C" void gt4_auto_race_menu_node(unsigned node, float x, float y, int current);
 
 extern "C" s32 func_003EBF40(Self *self, void *item, void *pad) {
     s32 res = 0;
@@ -38,6 +41,12 @@ extern "C" s32 func_003EBF40(Self *self, void *item, void *pad) {
                     func_00475870(item, hit);
             }
             gt4_race_menu_over(hit != 0);
+            if (gt4_auto_active()) {
+                char *cur = *(char **)((char *)item + 0x28);
+                gt4_auto_race_menu_begin((unsigned)(unsigned long)item);
+                for (char *n = *(char **)((char *)item + 0x24); n != 0; n = *(char **)(n + 0x8C))
+                    gt4_auto_race_menu_node((unsigned)(unsigned long)n, *(float *)(n + 0x90), *(float *)(n + 0x94), n == cur ? 1 : 0);
+            }
         }
         s32 a = func_004269A0(pad, 0x10);
         s32 b = func_004269A0(pad, 0x20);

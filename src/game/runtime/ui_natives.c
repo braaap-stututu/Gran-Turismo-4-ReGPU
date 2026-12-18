@@ -64,6 +64,11 @@ void *mWidget__getRootWindow(void *w);
 void func_0022F3A8(char *self, void *w);       /* the widget under the pointer (prelight) */
 void func_00230EC0(void *win, float *x, float *y);
 void gt4_mouse_wheel_horizontal(int on);       /* host: the wheel steps left/right */
+extern int gt4_auto_active(void);
+extern void gt4_auto_ui_widget(unsigned widget, unsigned parent, unsigned vtable,
+                               float x, float y, float w, float h,
+                               int visible, int enabled, int focused, const char *text);
+extern const char *gt4_sym_name(int id) __asm__("_HSymID__GetName");
 extern char selectBox_onKeyPress[] __asm__("_mSelectBox__onKeyPress");
 
 /* Port, for the PC mouse: a select box (the dealers' car strip, lists) only lets its current row
@@ -151,6 +156,21 @@ void game_231508(char *self, void *w)
         if (pointer) /* port: also the PC mouse's pointer */
             func_002311D0(self, w);
         MouseSelectRow(self, w, depth, e, pointer);
+    }
+    if (gt4_auto_active())
+    {
+        char *cw = (char *)w;
+        int sym = *(int *)(cw + 0x10);
+        const char *name = sym ? gt4_sym_name(sym) : 0;
+        unsigned focus = (unsigned)func_00235C00(self);
+        gt4_auto_ui_widget((unsigned)(unsigned long)cw,
+                           *(unsigned *)(cw + 0x54),
+                           *(unsigned *)(cw + 4),
+                           e[0], e[1], e[2], e[3],
+                           !func_00265D98(w),
+                           !func_002661C8(w),
+                           focus == (unsigned)(unsigned long)cw,
+                           name);
     }
     func_002318C0(self, w);
 }
