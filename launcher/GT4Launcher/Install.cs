@@ -99,6 +99,7 @@ public sealed class GameSettings
     public bool Hdr { get; set; }
     public double HdrPeak { get; set; }
     public double HdrHighlights { get; set; } = 4;
+    public double HdrPaperWhite { get; set; } = 250;
     /// <summary>Graphics, colour with tone mapping or HDR on (vibrance, wide_gamut; defaults: the GT7 look, Options.Gt7Look).</summary>
     public double Vibrance { get; set; } = 0.3;
     public double WideGamut { get; set; } = 0.6;
@@ -229,6 +230,7 @@ public sealed class GameSettings
                 case "hdr": s.Hdr = Bool(v); break;
                 case "hdr_peak": s.HdrPeak = Num(v, 0, 10000, 0); break;
                 case "hdr_highlights": s.HdrHighlights = Num(v, 0, 20, 4); break;
+                case "hdr_paper_white": s.HdrPaperWhite = Num(v, 80, 1000, 250); break;
                 case "vibrance": s.Vibrance = Num(v, 0, 1, 0.3); break;
                 case "wide_gamut": s.WideGamut = Num(v, 0, 1, 0.6); break;
                 case "ss_lighting": s.SsLighting = Bool(v); break;
@@ -333,6 +335,7 @@ public sealed class GameSettings
             ("hdr", B(Hdr)),
             ("hdr_peak", N(Math.Clamp(HdrPeak, 0, 10000))),
             ("hdr_highlights", N(Math.Clamp(HdrHighlights, 0, 20))),
+            ("hdr_paper_white", N(Math.Clamp(HdrPaperWhite, 80, 1000))),
             ("vibrance", N(Math.Clamp(Vibrance, 0, 1))),
             ("wide_gamut", N(Math.Clamp(WideGamut, 0, 1))),
             ("ss_lighting", B(SsLighting)),

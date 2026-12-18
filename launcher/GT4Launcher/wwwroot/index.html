@@ -201,9 +201,13 @@
         <div><div class="toggle-title">GT7 colour look</div><div class="toggle-sub" id="gt7look-v"></div></div>
         <button class="ghost small" id="gt7look">Apply</button>
       </div>
-      <label class="field range-field hdr-only" data-tip="How bright the brightest parts of the picture become, in multiples of the picture's white (paper white, 250 nits). Higher: brighter skies and lights; 0: no highlights, the picture as SDR.">
+      <label class="field range-field hdr-only" data-tip="How bright the brightest parts of the picture become, in multiples of the picture's white (HDR paper white). Higher: brighter skies and lights; 0: no highlights, the picture as SDR. Kept below what your display's peak can show, so they roll off instead of clipping.">
         <span>HDR highlights <b id="hdrHighlights-v"></b></span>
         <input type="range" id="hdrHighlights" min="0" max="10" step="0.5">
+      </label>
+      <label class="field range-field hdr-only" data-tip="How bright the picture's white is in HDR (everything below the highlights scales with it). 250 nits is GT7's paper white; 203 is the usual HDR reference white. Lower it if the picture looks too bright next to your desktop.">
+        <span>HDR paper white <b id="hdrPaperWhite-v"></b></span>
+        <input type="range" id="hdrPaperWhite" min="100" max="400" step="10">
       </label>
       <label class="field hdr-only" data-tip="Your display's peak brightness. Auto uses what Windows reports for it (Windows HDR Calibration sets that). Set it to your display's real peak if highlights look clipped or dim.">
         <span>HDR peak brightness</span>

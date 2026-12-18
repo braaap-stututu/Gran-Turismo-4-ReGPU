@@ -245,6 +245,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "hdr") s.hdr = ParseBool(value);
         else if (key == "hdr_peak") s.hdrPeak = ParseFloat(value, 0.0f, 10000.0f, s.hdrPeak);
         else if (key == "hdr_highlights") s.hdrHighlights = ParseFloat(value, 0.0f, 20.0f, s.hdrHighlights);
+        else if (key == "hdr_paper_white") s.hdrPaperWhite = ParseFloat(value, 80.0f, 1000.0f, s.hdrPaperWhite);
         else if (key == "tonemap_highlights") s.tonemapHighlights = ParseFloat(value, 0.0f, 5.0f, s.tonemapHighlights);
         else if (key == "ss_lighting") s.ssLighting = ParseBool(value);
         else if (key == "ss_lighting_strength") s.ssLightingStrength = ParseFloat(value, 0.0f, 2.0f, s.ssLightingStrength);
