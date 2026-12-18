@@ -12,12 +12,13 @@
 #include <thread>
 
 #include "host/log.h"
+#include "host/gs_renderer.h"
 #include "host/settings.h"
 
 // texels a HUD unit: the renderer's pixels, up to 4 (the widest picture, 208 units, is then 832 of its 1024 texels)
 extern "C" float gt4_dial_px(void)
 {
-    static const float v = std::clamp(std::round(GetSettings().renderScale), 1.0f, 4.0f);
+    static const float v = std::clamp(GetSettings().renderScale > 0.0f ? std::round(GetSettings().renderScale) : float(GsRendererScale()), 1.0f, 4.0f);
     return v;
 }
 

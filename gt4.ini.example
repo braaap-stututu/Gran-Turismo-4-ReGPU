@@ -16,7 +16,9 @@ max_fps = 60
 # car physics steps a second in races: 60 (the PS2) or a multiple, e.g. 360; replays play at the rate they were recorded at.
 # Above 60, races run uncapped (any frame rate, not a multiple of 60) and frame_interpolation is not used
 physics_hz = 360
-render_scale = 1.0
+# the resolution races and menus are drawn at: native (the window's own pixels; each screen's or VR eye's), or a
+# number, times the PS2's 640 across (1 = 640x448, 2, 3, ... up to 8). The game must be restarted to apply it.
+render_scale = native
 # how far away race cars keep their detailed models: original (GT4's own distances), high (3 times them) or
 # ultra (10 times; costs speed with a big grid)
 car_detail = high
@@ -105,7 +107,8 @@ hdr_highlights = 4
 vibrance = 0.3
 wide_gamut = 0.6
 # The older renderer, a fallback: races drawn as up to version 0.7.3, for a PC the new one has trouble on (crashes,
-# flicker, wrong pictures). Usually slower; ss_lighting, rt_shadows, paint_coat and sharp_textures are off with it.
+# flicker, wrong pictures). Usually slower; ss_lighting, rt_shadows, paint_coat, sharp_textures, msaa and native_lines are
+# off with it, and scene_lines is 2.
 old_renderer = false
 # Screen-space lighting (src/host/sslight.h): a path-traced look without ray tracing. In races, from the world's
 # depth each frame: ambient occlusion (soft shading where surfaces meet: around and under the cars, the foot of
@@ -163,5 +166,12 @@ vr_eye_scale = 1.0
 vr_hud_distance = 1.5
 vr_hud_size = 50
 
-# sharper textures in the 3D world: mipmaps, 16x anisotropic filtering, crisper up close (F6 in the game)
+# sharper textures in the 3D world: mipmaps, 16x anisotropic filtering, crisper up close (F6 in the game; not with the older renderer)
 sharp_textures = false
+# lines the 3D scene is drawn with, against its columns: 1 fastest (the default), 1.5, or 2 smoothest, as up to 0.7.3
+# (F5 in the game; not with the older renderer)
+scene_lines = 1
+# the scene, the display buffer and the window lined up sample for sample (false: whole-number sizes, as up to 0.7.3)
+native_lines = true
+# anti-aliasing of the race's 3D scene: 0 (off), 2, 4 or 8 samples; 2 costs about 15-25 % of the frame rate, 4 about 30-35 %
+msaa = 0

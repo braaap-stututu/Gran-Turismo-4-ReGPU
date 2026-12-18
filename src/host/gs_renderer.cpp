@@ -2197,9 +2197,19 @@ UINT BaseScale()
     static const UINT s = [] {
         if (GetSettings().renderScale > 0.0f)
             return std::max(1u, UINT(GetSettings().renderScale + 0.5f));
-        // (render_scale = native: the whole number nearest the picture's width, for the targets that need one: NativeSize)
-        const PixelSize n = NativeSize();
-        return std::clamp(UINT(float(n.w) / 640.0f + 0.5f), 1u, 8u);
+        // (render_scale = native: the whole number nearest the picture's width, for the targets that need one: NativeSize;
+        // with native_lines off, as the older renderer has it, the window's picture all the same, not 1x)
+        PixelSize n = NativeSize();
+        if (!n.w)
+        {
+            uint32_t ow = 0, oh = 0, x, y, w = 0, h = 0;
+            PresenterOutputSize(ow, oh);
+            GetSettings().PictureRect(ow, oh, x, y, w, h);
+            n.w = w;
+        }
+        const UINT k = std::clamp(UINT(float(n.w) / 640.0f + 0.5f), 1u, 8u);
+        Log("gs renderer: render_scale = native: %u px across, whole-number scale %u", n.w, k);
+        return k;
     }();
     return s;
 }
@@ -10662,4 +10672,4 @@ void InBetweenPictures(hal::GsFrame& f, bool after)
     }
 }
 
-
+unsigned GsRendererScale() { return BaseScale(); }

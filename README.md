@@ -59,7 +59,7 @@ What works:
 
 ### Picture
 
-- **Resolution:** any window or screen size, and an internal resolution from 1x to 6x the PS2's.
+- **Resolution:** any window or screen size, drawn at the screen's own resolution (native, the default) or from 1x to 6x the PS2's.
 - **Ultrawide races:** on 21:9 and 32:9 screens, races fill the screen with a wider view. The HUD, mirror and
   race menus stay in the middle at 16:9. Menus and movies are 16:9 with bars.
 - **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
@@ -310,7 +310,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 
 | Key | Values | |
 |---|---|---|
-| `render_scale` | 1 to 6 | internal resolution, times the PS2's 640x448 |
+| `render_scale` | native, or 1 to 8 | internal resolution: native draws at the window's own resolution (the default); a number is times the PS2's 640x448 |
 | `car_detail` | `original`, `high` (default), `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
 | `physics_hz` | 60 to 960, a multiple of 60 (default 360) | car physics steps a second; above 60, races run uncapped |
 | `ultrawide` | `true`, `false` | races fill a screen wider than 16:9 |

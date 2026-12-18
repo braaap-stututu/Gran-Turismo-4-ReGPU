@@ -73,7 +73,7 @@ public sealed class GameSettings
     /// <summary>Race physics steps a second: 60 (the PS2's) or a multiple up to 960 (physics_hz, src/host/settings.h).</summary>
     public int PhysicsHz { get; set; } = 360;
     public string Aspect { get; set; } = "native";
-    public double RenderScale { get; set; } = 1;
+    public double RenderScale { get; set; } = 0; // (0: native, the window's own resolution, as the game takes it)
     public bool Clarity { get; set; } = true;
     /// <summary>Graphics, Older renderer: races drawn as up to 0.7.3 (old_renderer; src/host/old_renderer.cpp).</summary>
     public bool OldRenderer { get; set; }
@@ -205,7 +205,7 @@ public sealed class GameSettings
                 case "physics_hz": s.PhysicsHz = Options.PhysicsHzOf(v); break;
                 case "aspect": s.Aspect = v is "16:9" or "4:3" ? v : "native"; break;
                 case "render_scale":
-                    s.RenderScale = double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var r) ? Math.Clamp(r, 0.25, 8) : 1;
+                    s.RenderScale = Options.RenderScaleOf(v);
                     break;
                 case "clarity": s.Clarity = Bool(v); break;
                 case "old_renderer": s.OldRenderer = Bool(v); break;
@@ -309,7 +309,7 @@ public sealed class GameSettings
             ("frame_interpolation", B(FrameInterpolation)),
             ("physics_hz", Options.PhysicsHzOf(PhysicsHz.ToString(CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture)),
             ("aspect", Aspect is "16:9" or "4:3" ? Aspect : "native"),
-            ("render_scale", Math.Clamp(RenderScale, 0.25, 8).ToString(CultureInfo.InvariantCulture)),
+            ("render_scale", RenderScale <= 0 ? "native" : Math.Clamp(RenderScale, 0.25, 8).ToString(CultureInfo.InvariantCulture)),
             ("clarity", B(Clarity)),
             ("old_renderer", B(OldRenderer)),
             ("texture_packs", B(TexturePacks)),
@@ -503,14 +503,17 @@ public static class Options
          ("sweep", "Sweep", "An open rev arc over a speed strip"), ("heritage", "Heritage", "A silver-rimmed dial, as the older games had")];
     public static string RaceGaugeOf(string v) =>
         RaceGauges.Select(g => g.Value).FirstOrDefault(g => g == v.Trim().ToLowerInvariant()) ?? "original";
+    /// <summary>As the game reads render_scale: native, auto, 0 or below (or anything else it can't read) is 0, native.</summary>
+    public static double RenderScaleOf(string v) =>
+        double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var r) && r > 0 ? Math.Clamp(r, 0.25, 8) : 0;
     /// <summary>As the game reads physics_hz: the nearest multiple of 60, 60 to 960.</summary>
     public static int PhysicsHzOf(string v) =>
         int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var hz) ? Math.Clamp((hz + 30) / 60, 1, 16) * 60 : 60;
     public static readonly (string Value, string Name)[] Aspects =
         [("native", "Fill the screen (widescreen)"), ("16:9", "16:9"), ("4:3", "4:3 (as on the PS2)")];
-    // render_scale: the PS2's 640x448 picture times this, per axis.
+    // render_scale: native (0), the window's own resolution, or the PS2's 640x448 picture times this, per axis.
     public static readonly (double Value, string Name)[] RenderScale =
-        [(1, "1x (PS2, 640 × 448)"), (2, "2x (1280 × 896)"), (3, "3x (1920 × 1344)"), (4, "4x (2560 × 1792)"), (5, "5x (3200 × 2240)"), (6, "6x (3840 × 2688)")];
+        [(0, "Native (your screen's resolution)"), (1, "1x (PS2, 640 × 448)"), (2, "2x (1280 × 896)"), (3, "3x (1920 × 1344)"), (4, "4x (2560 × 1792)"), (5, "5x (3200 × 2240)"), (6, "6x (3840 × 2688)")];
 
     // ui_upscale: the display the menus' and HUD's art is redrawn for (3x and 4x the PS2's), and the internal
     // resolution that suits it
