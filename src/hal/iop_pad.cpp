@@ -1025,6 +1025,13 @@ int Port1(uint32_t fno, void*, uint32_t, void* recv, uint32_t rsize)
 }
 }
 
+// Driving(), for other threads (the presenter), and quietly
+bool DrivingNow()
+{
+    const double at = g_drivenAt;
+    return at >= 0 && hal::FrameSeconds() < at + 8 / 59.94;
+}
+
 // the wheel's keyboard bindings in scripted runs (src/host/wheel.cpp)
 bool gt4_scripted_key(int vk) { return ScriptedKey(vk); }
 
