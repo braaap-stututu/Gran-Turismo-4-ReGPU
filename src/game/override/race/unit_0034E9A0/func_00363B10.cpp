@@ -143,7 +143,25 @@ static int gt4_course_at(Con *con, int lane, int d, int *id, float *x, float *y,
     *ly = fx / n;
     return 1;
 }
-static void gt4_back_row(Con *con, Race *race, int slot, int *point, float *px, float *py, float *pz, float *pa) {
+/* GT4 port: is there road under a car standing at x, y (game coordinates, z its height) facing along the course's
+   left unit (lx, ly)? Its four corners, 1 m to each side and 2.2 m ahead and behind, asked of the course's runway
+   search (func_00395760, as the car's own placement asks it: flag 1 = nothing found). */
+extern "C" void func_00395760(void *owner, void *point);
+static int gt4_ground_under(char *owner, float x, float y, float z, float lx, float ly) {
+    if (!owner) return 1;
+    for (int c = 0; c < 4; c++) {
+        const float s = (c & 1) ? 1.0f : -1.0f, f = (c & 2) ? 2.2f : -2.2f;
+        struct { float x, y, z; char pad[0x24]; signed char flag; char more[0x80]; } q;
+        q.x = x + s * lx + f * ly;
+        q.y = z;
+        q.z = -(y + s * ly - f * lx);
+        q.flag = 1;
+        func_00395760(owner, &q);
+        if (q.flag != 0) return 0;
+    }
+    return 1;
+}
+static void gt4_back_row(Con *con, Race *race, char *owner, int slot, int *point, float *px, float *py, float *pz, float *pa) {
     int l = slot & 1, r = slot >> 1;
     I128 a = func_003952C0(race->m80, l + 2), b = func_003952C0(race->m80, l + 4);
     float ax = vx(a), ay = -vx(vhi(a)), bx = vx(b), by = -vx(vhi(b));
@@ -166,6 +184,13 @@ static void gt4_back_row(Con *con, Race *race, int slot, int *point, float *px, 
     if (!gt4_course_at(con, lane, d, &id, &x, &y, &z, &ang, &lx, &ly)) {
         if (func_0034C5E0(con, &id, &x, &y, &z, &ang, d, lane) == 0) return;
         lx = ly = side = 0.0f;
+    }
+    /* the column's side offset can leave the road where it narrows behind the grid (Akasaka's slot 27 stood
+       half on nothing, height FLT_MAX, and never moved): closer to the course's line then, which is road */
+    if (side != 0.0f && !gt4_ground_under(owner, x + side * lx, y + side * ly, z, lx, ly)) {
+        const float was = side, half = side * 0.5f;
+        side = gt4_ground_under(owner, x + half * lx, y + half * ly, z, lx, ly) ? half : 0.0f;
+        gt4_dbg("grid: slot %d: no road under the car %.1f m to the side: %.1f m", slot, was, side);
     }
     x += side * lx;
     y += side * ly;
@@ -347,7 +372,7 @@ extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int ar
         px = pos[0]; py = pos[1]; pz = pos[2]; pa = rot[2];
     }
     if (mode == 0 && gt4_grid_on() && race->m60->e[index]->m3444 >= GT4_GRID_GAME)
-        gt4_back_row(con, race, race->m60->e[index]->m3444, &point, &px, &py, &pz, &pa);
+        gt4_back_row(con, race, self->m8, race->m60->e[index]->m3444, &point, &px, &py, &pz, &pa);
     if (mode == 0 || mode == 8) {
         float off = car->m0;
         px += off * func_0057D2B8(pa);

@@ -88,9 +88,11 @@ static void render_icons(Obj *self, Pair *pairs, s32 i, s32 end) {
 
 /* The maker is a game object: it renders on its first frame (f7C 0 -> 1); CarIconMaker__virtual_06
    counts its frames and ends it on the third. GT4 port: grid > 6 cars: a frame's packet holds about
-   fourteen icons (16 ran over into the game heap), so the first frame renders eight and the third
-   (f7C 2) the rest. */
+   fourteen icons (16 ran over into the game heap), so each frame renders eight: the first frame
+   (f7C 0), then f7C 2 again and again (set back to 1, so virtual_06 doesn't end the maker) until
+   every car has one. */
 #define GT4_ICONS_A_FRAME 8
+static s32 g_next; /* the next car to get its icons */
 extern "C" void CarIconMaker__render(Obj *self) {
     s32 lim = self->f6C;
     Pair *pairs = self->f70;
@@ -107,10 +109,16 @@ extern "C" void CarIconMaker__render(Obj *self) {
         }
     }
     if (self->f7C == 0) {
-        render_icons(self, pairs, 0, lim > GT4_ICONS_A_FRAME && pairs != self->f70 ? GT4_ICONS_A_FRAME : lim);
+        g_next = lim > GT4_ICONS_A_FRAME && pairs != self->f70 ? GT4_ICONS_A_FRAME : lim;
+        render_icons(self, pairs, 0, g_next);
         self->f7C = self->f7C + 1;
-    } else if (self->f7C == 2 && pairs != self->f70 && lim > GT4_ICONS_A_FRAME) {
-        render_icons(self, pairs, GT4_ICONS_A_FRAME, lim);
-        gt4_dbg("grid: car icons for %d cars", lim);
+    } else if (self->f7C == 2 && pairs != self->f70 && g_next < lim) {
+        const s32 end = g_next + GT4_ICONS_A_FRAME < lim ? g_next + GT4_ICONS_A_FRAME : lim;
+        render_icons(self, pairs, g_next, end);
+        g_next = end;
+        if (end < lim)
+            self->f7C = 1; /* virtual_06 makes it 2 again: one more frame */
+        else
+            gt4_dbg("grid: car icons for %d cars", lim);
     }
 }

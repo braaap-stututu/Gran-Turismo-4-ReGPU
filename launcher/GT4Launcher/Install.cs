@@ -496,7 +496,7 @@ public static partial class Options
     /// <summary>Race physics rates offered: the game steps the cars a whole number of times each 60 Hz frame.</summary>
     public static readonly int[] PhysicsHz = [60, 120, 180, 240, 360];
     /// <summary>Race grid sizes offered (Extended Grid): 6 is GT4's own; 16 the most for now.</summary>
-    public const int GridCarsMax = 16;
+    public const int GridCarsMax = 32;
     public static readonly int[] GridCars = Enumerable.Range(6, GridCarsMax - 5).ToArray();
     /// <summary>Career lap multipliers offered (Extended Grid): 1 is GT4's own lap counts.</summary>
     public const double LapMultiplierMax = 10;

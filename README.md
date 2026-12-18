@@ -89,8 +89,9 @@ What works:
 
 - **360 Hz car physics** by default; the launcher can set it back to the PS2's 60 Hz. Replays play at the rate
   they were recorded at. See [docs/PHYSICS-360HZ.md](docs/PHYSICS-360HZ.md).
-- **Extended Grid:** 6 (GT4's own) to 16 cars in Arcade races, GT Mode events and championships. The difficulty
-  isn't rebalanced: you still start last, so every extra car is one more to pass.
+- **Extended Grid:** 6 (GT4's own) to 32 cars in Arcade races, GT Mode events and championships. The difficulty
+  isn't rebalanced: you still start last, so every extra car is one more to pass. A GT Mode event with fewer
+  rivals on its list than the grid needs uses some of them twice.
 - **Career lap multiplier** (part of Extended Grid): GT Mode events and championships can run 1.25x to 10x their laps,
   for more time to work up from the back. Endurance races, licences and missions keep their length, and prize money
   doesn't change. Set it in the launcher or on the game's own Options screen.
@@ -322,7 +323,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `ultrawide` | `true`, `false` | races fill a screen wider than 16:9 |
 | `race_gauge` | `original`, `console`, `sweep`, `heritage` | the chase view's revs, gear and speed: GT4's digital readout or an analogue gauge |
 | `hud_map`, `hud_position`, `hud_lap`, `hud_clock`, `hud_lap_times`, `hud_speed`, `hud_revs`, `hud_gear`, `hud_g_meter`, `hud_tyres`, `hud_fuel`, `hud_aids`, `hud_pedals` | `true`, `false` | each part of the race HUD, shown or hidden |
-| `grid_cars` | 6 to 16 (default 6) | Extended Grid: cars in every race |
+| `grid_cars` | 6 to 32 (default 6) | Extended Grid: cars in every race |
 | `lap_multiplier` | 1 to 10 (default 1) | Extended Grid: GT Mode events and championships run this many times their laps, to the nearest lap |
 | `start_type` | `original` (default), `rolling`, `standing` | how Arcade races, GT Mode events and championships start; licences, missions and drag strips keep theirs |
 | `skip_mission_wait` | `true`, `false` (default) | runs through the waits in missions 25 to 34 |

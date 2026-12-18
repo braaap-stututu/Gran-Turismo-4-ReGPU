@@ -8035,6 +8035,16 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 else if (shapes && shapeMem && ztst != 0)
                     g_vertexJobs.push_back({ uint32_t(j), kShapeJob, run });
             }
+            // a picture's vertices: the most yet said once for each 128K more, and a full buffer (what is
+            // past it is not drawn) once a session
+            {
+                static UINT said = 1u << 17;
+                static bool full = false;
+                if (used >= said)
+                    Log("gs renderer: a picture used %u of %u vertices", used, kMaxVertices), said = (used / (1u << 17) + 1) << 17;
+                if (!full && j < f.prims.size() && used + 12 > kMaxVertices)
+                    Log("gs renderer: vertex buffer full: %zu primitives of the picture not drawn", f.prims.size() - j), full = true;
+            }
             bool drawShapes = shapes && shapeMem && g_meshRing && ztst != 0;
             // GT4 tests alpha > 0 on nearly everything: where neither the texture nor a vertex gets that low, no test
             static const int alphaKnown = getenv("GT4_ALPHA_KNOWN") ? atoi(getenv("GT4_ALPHA_KNOWN")) : 1; // (0: always tested, 2: every other second)
