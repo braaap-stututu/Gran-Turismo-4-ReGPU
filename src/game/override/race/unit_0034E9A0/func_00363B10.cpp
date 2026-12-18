@@ -113,11 +113,7 @@ static inline I128 vhi(I128 v) { I128 r; (__builtin_memcpy(&(r), (char *)&(v) + 
 
 /* GT4 port: grid > 6 cars: the course's runway has six grid slots; func_003952C0 makes the rest by
    stepping each lane straight back, which leaves the track where it bends behind the grid (Tsukuba's last
-   hairpin). Standing starts put those cars on the course itself instead: found the distance along the course
-   of the column's last real slot (the course point nearest it), then each further row one row gap (the
-   column's real row spacing) further back. Both columns can resolve to the same course lane, so each keeps
-   its real slot's sideways offset from that lane, measured square to the course there: two staggered
-   columns all the way back, not one file. */
+   hairpin). Standing starts put those cars on the course itself instead (gt4_back_row). */
 extern "C" void gt4_dbg(const char *, ...);
 extern "C" int gt4port_start_used; /* DynamicsConductor__initialize.cpp: the start the player chose */
 static int gt4_nearest(Con *con, int lane, float bx, float by, int from, int to, int step) {
@@ -161,41 +157,116 @@ static int gt4_ground_under(char *owner, float x, float y, float z, float lx, fl
     }
     return 1;
 }
-static void gt4_back_row(Con *con, Race *race, char *owner, int slot, int *point, float *px, float *py, float *pz, float *pa) {
-    int l = slot & 1, r = slot >> 1;
-    I128 a = func_003952C0(race->m80, l + 2), b = func_003952C0(race->m80, l + 4);
-    float ax = vx(a), ay = -vx(vhi(a)), bx = vx(b), by = -vx(vhi(b));
-    float gap = __builtin_sqrtf((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-    int lane = func_0046B108(con->mDA50, bx, by, 0.0f);
-    int length = (int)DynamicsConductor__GetCourseLength(con) - 21;
-    int d = gt4_nearest(con, lane, bx, by, -length, length, 8);
-    d = gt4_nearest(con, lane, bx, by, d - 8, d + 8, 1);
-    int id;
-    float x, y, z, ang, lx, ly, side = 0.0f;
-    if (gt4_course_at(con, lane, d, &id, &x, &y, &z, &ang, &lx, &ly))
-        side = (bx - x) * lx + (by - y) * ly;
-    /* A standing start the player chose (race_options.h) puts this grid on courses GT4 only rolls on, where the
-       road behind the six slots can narrow or the line leave its middle (Tsukuba: the outer column stood in the
-       pit entry). Those rows stand on the course's own line, which is always road, half a row apart. GT4's own
-       standing starts keep the full columns: saved replays replay them. */
-    if (gt4port_start_used == 2)
-        side = 0.0f;
-    d -= (int)((float)(r - 2) * gap + 0.5f);
-    if (!gt4_course_at(con, lane, d, &id, &x, &y, &z, &ang, &lx, &ly)) {
-        if (func_0034C5E0(con, &id, &x, &y, &z, &ang, d, lane) == 0) return;
-        lx = ly = side = 0.0f;
+/* the runway's attribute bytes under x, y (+0x31 << 8 | +0x33 of the search's answer; -1: no runway there) */
+static int gt4_surface(char *owner, float x, float y, float z) {
+    struct { float x, y, z; char pad[0x24]; signed char flag; unsigned char d, zz, e; char more[0x80]; } q;
+    q.x = x; q.y = z; q.z = -y; q.flag = 1;
+    func_00395760(owner, &q);
+    return q.flag ? -1 : (q.d << 8 | q.e);
+}
+/* can a car stand here: road under its four corners, and not the pit lane (+0x33 bit 0: High-Speed Ring's
+   inner column stood on the pit entry in the last banking and drove down the pit lane at 80, as did Akasaka's
+   slot 25) */
+static int gt4_spot_ok(char *owner, float x, float y, float z, float lx, float ly) {
+    if (!owner) return 1;
+    const int s = gt4_surface(owner, x, y, z);
+    return s >= 0 && !(s & 1) && gt4_ground_under(owner, x, y, z, lx, ly);
+}
+/* the course point at d in a lane, if a car can stand there */
+static int gt4_lane_spot(Con *con, char *owner, int lane, int d, int *id, float *x, float *y, float *z, float *a) {
+    float lx, ly;
+    return gt4_course_at(con, lane, d, id, x, y, z, a, &lx, &ly) && gt4_spot_ok(owner, *x, *y, *z, lx, ly);
+}
+/* a course distance taken back into half a lap either side of the line: the grid's own distance can come out
+   as its alias a lap back (Fuji -4400 m), and its rows past -length then all stood on one spot (Fuji's slots
+   31 to 63, half of Suzuka's) */
+static int gt4_wrap(Con *con, int d) {
+    const int length = (int)DynamicsConductor__GetCourseLength(con);
+    if (length <= 0) return d;
+    while (d < -length / 2) d += length;
+    while (d >= length / 2) d -= length;
+    return d;
+}
+/* Behind the six: each column a row gap (its real row spacing) per row behind its last real slot (4 or 5),
+   on the course's lanes 1 and 2 (the column nearer lane 1 there takes it), the lanes the AI drives and a
+   rolling start uses. The real slots' own sideways offsets carried back from a straight onto a bend left the
+   road or stood on the pit entry. Where the lane has no road (or is the pit), the other lane, then the course
+   line. */
+struct BackGrid { int dc[2], lanes; float t[2], gap[2]; };
+static void gt4_back_grid(Con *con, Race *race, BackGrid *g) {
+    const int length = (int)DynamicsConductor__GetCourseLength(con) - 21;
+    g->lanes = 1;
+    for (int c = 0; c < 2; c++) {
+        I128 a = func_003952C0(race->m80, c + 2), b = func_003952C0(race->m80, c + 4);
+        const float ax = vx(a), ay = -vx(vhi(a)), bx = vx(b), by = -vx(vhi(b));
+        g->gap[c] = __builtin_sqrtf((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+        const int ln = func_0046B108(con->mDA50, bx, by, 0.0f);
+        int d = gt4_nearest(con, ln, bx, by, -length, length, 8);
+        g->dc[c] = gt4_wrap(con, gt4_nearest(con, ln, bx, by, d - 8, d + 8, 1));
+        g->t[c] = (float)c;
+        int id;
+        float x1, y1, x2, y2, zz, aa;
+        if (func_0034C5E0(con, &id, &x1, &y1, &zz, &aa, g->dc[c], 1) == 0 || func_0034C5E0(con, &id, &x2, &y2, &zz, &aa, g->dc[c], 2) == 0) {
+            g->lanes = 0;
+            continue;
+        }
+        const float fx = x2 - x1, fy = y2 - y1, n = fx * fx + fy * fy;
+        if (n > 0.01f) g->t[c] = ((bx - x1) * fx + (by - y1) * fy) / n;
     }
-    /* the column's side offset can leave the road where it narrows behind the grid (Akasaka's slot 27 stood
-       half on nothing, height FLT_MAX, and never moved): closer to the course's line then, which is road */
-    if (side != 0.0f && !gt4_ground_under(owner, x + side * lx, y + side * ly, z, lx, ly)) {
-        const float was = side, half = side * 0.5f;
-        side = gt4_ground_under(owner, x + half * lx, y + half * ly, z, lx, ly) ? half : 0.0f;
-        gt4_dbg("grid: slot %d: no road under the car %.1f m to the side: %.1f m", slot, was, side);
+}
+/* slot's spot, `shift` metres further along than its row puts it; its lane (-1: the course line), 0: none */
+static int gt4_back_spot(Con *con, Race *race, char *owner, const BackGrid *g, int slot, int shift, int *id, float *x, float *y,
+                         float *z, float *ang, int *used, int *dist) {
+    const int l = slot & 1, r = slot >> 1;
+    const int d = gt4_wrap(con, g->dc[l] - (int)((float)(r - 2) * g->gap[l] + 0.5f) + shift);
+    const int mine = (g->t[l] < g->t[l ^ 1] || (g->t[l] == g->t[l ^ 1] && l == 0)) ? 1 : 2;
+    const int tries[3] = {g->lanes ? mine : -1, g->lanes ? 3 - mine : -1, -1};
+    *dist = d;
+    for (int k = 0; k < 3; k++) {
+        if (k > 0 && tries[k] == tries[k - 1]) continue;
+        if (gt4_lane_spot(con, owner, tries[k], d, id, x, y, z, ang)) { *used = tries[k]; return 1; }
     }
-    x += side * lx;
-    y += side * ly;
-    gt4_dbg("grid: slot %d lane %d at %d m (row gap %.1f m, side %.1f m): %.1f %.1f %.1f, %.2f rad (was %.1f %.1f %.1f, %.2f)", slot, lane,
-            d, gap, side, x, y, z, ang, *px, *py, *pz, *pa);
+    if (func_0034C5E0(con, id, x, y, z, ang, d, -1) == 0) return 0;
+    *used = -2; /* the line, not clear */
+    return 1;
+}
+/* *colLane: the lane the car stands on, for its AI (6: the line). The two lanes have different lengths round a
+   bend (High-Speed Ring's banking: the inner column caught up the outer one's half-row stagger and stood 2 m
+   from it), so the second column's cars slide along their lane, up to half a row, to keep clear of the first
+   column's two beside them. */
+static void gt4_back_row(Con *con, Race *race, char *owner, int slot, int *point, float *px, float *py, float *pz, float *pa,
+                         int *colLane) {
+    BackGrid g;
+    gt4_back_grid(con, race, &g);
+    int id, used, d;
+    float x, y, z, ang;
+    if (!gt4_back_spot(con, race, owner, &g, slot, 0, &id, &x, &y, &z, &ang, &used, &d)) return;
+    if (slot & 1) {
+        float nx[2], ny[2];
+        int nn = 0;
+        for (int k = 0; k < 2; k++) {
+            int i2, u2, d2;
+            float z2, a2;
+            if (gt4_back_spot(con, race, owner, &g, k ? slot + 1 : slot - 1, 0, &i2, &nx[nn], &ny[nn], &z2, &a2, &u2, &d2)) nn++;
+        }
+        const int half = (int)(g.gap[1] * 0.5f);
+        float best = -1.0f;
+        for (int s = 0; s <= 2 * half && best < 6.5f; s++) {
+            const int shift = (s & 1) ? -((s + 1) / 2) : s / 2; /* 0, -1, 1, -2, 2 ... */
+            int i3, u3, d3;
+            float x3, y3, z3, a3, m = 1e30f;
+            if (!gt4_back_spot(con, race, owner, &g, slot, shift, &i3, &x3, &y3, &z3, &a3, &u3, &d3)) continue;
+            for (int k = 0; k < nn; k++) {
+                const float e = __builtin_sqrtf((x3 - nx[k]) * (x3 - nx[k]) + (y3 - ny[k]) * (y3 - ny[k]));
+                if (e < m) m = e;
+            }
+            if (m > best + 0.5f) { best = m; id = i3; x = x3; y = y3; z = z3; ang = a3; used = u3; d = d3; }
+        }
+    }
+    if (used == -2) gt4_dbg("grid: slot %d: no clear road at %d m", slot, d);
+    *colLane = used < 0 ? 6 : used;
+    gt4_dbg("grid: slot %d lane %d at %d m (row gap %.1f m): %.1f %.1f %.1f, %.2f rad (was %.1f %.1f %.1f, %.2f)", slot, used, d,
+            g.gap[slot & 1], x, y, z, ang, *px, *py, *pz, *pa);
     *point = id; *px = x; *py = y; *pz = z; *pa = ang;
 }
 
@@ -336,6 +407,14 @@ extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int ar
     int rollLane = -1; /* GT4 port: grid > 6 cars, rolling start: the car's column */
     /* only when the race has more than the game's six cars: a smaller race (and every PS2 replay, the
        demos too) starts in the game's own single file, whatever the grid option says */
+    /* A rolling start sets each car its file's distance back from a point before the line
+       (DynamicsConductorSinglePlayer__getSpecialStart: +0xF884 + places behind * spacing); a car that lands past the
+       line comes as mode 1, the rest as mode 2. GT4's six never pass it. A big field does (Tsukuba at 64: the first 44),
+       and those kept the single file while the rest were set in two columns from the front, on top of them. Every car
+       of such a start is a rolling one here. */
+    if (gt4_grid_on() && *(int *)((char *)con + 0xF8A0) > GT4_GRID_GAME && mode == 1 && con->mCBDE != 1 &&
+        *(short *)((char *)con + 0xF884) < 0 && *(u8 *)((char *)con + 0xF886) > 0)
+        mode = 2;
     if (gt4_grid_on() && *(int *)((char *)con + 0xF8A0) > GT4_GRID_GAME && (unsigned)(mode - 2) < 4 && con->mCBDE != 1) {
         int slot = race->m60->e[index]->m3444;
         distance = gt4_roll_distance(con, race, slot, distance);
@@ -362,6 +441,16 @@ extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int ar
         int r = 0;
         if (rollLane >= 0) { /* GT4 port: the column's lane, when the course has it here */
             r = func_0034C5E0(con, &point, &px, &py, &pz, &pa, distance, rollLane);
+            /* where the lane gives no road (Reverse Deep Forest's lane 1 has stretches at height 0 under a road 10 m
+               up) or the pit lane: the other lane there (its cars are half the spacing ahead and behind), else the line */
+            if (r != 0 && !gt4_lane_spot(con, self->m8, rollLane, distance, &point, &px, &py, &pz, &pa)) {
+                const int other = 3 - rollLane;
+                if (gt4_lane_spot(con, self->m8, other, distance, &point, &px, &py, &pz, &pa))
+                    rollLane = other;
+                else
+                    rollLane = -1;
+                gt4_dbg("grid: slot %d: lane %d has no road at %d m: lane %d", race->m60->e[index]->m3444, 3 - other, distance, rollLane);
+            }
             if (r == 0) rollLane = -1;
         }
         if (rollLane < 0) r = func_0034C5E0(con, &point, &px, &py, &pz, &pa, distance, con->mCBDE == 1 ? lane : -1);
@@ -371,8 +460,9 @@ extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int ar
         func_0046BEC0(self->con->mDA50, index, pos, rot, &point);
         px = pos[0]; py = pos[1]; pz = pos[2]; pa = rot[2];
     }
+    int backLane = -1; /* GT4 port: grid > 6 cars, standing start: the lane a car behind the six stands on */
     if (mode == 0 && gt4_grid_on() && race->m60->e[index]->m3444 >= GT4_GRID_GAME)
-        gt4_back_row(con, race, self->m8, race->m60->e[index]->m3444, &point, &px, &py, &pz, &pa);
+        gt4_back_row(con, race, self->m8, race->m60->e[index]->m3444, &point, &px, &py, &pz, &pa, &backLane);
     if (mode == 0 || mode == 8) {
         float off = car->m0;
         px += off * func_0057D2B8(pa);
@@ -443,6 +533,7 @@ extern "C" int func_00363B10(Self *self, Data *data, int id, int control, int ar
     } else if (mode != 8) {
         if (con->mCBDE == 1) chosen = lane;
         else if (state->m466 == 0) chosen = 7;
+        else if (backLane > 0) chosen = backLane; /* GT4 port: above (the six's lanes by slot % 6 are theirs) */
         else if (func_00362DF8(race)) {
             int rem = race->m60->e[index]->m3444 % 6;
             I128 v = func_003952C0(race->m80, 0);
