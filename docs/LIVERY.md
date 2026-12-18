@@ -37,10 +37,17 @@ Decals and paint go on the car's paint only, unless you ask for more:
 - For painting, **Paint on** picks **Paint**, **Lights and trim** or **Glass**: strokes go on that kind of surface
   only, and each kind keeps its own paint.
 
+**Badges** (the maker's emblem, model names, small chrome or black pieces) are left alone too: a decal's **On badges
+too** row (`badges`) and the painting's **Paint over badges** row (`paint 1.00 badges` in the file) put them on them.
+
+**GT4's own shading stays**: nothing goes on black (the inside of a wheel arch, the dark behind a grille), and on the
+paint the panel gaps, seams and slots drawn darker into its texture show through as they did.
+
 How the parts are told apart: glass is what the game draws see-through. GT4 draws its reflection layer over the paint
 (and over shiny lights); a solid part under it, with a smooth texture of about the body's main colour, is paint, and
-everything else is lights and trim. `GT4_LIVERY_CLASSES=1` tints each kind (paint green, lights and trim red, glass
-blue, the reflection yellow), to check it on a car.
+everything else is lights and trim. A badge is a piece of trim under 25 cm across that is not
+of a lamp's warm colour. `GT4_LIVERY_CLASSES=1` tints each kind (paint green, lights and trim red, glass blue, badges
+magenta, the reflection yellow), to check it on a car.
 
 ### Coloured headlights
 
