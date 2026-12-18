@@ -20,7 +20,7 @@ build\Release\gt4pc.exe --boot "SCUS-97328 (1.01).iso"
 ("unimplemented PS2 function"), every kernel call not implemented yet, IOP RPC binds and calls,
 crashes with a stack of native return addresses, and (GT4_RUN_SECONDS) the EE threads with
 where each one is. Symbolise addresses with `py -3 -I tools/addr2func.py ADDR...`; read the
-PS2 code of a missing function with `py -3 tools/dis.py ADDR` (needs `pip install rabbitizer`
+PS2 code of a missing function with `py -3 tools/ee_dis.py ADDR` (needs `pip install rabbitizer`
 and `build/core/ram.bin` from `py -3 -I tools/core_dump.py <iso>`).
 
 ### What was done
@@ -122,7 +122,7 @@ them; a source transform in port_import.py would fix them wholesale.
 Tools
 - tools/core_dump.py: CORE.GT4 → build/core/ram.bin (flat EE RAM image).
 - tools/syscalls.py: kernel-call stub → syscall number table (port_link.py reads it).
-- tools/dis.py: R5900 disassembly of any function, calls marked STUB / syscall N.
+- tools/ee_dis.py: R5900 disassembly of any function, calls marked STUB / syscall N.
 - tools/addr2func.py reads lld's 16-digit map addresses.
 
 ### Next steps (in order)

@@ -13,7 +13,7 @@ CHCR layout: pcsx2 `pcsx2/Dmac.h:111-121`, ps2tek "DMAC I/O". ps2tek section "DM
 gives QWC = bits 0-15 and Tag ID = bits 28-30, and "Source Chain Tag ID" lists `1    cnt`
 (ps2tek.html:1717-1719), so ID=1 (cnt) is cited to ps2tek directly.
 
-Disassembly check (tools/dis.py, original MIPS): the three literals that exist in the original binary are
+Disassembly check (tools/ee_dis.py, original MIPS): the three literals that exist in the original binary are
 built with `lui 0x1000; ori <qwc>` and stored with `sw` into packet words, i.e. they are data, not addresses:
 gs_upload_004A4DE0.c:22 = 0x004A4E4C `lui $v1,0x1000` / 0x004A4E58 `ori $v1,$v1,0x6`;
 func_0049F938 = 0x0049F954 `lui $v0,0x1000` / 0x0049F95C `ori $v0,$v0,0x2` then 0x0049F96C `sw $v0,0x0($t1)`;

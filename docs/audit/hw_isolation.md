@@ -11,7 +11,7 @@ Goal (owner's rule 5): SDK (`sce*`) calls, MIPS asm blocks and hardware register
 - `syscall` numbers in `port_arc4/gt4.log`'s hot list are `number & 0xFF` (`kernel.cpp` `g_syscallCount[number & 0xFF]`); negative (i-variant) numbers are recovered from the link stubs (`build/game/gen/stubs.c`).
 - Syscall names: PCSX2 `R5900::bios[256]` (pcsx2/R5900OpcodeImpl.cpp:84), falling back to ps2sdk `ee/kernel/include/syscallnr.h` (negative defines are the i-variants, kept by magnitude) and `ee/kernel/src/alarm.c` SysEntry[]. Kernel-call stub tables (`break`/`addiu $zero,$zero,N` pairs) are decoded by the `addiu` immediate.
 - Hardware windows and the register-family names come from `src/hal/ps2_hw.h` (every constant there is cited to ps2tek + ps2sdk/PCSX2; window sizes included). KSEG0/KSEG1 aliases are reduced to the physical address (ps2tek Memory Map, as cited at `PS2_KSEG1` in ps2_hw.h). The IOP I/O window size (64 KB) is the ps2tek Memory Map row cited in ps2_hw.h; the `family` is the nearest cited register at or below the address, so a gap address can be mislabelled (the exact register is in the JSON).
-- Disassembly facts come from a linear constant-propagation pass over `build/core/ram.bin` (lui/ori/addiu chains, reset at calls/returns, branch joins ignored). It finds loads and stores through a constant-built base register; it does not see addresses passed in as arguments. `--verify` re-checks a sample against rabbitizer, the decoder `tools/dis.py` uses.
+- Disassembly facts come from a linear constant-propagation pass over `build/core/ram.bin` (lui/ori/addiu chains, reset at calls/returns, branch joins ignored). It finds loads and stores through a constant-built base register; it does not see addresses passed in as arguments. `--verify` re-checks a sample against rabbitizer, the decoder `tools/ee_dis.py` uses.
 - `compiled-as-is` means the decomp source (after `port_import.py` rewrites) is compiled unchanged. The EE register, VU memory and GS-privileged windows are plain mapped host memory (`src/hal/memory.cpp:110`), so a poke there compiles and runs; whether anything acts on it depends on the page: `src/hal/memory.cpp:107-109` says a device thread acts on the writes, but its `devices.cpp` does not exist; see the 'Which register pages the HAL itself reads or writes' table for the pages dmac/gif/gs/ipu/kernel name.
 - `hal-native` = a hand-written runtime native whose body calls a HAL `gt4_*` function (per function when the body could be parsed, else per file), or a `gt4_syscall` link stub that `src/hal/kernel.cpp` serves. `runtime-native` = a runtime native with no HAL call. `recompiled-from-asm` = `tools/gen_recomp.py`/`gen_straight`/`gen_trivial` output.
 - Calls are found as `jal`/`j` targets; calls through registers (`jalr`, vtables, callback tables) are invisible, so the caller lists are a lower bound.
@@ -1143,37 +1143,37 @@ Ordering suggestion: kernel and sif_iop first (every other group sits on them), 
 
 ## SPOTCHECK
 <!-- BEGIN SPOTCHECK -->
-Hand check #1: `py -3 tools/check_hw_isolation.py --spot 25 11`, every entry compared with the decomp source / build copy / `py -3 tools/dis.py`. Result: 25 of 25 entries confirmed (100%); one has a coarse category label (row 8).
+Hand check #1: `py -3 tools/check_hw_isolation.py --spot 25 11`, every entry compared with the decomp source / build copy / `py -3 tools/ee_dis.py`. Result: 25 of 25 entries confirmed (100%); one has a coarse category label (row 8).
 
 | # / kind | entry | tool claim | checked against | verdict |
 |---|---|---|---|---|
 | 1 asm src | race/RaceReplayModeDisplay/..__render_main.cpp | 1 fpu stmt, port_remaining 0 | decomp line 36 has `min.s`; build/game/src copy has 0 `min.s` | ok |
-| 2 caller | 005B40A8 | calls SDK 5ADCA0 5ADCB0 5ADCE0 5B27F8 | dis.py shows jal to all four (syscall 64/65/68 stubs) | ok |
-| 3 cop2 | 0049F4C8 | 30 cop2 insns, recompiled-from-asm | dis.py: vnop, vmove.xyzw ... (45 matching lines); recomp_gen_7.c holds the block | ok |
-| 4 cpu-ctl | 00551728 | sync+ei, runtime-native rt_archive_load | dis.py 00551740 sync, 00551744 ei; nm_cache: rt_archive_load.o defines _func_00551728 | ok |
+| 2 caller | 005B40A8 | calls SDK 5ADCA0 5ADCB0 5ADCE0 5B27F8 | ee_dis.py shows jal to all four (syscall 64/65/68 stubs) | ok |
+| 3 cop2 | 0049F4C8 | 30 cop2 insns, recompiled-from-asm | ee_dis.py: vnop, vmove.xyzw ... (45 matching lines); recomp_gen_7.c holds the block | ok |
+| 4 cpu-ctl | 00551728 | sync+ei, runtime-native rt_archive_load | ee_dis.py 00551740 sync, 00551744 ei; nm_cache: rt_archive_load.o defines _func_00551728 | ok |
 | 5 lit src | network/.../func_004A7B40.cpp | 0x70002000 deref (spr) | source line 10 `(volatile Regs *)0x70002000` | ok |
-| 6 reg-win | 005B08C8 | reads 1000E010 (D_STAT) and 1000C000 (D5_CHCR), override | dis.py 005B0A04 lui 0x1000/ori 0xE010/lw, 005B0A24 lui/ori 0xC000/lw; override file exists | ok |
-| 7 sdk | 005ADA10 | syscall 23 _DisableDmac, hal-native | dis.py addiu v1,0x17; syscall; pcsx2 bios[0x17]=_DisableDmac; kernel.cpp case 0x17 | ok |
+| 6 reg-win | 005B08C8 | reads 1000E010 (D_STAT) and 1000C000 (D5_CHCR), override | ee_dis.py 005B0A04 lui 0x1000/ori 0xE010/lw, 005B0A24 lui/ori 0xC000/lw; override file exists | ok |
+| 7 sdk | 005ADA10 | syscall 23 _DisableDmac, hal-native | ee_dis.py addiu v1,0x17; syscall; pcsx2 bios[0x17]=_DisableDmac; kernel.cpp case 0x17 | ok |
 | 8 asm src | libstream/.../func_005861D0.c | 2 stmts (mmi_alu), still present, compile-failed | source lines 7-8 `daddu %0,$28,$0`; build copy unchanged; in triage.json | ok (the $gp swap is not hardware, category label is coarse) |
-| 9 caller | 005901A0 | calls 5ADCC0/5ADCE0/5B19B0 | dis.py jal 5ADCE0 (68), 5B19B0, 5ADCC0 (66) | ok |
-| 10 cop2 | 0049F658 | 30 cop2 insns | dis.py: 54 matching vector lines | ok |
-| 11 cpu-ctl | 00578828 | mfc0 $12 + sync | dis.py 00578850 sync.p, 00578854 mfc0 Status | ok |
+| 9 caller | 005901A0 | calls 5ADCC0/5ADCE0/5B19B0 | ee_dis.py jal 5ADCE0 (68), 5B19B0, 5ADCC0 (66) | ok |
+| 10 cop2 | 0049F658 | 30 cop2 insns | ee_dis.py: 54 matching vector lines | ok |
+| 11 cpu-ctl | 00578828 | mfc0 $12 + sync | ee_dis.py 00578850 sync.p, 00578854 mfc0 Status | ok |
 | 12 lit src | network/.../func_00539718.cpp | 0x10000000.. deref ee_io | source lines 8-14 `*(volatile int *)0x10000000/0x10000800/0x10001000/0x10001800` | ok |
-| 13 reg-win | 0057FD08 | 12001000 | dis.py 0057FD7C lui 0x1200, ori 0x1000, sd/ld 0($v1) = GS_CSR (ps2_hw.h PS2_GS_CSR) | ok |
-| 14 sdk | 005AD9F0 | syscall 21 _DisableIntc | dis.py addiu v1,0x15; syscall | ok |
+| 13 reg-win | 0057FD08 | 12001000 | ee_dis.py 0057FD7C lui 0x1200, ori 0x1000, sd/ld 0($v1) = GS_CSR (ps2_hw.h PS2_GS_CSR) | ok |
+| 14 sdk | 005AD9F0 | syscall 21 _DisableIntc | ee_dis.py addiu v1,0x15; syscall | ok |
 | 15 asm src | libstream/.../func_00555268.cpp | 1 irq stmt, port_remaining 0 | decomp line 14 `__asm__ volatile("ei")`; build copy has no asm | ok |
-| 16 caller | 00587330 | calls SDK 0058B200 | dis.py 0058735C jal 58B200 | ok |
-| 17 cop2 | 004960E0 | 60 cop2, scratchpad, compiled-as-is | dis.py 67 matching vector lines (broader grep), lui 0x7000 at 00496240 | ok |
-| 18 cpu-ctl | 004AB668 | GS reg 12001000, spr, sync, ei | dis.py 004AB668 lui 0x1200, 004AB67C lui 0x7000, 004AB6BC sync, 004AB6C0 ei | ok |
+| 16 caller | 00587330 | calls SDK 0058B200 | ee_dis.py 0058735C jal 58B200 | ok |
+| 17 cop2 | 004960E0 | 60 cop2, scratchpad, compiled-as-is | ee_dis.py 67 matching vector lines (broader grep), lui 0x7000 at 00496240 | ok |
+| 18 cpu-ctl | 004AB668 | GS reg 12001000, spr, sync, ei | ee_dis.py 004AB668 lui 0x1200, 004AB67C lui 0x7000, 004AB6BC sync, 004AB6C0 ei | ok |
 | 19 lit src | libstream/.../func_00563258.cpp | 0x10002000 deref, override | source line 8 `*(volatile u32 *)0x10002000 = ...`; override/libstream/unit_005547E8/func_00563258.cpp exists | ok |
-| 20 reg-win | 005504C8 | IPU_CTRL, D3/D4 regs, override | decomp source lines 106-140 write 0x1000B010..0x1000B430, 0x1000F520/590, 0x10002010; dis.py lui 0x1000 x6 | ok |
+| 20 reg-win | 005504C8 | IPU_CTRL, D3/D4 regs, override | decomp source lines 106-140 write 0x1000B010..0x1000B430, 0x1000F520/590, 0x10002010; ee_dis.py lui 0x1000 x6 | ok |
 | 21 sdk | 00581B60 | name sceCdReadIOPm, cdvd | decomp source line 21 `/* sceCdReadIOPm */` | ok |
 | 22 asm src | race/unit_003CCAE0/func_003CE288.cpp | 1 fpu stmt, port_remaining 0 | decomp line 20 `max.s`; build copy has 0 | ok |
-| 23 caller | 005813F8 | calls 5ADCC0/5B0F78/5B19B0 | dis.py jal 5B0F78, 5B19B0, 5ADCC0 (66) | ok |
+| 23 caller | 005813F8 | calls 5ADCC0/5B0F78/5B19B0 | ee_dis.py jal 5B0F78, 5B19B0, 5ADCC0 (66) | ok |
 | 24 cop2 | 0049F038 | runtime-native rt_model_render | nm_cache: rt_model_render.o defines _func_0049F038; asm_functions note 20 asm statements | ok |
-| 25 cpu-ctl | 005AE3A0 | mfc0 Status, 3 ei/di, SDK band | dis.py 005AE3B4 mfc0 Status, 005AE3C8 di, 005AE418/430 ei | ok |
+| 25 cpu-ctl | 005AE3A0 | mfc0 Status, 3 ei/di, SDK band | ee_dis.py 005AE3B4 mfc0 Status, 005AE3C8 di, 005AE418/430 ei | ok |
 
-First-run findings that were fixed in the tool before this check: the SDK band started at the crt0 entry (0x100008) because crt0 executes `syscall`; `sce*` identifiers in game sources were SDK *type* names (sceMcIconSys, sceIoDirent, sceGsMiptbp1) not functions; the attempt-log hint parser attached a callee name to the caller; `sceCdCLOCK` is a constant; `kernel_handled` was empty because the case-label scan was cut at the first nested `default:`. Automated rabbitizer re-checks (the decoder `tools/dis.py` uses): `--verify 80 3` 80/80, `--verify 100 1` 99/100, `--verify 100 2` 98/100 (the two misses were a verifier that ignored `sync`, fixed), `--verify 150 5` 150/150.
+First-run findings that were fixed in the tool before this check: the SDK band started at the crt0 entry (0x100008) because crt0 executes `syscall`; `sce*` identifiers in game sources were SDK *type* names (sceMcIconSys, sceIoDirent, sceGsMiptbp1) not functions; the attempt-log hint parser attached a callee name to the caller; `sceCdCLOCK` is a constant; `kernel_handled` was empty because the case-label scan was cut at the first nested `default:`. Automated rabbitizer re-checks (the decoder `tools/ee_dis.py` uses): `--verify 80 3` 80/80, `--verify 100 1` 99/100, `--verify 100 2` 98/100 (the two misses were a verifier that ignored `sync`, fixed), `--verify 150 5` 150/150.
 
 Known weak points (UNVERIFIED as a class): SDK wrappers with no name, syscall or direct-hardware evidence are not detected; the `family` of an address in a gap between cited registers is the nearest cited register below it; calls through `jalr`/vtables are not seen; 'reached on the race path' exists only for stubs/syscalls the run log printed.
 <!-- END SPOTCHECK -->

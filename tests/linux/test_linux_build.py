@@ -165,6 +165,22 @@ class HostToolchain(Temp):
         self.assertNotIn("_mm_", undefined)
 
 
+class ToolNames(unittest.TestCase):
+    """Every script in tools/ runs with tools/ first on the path, so a tool named like a standard module replaces it
+    for all of them. tools/dis.py did: from Python 3.14 argparse imports dis (through inspect), and port_build.py,
+    port_link.py and make_linux.py ran the PS2 disassembler instead and died (No module named 'rabbitizer')."""
+
+    def test_no_tool_named_like_a_standard_module(self):
+        tools = {p.stem for p in (ROOT / "tools").glob("*.py")}
+        self.assertEqual(sorted(tools & set(sys.stdlib_module_names)), [])
+
+    def test_standard_dis_with_tools_first(self):
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import dis; print(dis.__file__)",
+                            str(ROOT / "tools")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        self.assertNotEqual(Path(r.stdout.strip()).parent, ROOT / "tools")
+
+
 class PortBuildOrder(Temp):
     """On a fresh tree the 64-bit build made the EE-exact bitcode (which reads build/game/variadic.json) before it
     scanned for variadic functions (which writes it): FileNotFoundError."""

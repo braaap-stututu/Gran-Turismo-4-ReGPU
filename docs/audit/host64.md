@@ -26,7 +26,7 @@ Evidence for the non-obvious parts:
 - vtable entry shape and pointer-to-member-function shape come from the original code, not assumption:
   `0038860C lw v0,8(a1) / addiu v0,v0,0x48 / lh a0,0(v0) / lw v1,4(v0) / jalr v1 / addu a0,a1,a0`
   (delta s16 at +0, fn u32 at +4, this += delta) and `0055ADE4..0055AE08` (index s16 at +2, <0 means
-  plain function, else 1-based slot, slot*8, entry at -8). Reproduce: `py -3 tools/dis.py 0038860C +18`.
+  plain function, else 1-based slot, slot*8, entry at -8). Reproduce: `py -3 tools/ee_dis.py 0038860C +18`.
 - wchar_t = 4-byte signed int: cited to the game's own EE libc header third_party/gt4-decomp/include/libio_legacy.h:155 (`typedef int _G_wchar_t;`; same file :150-157 gives size_t = unsigned int, ptrdiff_t = int, wint_t = unsigned int, i.e. the ILP32 guest ABI). ps2sdk has no wchar_t definition; ee-gcc's WCHAR_TYPE is not in the local references (UNVERIFIED). tools/port_build.py:44 only configures the host compiler to match.
 - No PS2 hardware address or register is stated or used by the header or test.
 
