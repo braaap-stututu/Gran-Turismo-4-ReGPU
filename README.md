@@ -299,6 +299,13 @@ Python 3. The launcher needs the .NET 10 SDK.
    dotnet build -c Release launcher\GT4Launcher
    ```
 
+### Automated testing
+
+The retail x64 build includes an opt-in localhost TCP automation server, Python SDK (`tools/gt4_auto.py`),
+and unit + live E2E test suite (`bash tests/automation/run_all.sh`) for autonomous menu navigation,
+direct race spawning, car/spline control, teleporting, deterministic stepping, snapshots, camera/screenshot
+capture, and full telemetry/diagnostics. See [docs/AUTOMATED-TESTING.md](docs/AUTOMATED-TESTING.md).
+
 ## Running
 
 Start the launcher, pick your disc image on the Play page and press Play. Or run the game directly:
