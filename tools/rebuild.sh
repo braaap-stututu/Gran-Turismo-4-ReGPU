@@ -35,8 +35,12 @@ fi
 [ -n "$RECOMP" ] && t py -3 tools/gen_recomp.py 2>&1 | tail -1 | cut -c1-60
 py -3 tools/port_link.py > build/game/port_link.log 2>&1 || { echo "port_link FAILED:" >&2; tail -6 build/game/port_link.log >&2; exit 1; }
 grep -E "objects [0-9]|rt_.*error| error:" build/game/port_link.log | head -5
+# the exe: build64.cmd on the 64-bit line, build.cmd for the 32-bit one (GT4_ARCH=x86). The 32-bit
+# script on a 64-bit tree failed its link every time, and on a fresh tree it set build/Release up as
+# 32-bit, which build64.cmd then reused and could not link.
+BUILD_CMD=build64.cmd; [ "${GT4_ARCH:-x64}" = "x86" ] && BUILD_CMD=build.cmd
 for i in 1 2 3; do
-  out=$(t cmd //c "$(cygpath -w "$PWD")\\build.cmd Release" 2>&1)
+  out=$(t cmd //c "$(cygpath -w "$PWD")\\$BUILD_CMD Release" 2>&1)
   if echo "$out" | grep -q "malformed archive"; then echo "archive glitch, retry"; continue; fi
   echo "$out" | grep -iE "error|\[[0-9]+ s\]" | head -8; break
 done
