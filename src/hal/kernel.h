@@ -2,6 +2,7 @@
 #pragma once
 #include <chrono>
 #include <cstdint>
+#include <vector>
 
 namespace hal
 {
@@ -49,4 +50,29 @@ double MarkSeconds();
 void ClockWaitBegin();
 void ClockWaitEnd();
 uint32_t ThreadFuncOfHost(unsigned long tid); // the entry of the game thread a host thread runs (0: none)
+
+struct ThreadSnapshot
+{
+    int id = 0;
+    int status = 0;
+    int priority = 0;
+    int waitType = 0;
+    int waitId = 0;
+    uint32_t func = 0;
+    uint32_t hostTid = 0;
+};
+struct KernelSnapshot
+{
+    int currentTid = 0;
+    uint32_t intcMask = 0;
+    uint32_t pendingIntc = 0;
+    bool dmacPending = false;
+    uint64_t vsyncs = 0;
+    uint64_t clockWaits = 0;
+    uint64_t clockHolds = 0;
+    size_t semaCount = 0;
+    std::vector<ThreadSnapshot> threads;
+};
+KernelSnapshot GetKernelSnapshot();
+void PhysStepStats(double& lastUs, double& meanUs, double& maxUs, uint64_t& samples);
 }

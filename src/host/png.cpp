@@ -32,10 +32,8 @@ void Chunk(std::vector<uint8_t>& f, const char* type, const std::vector<uint8_t>
 }
 }
 
-bool WritePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba)
+std::vector<uint8_t> EncodePng(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba)
 {
-    // built in memory and written through Win32: the game's PS2 stdio functions (fclose among
-    // them) share the CRT's symbol names in this executable, so CRT streams are not dependable
     std::vector<uint8_t> f = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
     std::vector<uint8_t> ihdr;
     Be32(ihdr, width);
@@ -45,6 +43,7 @@ bool WritePng(const std::filesystem::path& path, uint32_t width, uint32_t height
 
     // zlib stream of stored deflate blocks.
     std::vector<uint8_t> raw;
+    raw.reserve(size_t(height) * (size_t(width) * 4 + 1));
     for (uint32_t y = 0; y < height; y++)
     {
         raw.push_back(0);
@@ -71,6 +70,14 @@ bool WritePng(const std::filesystem::path& path, uint32_t width, uint32_t height
     Be32(z, (b << 16) | a);
     Chunk(f, "IDAT", z);
     Chunk(f, "IEND", {});
+    return f;
+}
+
+bool WritePng(const std::filesystem::path& path, uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba)
+{
+    // built in memory and written through Win32: the game's PS2 stdio functions (fclose among
+    // them) share the CRT's symbol names in this executable, so CRT streams are not dependable
+    const std::vector<uint8_t> f = EncodePng(width, height, rgba);
     const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE)
         return false;

@@ -33,6 +33,7 @@ extern "C" void gt4_watch_enter(const char* name); // main.cpp: GT4_WATCH=abs:<a
 #include "disc/iso9660.h"
 #include "hal/kernel.h"
 #include "hal/memory.h"
+#include "host/automation.h"
 #include "host/log.h"
 
 #include <tlhelp32.h>
@@ -548,6 +549,8 @@ extern "C" void GT4_GAME_ABI gt4_tty_hex(const char* what, unsigned long long v)
 // option), GT4_GRID_CARS for test runs. 6 is the game's own.
 extern "C" int GT4_GAME_ABI gt4_grid_cars_host(void)
 {
+    if (const int autoGrid = host::AutomationDirectRaceGridCars(); autoGrid > 0)
+        return autoGrid;
     char num[16];
     DWORD n = GetEnvironmentVariableA("GT4_GRID_CARS", num, sizeof num);
     if (n > 0 && n < sizeof num)
@@ -573,7 +576,12 @@ static int RaceOption(const char* variable, uint32_t setting)
     DWORD n = GetEnvironmentVariableA(variable, num, sizeof num);
     return n > 0 && n < sizeof num ? atoi(num) : int(setting);
 }
-extern "C" int GT4_GAME_ABI gt4_start_type(void) { return RaceOption("GT4_START_TYPE", GetSettings().startType); }
+extern "C" int GT4_GAME_ABI gt4_start_type(void)
+{
+    if (const int autoStart = host::AutomationDirectRaceStartType(); autoStart >= 0)
+        return autoStart;
+    return RaceOption("GT4_START_TYPE", GetSettings().startType);
+}
 extern "C" int GT4_GAME_ABI gt4_skip_mission_wait(void) { return RaceOption("GT4_SKIP_MISSION_WAIT", GetSettings().skipMissionWait); }
 extern "C" int GT4_GAME_ABI gt4_driving_aids(void) { return RaceOption("GT4_DRIVING_AIDS", GetSettings().drivingAids); }
 

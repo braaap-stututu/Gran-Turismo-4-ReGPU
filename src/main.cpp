@@ -57,6 +57,7 @@
 #include "host/events.h"
 #include "host/log.h"
 #include "host/audio.h"
+#include "host/automation.h"
 #include "host/presenter.h"
 #include "host/settings.h"
 #include "host/wheel.h"
@@ -1365,6 +1366,7 @@ int wmain(int argc, wchar_t** argv)
         GetSettings().clearSound = !strcmp(e, "clear"), Log("settings: sound filter %s (GT4_SOUND_FILTER)", GetSettings().clearSound ? "clear" : "ps2");
     if (const char* e = getenv("GT4_DEFLICKER"))
         GetSettings().deflicker = atoi(e) != 0, Log("settings: deflicker %d (GT4_DEFLICKER)", int(GetSettings().deflicker));
+    host::AutomationStart();
     for (int i = 1; i < argc; i++)
     {
         if (wcscmp(argv[i], L"--boot") == 0)
