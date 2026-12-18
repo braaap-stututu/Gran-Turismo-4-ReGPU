@@ -235,6 +235,8 @@ function render() {
   $("gt7look").disabled = gt7
   if (document.activeElement !== $("hdrHighlights")) $("hdrHighlights").value = set.hdrHighlights
   $("hdrHighlights-v").textContent = set.hdrHighlights ? `${set.hdrHighlights}x white` : "Off"
+  if (document.activeElement !== $("hdrPaperWhite")) $("hdrPaperWhite").value = set.hdrPaperWhite
+  $("hdrPaperWhite-v").textContent = `${set.hdrPaperWhite} nits`
   const peaks = [0, 400, 600, 800, 1000, 1400, 2000, 4000]
   if (!peaks.includes(set.hdrPeak)) peaks.push(set.hdrPeak)
   if (document.activeElement !== $("hdrPeak")) fill($("hdrPeak"), peaks.sort((x, y) => x - y).map((p) => ({ value: p, name: p ? p + " nits" : "Auto (as the system reports)" })), set.hdrPeak)
@@ -366,6 +368,7 @@ $("telemetryTarget").onchange = (e) => change({ telemetryTarget: e.target.value 
 $("ssLightingStrength").oninput = (e) => change({ ssLightingStrength: +e.target.value })
 $("paintCoat").oninput = (e) => change({ paintCoat: +e.target.value })
 $("hdrHighlights").oninput = (e) => change({ hdrHighlights: +e.target.value })
+$("hdrPaperWhite").oninput = (e) => change({ hdrPaperWhite: +e.target.value })
 $("vibrance").oninput = (e) => change({ vibrance: +e.target.value })
 $("wideGamut").oninput = (e) => change({ wideGamut: +e.target.value })
 $("gt7look").onclick = () => change({ vibrance: 0.3, wideGamut: 0.6 })

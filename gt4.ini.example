@@ -96,11 +96,13 @@ memory_card = port0
 # GT7 tone mapping (src/host/tonemap.h; Polyphony Digital's Gran Turismo 7 tone mapper): tonemap = true, GT7's
 # contrast and highlight roll-off on an SDR screen; hdr = true, HDR10 out on a display in Windows' HDR mode (GT4's
 # brightest parts pushed up into highlights, hdr_highlights times paper white, fitted to the display's peak: hdr_peak
-# in nits, 0 as Windows reports it)
+# in nits, 0 as Windows reports it; highlights are kept below what that peak can show). hdr_paper_white: the
+# picture's white in HDR, in nits (250: GT7's; 203: the usual HDR reference white)
 tonemap = false
 hdr = false
 hdr_peak = 0
 hdr_highlights = 4
+hdr_paper_white = 250
 # Colour, with tonemap or hdr on (these defaults: the GT7 look): vibrance, muted colours made richer (0..1; grey
 # and already strong colours left alone); wide_gamut, HDR only: strong colours spread out towards Display P3 so
 # they reach past ordinary sRGB on a wide-gamut display (0..1; skin, tarmac and grey stay as authored)

@@ -470,8 +470,8 @@ void SetupHdr()
     }
     g_p.hdr = true;
     g_p.peakNits = s.hdrPeak > 0 ? s.hdrPeak : d.MaxLuminance > 100 ? d.MaxLuminance : 1000.0f;
-    Log("presenter: HDR10 on: the display's peak %.0f nits (Windows says %.0f, max full frame %.0f), highlights %.1f", g_p.peakNits, d.MaxLuminance,
-        d.MaxFullFrameLuminance, s.hdrHighlights);
+    Log("presenter: HDR10 on: the display's peak %.0f nits (Windows says %.0f, max full frame %.0f), highlights %.1f, paper white %.0f nits", g_p.peakNits, d.MaxLuminance,
+        d.MaxFullFrameLuminance, s.hdrHighlights, s.hdrPaperWhite);
 }
 
 void Resize(UINT w, UINT h)

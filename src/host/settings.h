@@ -176,6 +176,8 @@ struct Settings
     bool hdr = false;
     float hdrPeak = 0;
     float hdrHighlights = 4.0f;
+    // hdr_paper_white: HDR only, the picture's white (GT4's full white before highlights) in nits
+    float hdrPaperWhite = 250.0f;
     float tonemapHighlights = 1.0f;
     float tonemapExposure = 2.5f;
     // Colour, with tone mapping or HDR on (defaults: the GT7 look): vibrance, muted colours made richer

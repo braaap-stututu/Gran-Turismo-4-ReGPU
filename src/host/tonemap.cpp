@@ -50,6 +50,7 @@ cbuffer C : register(b0)
     float vibrance;     // muted colours made richer (0 off, 1 strong); grey and strong colours left as they are
     float wideGamut;    // strong colours spread out towards Display P3 (0: Rec.709 as authored; 1: fully P3)
     float slice;        // TableMain: the blue this slice is for
+    float linearEnd;    // where the curve's linear section ends, a part of the peak (GT7: 0.444)
 };
 Texture2D<float4> pic : register(t0);
 Texture3D<float4> table : register(t1);
@@ -63,7 +64,7 @@ VO VSMain(uint id : SV_VertexID)
     return o;
 }
 
-static const float kMid = 0.538, kLinear = 0.444, kToe = 1.280, kBlend = 0.6, kFadeStart = 0.98, kFadeEnd = 1.16;
+static const float kMid = 0.538, kToe = 1.280, kBlend = 0.6, kFadeStart = 0.98, kFadeEnd = 1.16;
 
 float3 SrgbToLinear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
 float3 LinearToSrgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
@@ -100,7 +101,7 @@ float Curve(float x)
 {
     if (x < 0)
         return 0;
-    if (x < kLinear * peak)
+    if (x < linearEnd * peak)
     {
         const float w = smoothstep(0, kMid, x);
         return (1 - w) * kMid * pow(x / kMid, kToe) + w * x;
@@ -223,10 +224,10 @@ bool Init(ID3D12Device* device)
     return true;
 }
 
-// The curve's constants for a peak of `p` (GT7 units), as GT7Curve::initialize (alpha 0.25, linear section 0.444)
-void Shoulder(float p, float& ka, float& kb, float& kc)
+// The curve's constants for a peak of `p` (GT7 units), as GT7Curve::initialize (alpha 0.25, linear section l: GT7's 0.444)
+void Shoulder(float p, float l, float& ka, float& kb, float& kc)
 {
-    const float alpha = 0.25f, l = 0.444f;
+    const float alpha = 0.25f;
     const float k = (l - 1.0f) / (alpha - 1.0f);
     ka = p * l + p * k;
     kb = -p * k * expf(l / k);
@@ -330,11 +331,26 @@ bool TonemapDraw(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Re
     // GT7 units: 1 = 100 nits. SDR: the 250-nit paper white is the target and becomes 1.0 out.
     const float peak = target.hdr ? std::max(target.peakNits, 300.0f) / 100.0f : 2.5f;
     float c[16] = {};
-    c[0] = s.tonemapExposure;
+    // HDR: paper white (hdr_paper_white, nits); SDR: tonemap_exposure
+    c[0] = target.hdr && s.hdrPaperWhite > 0 ? s.hdrPaperWhite / 100.0f : s.tonemapExposure;
     c[1] = target.hdr ? s.hdrHighlights : s.tonemapHighlights;
     c[2] = peak;
+    // HDR on a display of under 560 nits: GT7's linear section (0.444 x peak) ends below paper white, so the
+    // picture's white came out darker (about 205 nits on a 465-nit display) and everything above it squeezed.
+    // The linear section is taken up to paper white instead (at most 0.8 of the peak). GT4_HDR_LINEAR=0: GT7's.
+    static const bool linear = !getenv("GT4_HDR_LINEAR") || atoi(getenv("GT4_HDR_LINEAR")) != 0;
+    c[12] = target.hdr && linear ? std::clamp(c[0] / peak, 0.444f, 0.8f) : 0.444f;
+    Shoulder(peak, c[12], c[4], c[5], c[6]);
+    // The brightest the picture can be pushed: white at most where the shoulder reaches the peak. The shoulder
+    // runs on towards 1.185 x peak and is cut there, so anything pushed past that point came out as one flat,
+    // clipped white (on a 450-nit display the top fifth of the picture). GT4_HDR_HL_CAP=0: as before.
+    static const bool cap = !getenv("GT4_HDR_HL_CAP") || atoi(getenv("GT4_HDR_HL_CAP")) != 0;
+    if (cap && c[0] > 0)
+    {
+        const float atPeak = logf((peak - c[4]) / c[5]) / c[6];
+        c[1] = std::clamp(atPeak / c[0] - 1.0f, 0.0f, c[1]);
+    }
     c[3] = target.hdr ? 1.0f : 1.0f / 2.5f;
-    Shoulder(peak, c[4], c[5], c[6]);
     c[7] = GreyUcs(peak * 100.0f);
     c[8] = target.hdr ? 1.0f : 0.0f;
     c[9] = s.vibrance;
