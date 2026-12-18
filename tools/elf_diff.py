@@ -21,7 +21,7 @@ Usage:
   py -3 tools/elf_diff.py report --name beta --out DIR
 """
 import os, sys
-# tools/dis.py would shadow the stdlib "dis" (numpy -> inspect imports it): drop this script dir from the path first
+# a script here named like a stdlib module would shadow it (tools/dis.py did: numpy -> inspect imports dis): drop this script dir from the path first
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path = [p for p in sys.path if os.path.abspath(p or ".") != _here]
 import argparse, bisect, csv, difflib, json, pickle, re, struct, time

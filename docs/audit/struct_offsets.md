@@ -24,7 +24,7 @@ C-ONLY; a 4-byte field widened to 8 -> WIDTH-C).
 
 ## Precision loop
 
-First full run reported 28 mismatch lines. All 28 were hand-checked against `tools/dis.py`:
+First full run reported 28 mismatch lines. All 28 were hand-checked against `tools/ee_dis.py`:
 
 | function | lines | verdict | why |
 |---|---|---|---|

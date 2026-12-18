@@ -17,7 +17,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-# loaded by path: putting tools/ on sys.path would let tools/dis.py shadow the standard library's dis
+# loaded by path: tools/ on sys.path once let tools/dis.py shadow the standard library's dis
 _spec = importlib.util.spec_from_file_location('ps2icon_render', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ps2icon_render.py'))
 _mod = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_mod)
 

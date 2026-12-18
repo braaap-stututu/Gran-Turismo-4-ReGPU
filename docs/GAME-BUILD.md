@@ -17,6 +17,16 @@ Compiler: LLVM 23.1.5 (official release, unpacked into `tools\llvm\`: `clang.exe
 runs compile only sources whose import changed, unless you pass `--force`; after a header change, use
 `--force`.
 
+The import reads the game's code image from the disc once: `py -3 tools\core_dump.py <disc.iso>` writes
+`build\core\ram.bin`, and `py -3 tools\syscalls.py > build\core\syscalls.txt` lists its kernel calls for the link.
+
+On Linux `linux/build.sh` runs all of it (and CMake, `cmake/linux-x64.cmake`), with the Linux build of the same
+LLVM in `tools/llvm` and the MSVC CRT and Windows SDK from xwin in `tools/winsdk`, both fetched against the
+checksums in `linux/toolchain.env` (`linux/README-LINUX.md`). `tools/host_toolchain.py` is where the tools find
+LLVM and the Windows SDK on either system (`GT4_LLVM`, `GT4_WINSDK` point elsewhere). The runtime's sources take
+the Windows SDK's and MSVC's headers with `-idirafter`, after Clang's own: MSVC's `<emmintrin.h>` declares the
+`_mm_*` intrinsics as functions nothing defines.
+
 ## Import (tools/port_import.py)
 
 | Rewrite | Why |

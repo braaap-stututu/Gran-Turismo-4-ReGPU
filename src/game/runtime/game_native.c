@@ -1,5 +1,5 @@
 /* Native versions of game functions the decomp has no source for yet, written from their
- * disassembly (tools/dis.py). Arguments still live in $a0-$a3 at a call are forwarded; after a
+ * disassembly (tools/ee_dis.py). Arguments still live in $a0-$a3 at a call are forwarded; after a
  * call they are clobbered on the EE, so later calls get only what the code sets. */
 void func_00578928(int, int);
 void func_00102308(int, int);

@@ -24,7 +24,7 @@ Usage:
   py -3 tools/check_hw_isolation.py                 write both outputs
   py -3 tools/check_hw_isolation.py --spot N [SEED] print N random entries with raw evidence, for hand checks
   py -3 tools/check_hw_isolation.py --verify N [SEED]  re-check N random entries against rabbitizer
-                                                       (the same decoder tools/dis.py uses); exit 1 under 90%
+                                                       (the same decoder tools/ee_dis.py uses); exit 1 under 90%
 """
 import argparse
 import bisect
@@ -535,7 +535,7 @@ def asm_statements(text):
                 mns.append(ins.split()[0].lower())
         cats = sorted({mn_category(x) for x in mns})
         if re.search(r"\$(28|gp)\b", tmpl) and set(cats) <= {"alu64", "other"}:
-            cats = ["abi_gp"]  # e.g. func_005861D0 daddu old,$28,$0 / daddu $28,next,$0: swaps the ABI global pointer between threads (dis.py 005861EC-005861F0)
+            cats = ["abi_gp"]  # e.g. func_005861D0 daddu old,$28,$0 / daddu $28,next,$0: swaps the ABI global pointer between threads (ee_dis.py 005861EC-005861F0)
         out.append((clean.count("\n", 0, m.start()) + 1, vol, tmpl, mns, cats))
     return out
 
@@ -1251,7 +1251,7 @@ def build_json_and_md(inv):
       "KSEG0/KSEG1 aliases are reduced to the physical address (ps2tek Memory Map, as cited at `PS2_KSEG1` in ps2_hw.h). The IOP I/O window size (64 KB) is the ps2tek Memory Map row cited in ps2_hw.h; "
       "the `family` is the nearest cited register at or below the address, so a gap address can be mislabelled (the exact register is in the JSON).")
     A("- Disassembly facts come from a linear constant-propagation pass over `build/core/ram.bin` (lui/ori/addiu chains, reset at calls/returns, branch joins ignored). It finds loads and stores through "
-      "a constant-built base register; it does not see addresses passed in as arguments. `--verify` re-checks a sample against rabbitizer, the decoder `tools/dis.py` uses.")
+      "a constant-built base register; it does not see addresses passed in as arguments. `--verify` re-checks a sample against rabbitizer, the decoder `tools/ee_dis.py` uses.")
     A("- `compiled-as-is` means the decomp source (after `port_import.py` rewrites) is compiled unchanged. The EE register, VU memory and GS-privileged windows are plain mapped host memory "
       "(`src/hal/memory.cpp:110`), so a poke there compiles and runs; whether anything acts on it depends on the page: `src/hal/memory.cpp:107-109` says a device thread acts on the writes, but its `devices.cpp` does not exist; see the 'Which register pages the HAL itself reads or writes' table for the pages dmac/gif/gs/ipu/kernel name.")
     A("- `hal-native` = a hand-written runtime native whose body calls a HAL `gt4_*` function (per function when the body could be parsed, else per file), or a `gt4_syscall` link stub that `src/hal/kernel.cpp` serves. "
@@ -1864,7 +1864,7 @@ def spot(inv, n, seed):
         for k in ("sdk", "calls_sdk", "hw", "asm_function"):
             if k in r:
                 print("  ", k, json.dumps(r[k]))
-        print("   check: py -3 tools/dis.py %s +40" % r["addr"])
+        print("   check: py -3 tools/ee_dis.py %s +40" % r["addr"])
 
 
 def main():

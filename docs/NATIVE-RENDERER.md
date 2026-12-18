@@ -71,6 +71,10 @@ Tracks compared old against new: Nurburgring, Tsukuba wet, New York, Hong Kong, 
 Grand Canyon, Tahiti Maze (`GT4_DIRECT_RACE=tsukuba_wet` and so on).
 
 The shader cache has a version of its own (101): the old build reads pipeline keys it does not know past its tables and crashes.
+Its text hash also takes in the d3dcompiler_47.dll that compiles (`src/host/shader_compiler.h`: Wine's builtin or Microsoft's,
+and its version): under Proton without Microsoft's, Wine's can't build `vsn` (E5013, SV_ClipDistance) and the race HUD's
+pictures drawn with room (the italic numerals, the edged lettering: `g_cut`) came out invisible, and its bytecode stayed in the
+cache after Microsoft's was put beside the exe. `tests/shadercompiler` checks it on the real DLLs.
 
 ## Sharper textures (`sharp_textures`, F6 in the game, `GT4_SHARP=0/1/2`)
 

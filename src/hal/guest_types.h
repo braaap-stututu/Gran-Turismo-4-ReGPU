@@ -50,7 +50,7 @@
  *     which is a pointer-to-member-function call (gpmf below): index<0 means a plain function at
  *     +4, otherwise index is a 1-based vtable slot (slot*8, entry at -8, fn in its upper 32 bits)
  *     and the s16 at +4 is the offset of the vtable pointer inside the object.
- *     (py -3 tools/dis.py 0038860C +18 ; py -3 tools/dis.py 0055ADE4 +28)
+ *     (py -3 tools/ee_dis.py 0038860C +18 ; py -3 tools/ee_dis.py 0055ADE4 +28)
  *
  *  5. `long`: on the EE `long` is 64 bits (ps2sdk common/include/tamtypes.h:29-35: under _EE with
  *     GCC <= 3, `typedef unsigned long u64;`; :57-63 the signed twin). On Win32 AND Win64 `long`
@@ -65,7 +65,7 @@
  *     (i386 System V would otherwise align uint64_t to 4 inside structs).
  *
  *  7. Every struct that mirrors a guest layout carries GUEST_ASSERT_SIZE / GUEST_ASSERT_OFFSET
- *     lines whose numbers come from the MIPS disassembly (tools/dis.py), so a wrong field width
+ *     lines whose numbers come from the MIPS disassembly (tools/ee_dis.py), so a wrong field width
  *     is a compile error on every host.
  *
  * HOST ADDRESS TRANSLATION

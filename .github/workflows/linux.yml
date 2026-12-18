@@ -1,0 +1,68 @@
+name: Linux
+# The Linux build (linux/build.sh, linux/README-LINUX.md): its scripts and tests, the launcher for linux-x64, and
+# gt4pc.exe's host code cross-compiled on Linux with the toolchain linux/build.sh fetches. The game library needs the
+# disc (tools/core_dump.py), which CI hasn't: gt4pc.exe isn't linked here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Shell scripts
+        run: shellcheck -x -S warning linux/build.sh linux/play.sh
+      - name: Linux build tests (tests/linux)
+        run: python3 tests/linux/test_linux_build.py
+      - name: Shader compiler identity (tests/shadercompiler)
+        run: bash tests/shadercompiler/build_shader_compiler.sh
+      - name: Launcher's d3dcompiler check (tests/launcher)
+        run: bash tests/launcher/run.sh
+
+  gt4pc:
+    runs-on: ubuntu-latest
+    env:
+      XWIN_ACCEPT_LICENSE: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Packages
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cabextract zstd
+      # LLVM, the Windows SDK and d3dcompiler_47.dll: 1.8 GB to download, kept while linux/toolchain.env stays
+      - uses: actions/cache@v6
+        with:
+          path: |
+            tools/llvm
+            tools/winsdk
+            tools/d3dcompiler
+          key: linux-toolchain-${{ hashFiles('linux/toolchain.env') }}
+      - name: Toolchain (linux/build.sh setup)
+        run: linux/build.sh setup
+      - name: Linux build tests, with the toolchain (tests/linux)
+        run: python3 tests/linux/test_linux_build.py
+      # Every object of gt4pc.exe, in the configuration of a real build (GT4_HAVE_GAME: a placeholder game library at
+      # configure time), and the libraries it links. Not the link itself: that needs the game library.
+      - name: gt4pc.exe's objects (cmake/linux-x64.cmake)
+        run: |
+          mkdir -p build/game && : > build/game/gt4game.lib
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/linux-x64.cmake
+          objs=$(ninja -C build/linux -t targets all | sed -n 's/^\(CMakeFiles\/gt4pc\.dir\/[^:]*\.\(obj\|res\)\): .*/\1/p')
+          test -n "$objs"
+          ninja -C build/linux chdr-static zlibstatic $objs
+      # the layout and the launcher's publish (the exe here: any file, the real one needs the disc)
+      - name: The game folder (tools/make_linux.py --into)
+        run: |
+          python3 tools/make_linux.py --into build/linux-game --exe build/game/gt4game.lib
+          test -x build/linux-game/launcher/GT4Launcher && test -x build/linux-game/play.sh

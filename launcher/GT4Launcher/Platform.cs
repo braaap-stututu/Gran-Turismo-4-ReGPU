@@ -11,7 +11,9 @@ public static class Platform
     public static bool Linux => OperatingSystem.IsLinux();
 
     /// <summary>Linux: Wayland takes a window's icon from the .desktop file named by the app id, not from the window,
-    /// so name the app before GTK starts and keep a .desktop file for it (with the icon) in the user's applications.</summary>
+    /// so name the app before GTK starts and keep a .desktop file for it (with the icon) in the user's applications.
+    /// GT4_DESKTOP_EXEC, when set, is what the entry runs instead of this launcher: a source build's script
+    /// (linux/build.sh run) that builds what changed before it starts the launcher, so the menu never starts an old game.</summary>
     public static void DesktopEntry()
     {
         const string id = "gt4-regpu-launcher";
@@ -20,8 +22,9 @@ public static class Platform
         {
             var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "applications");
             var exe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "GT4Launcher");
+            var run = Environment.GetEnvironmentVariable("GT4_DESKTOP_EXEC") is { Length: > 0 } set ? set : $"\"{exe}\"";
             var text = "[Desktop Entry]\nType=Application\nName=Gran Turismo 4 ReGPU\n" +
-                $"Exec=\"{exe}\"\nIcon={Path.Combine(AppContext.BaseDirectory, "wwwroot", "icon.png")}\n" +
+                $"Exec={run}\nIcon={Path.Combine(AppContext.BaseDirectory, "wwwroot", "icon.png")}\n" +
                 $"StartupWMClass={id}\nCategories=Game;\nTerminal=false\n";
             var file = Path.Combine(dir, id + ".desktop");
             if (File.Exists(file) && File.ReadAllText(file) == text) return;
