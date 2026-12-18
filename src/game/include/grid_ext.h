@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 #define GT4_GRID_GAME 6   /* the game's own car slots */
-#define GT4_GRID_MAX 32   /* the most cars a race may hold here */
+#define GT4_GRID_MAX 64   /* the most cars a race may hold here */
 
 /* The race's car count: 6 normally; the grid option (gt4.ini grid_cars, GT4_GRID_CARS) up to GT4_GRID_MAX */
 int gt4_grid_cars(void);

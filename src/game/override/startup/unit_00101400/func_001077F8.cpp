@@ -17,13 +17,15 @@ extern "C" void gt4_dbg(const char *, ...);
 /* GT4 port: a picture's display list grows up from the start of its buffer and what goes to the GIF (textures) down from
    the end, and nobody checks that they meet: GT4's 640 KB are plenty for six cars. Sixteen with car_detail = ultra need
    more, and the two wrote over each other as the field set off (a hang or a crash). With a bigger grid the lists get
-   buffers of their own in the RAM it adds (gt4_guest_ram_top: past eight cars). */
-static const int kBigList = 0x180000;
+   buffers of their own in the RAM it adds (gt4_guest_ram_top: past eight cars). 1.5 MB held 32 cars; 64 on Paris's rally
+   course drew 17 KB past it (the DMAC read garbage, the renderer crashed), so past 64 MB of RAM (24 cars) they get 3. */
+static int kBigList = 0x180000;
 static void big_lists(void) {
     static int done;
     if (done) return;
     done = 1;
     if (gt4_guest_ram_top() <= 0x02000000u) return;
+    if (gt4_guest_ram_top() > 0x04000000u) kBigList = 0x300000;
     const int both = func_00575E60(0x40, 2 * kBigList);
     if (both == 0) return;
     D_006184C0.buf[0] = both;

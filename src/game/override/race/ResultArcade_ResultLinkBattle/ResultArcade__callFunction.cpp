@@ -23,14 +23,7 @@ void func_00480FA0(void *,int); void func_004857C8(char *);
 unsigned func_0057F260(const char *) throw();
 int func_005FBDD0(void *,const char *,unsigned,unsigned);
 }
-extern "C" void gt4_dbg(const char *, ...);
 extern "C" Val ResultArcade__callFunction(Obj *self, void *name, int n, Args *args, int gt4_p4 = 0) {
- { static int once; static unsigned cnt; /* TEMP_RES */
-   char *nm=*(char **)name; if(cnt++<400) gt4_dbg("RES call %s n=%d rank %d vis %d en %d", nm, n, self->rank, self->visible, self->enabled);
-   if(!once) { once=1; for(int i=0;i<6;i++) gt4_dbg("RES row %d time '%s' name '%s'", i, (char*)self+i*0xc0+0x6c, (char*)self+i*0xc0+0x9c);
-     char *b=*(char **)((char *)self+0x58); char h[140];
-     gt4_dbg("RES file %x", (int)b);
-     for(int o=0;o<0x14000;o+=64){ for(int i=0;i<64;i++){ unsigned c=(unsigned char)b[o+i]; h[i*2]="0123456789abcdef"[c>>4]; h[i*2+1]="0123456789abcdef"[c&15]; } h[128]=0; gt4_dbg("SD %s",h);} } }
  if(func_005FBDD0(name,D_006A36F0,0,func_0057F260(D_006A36F0))==0) {
   int i=(int)func_00477460(args->end-8); func_00480FA0(args,n);
   Val t; int *p=(int *)(gt4_res_row(self,gt4_res_top(self)+i)+0xb4);

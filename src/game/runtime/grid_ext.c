@@ -43,19 +43,24 @@ int gt4_champ_slots = GT4_GRID_GAME;
 
 /* One overflow block per distinct array (by its offset in the owning object). The biggest per-car
    strides are the conductor's entrants (0x10A0) and car data (0x1100). */
-#define REGIONS 48
+#define REGIONS 64
 #define POOL (6u << 20)
 static struct { unsigned off, size; unsigned char *p; } g_reg[REGIONS];
 static int g_nreg;
 static unsigned char g_pool[POOL] __attribute__((aligned(64)));
 static unsigned g_used;
+/* the regions by offset, open addressing (index + 1, 0 empty): with 64 cars the collision pass alone
+   asks for a slot tens of thousands of times a frame, and a walk of the list was 13% of the game thread */
+#define HASH 256
+static unsigned char g_hash[HASH];
 
 static unsigned char *region(unsigned off, unsigned size)
 {
-    int i;
-    for (i = 0; i < g_nreg; i++)
-        if (g_reg[i].off == off)
-            return g_reg[i].p;
+    unsigned h = (off * 2654435761u) >> 24;
+    int k;
+    for (; (k = g_hash[h]) != 0; h = (h + 1) & (HASH - 1))
+        if (g_reg[k - 1].off == off)
+            return g_reg[k - 1].p;
     if (g_nreg == REGIONS || g_used + size > POOL) {
         gt4_dbg("grid: out of overflow storage (array +0x%X, %u bytes)", off, size);
         return 0;
@@ -64,6 +69,7 @@ static unsigned char *region(unsigned off, unsigned size)
     g_reg[g_nreg].size = size;
     g_reg[g_nreg].p = g_pool + g_used;
     g_used += (size + 63) & ~63u;
+    g_hash[h] = (unsigned char)(g_nreg + 1);
     return g_reg[g_nreg++].p;
 }
 

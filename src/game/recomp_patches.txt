@@ -58,17 +58,17 @@
 
 # race car rendering: the cars to draw this picture are depth-sorted in a list on the stack (entries [6] at sp+16,
 # count sp+64, view direction sp+68, time sp+72; func_00340738 adds, func_003407D8 sorts). It moves past the end of
-# a bigger frame with room for GT4_GRID_MAX (32) cars: entries at sp+1056, count +1312, direction +1316, time +1320.
+# a bigger frame with room for GT4_GRID_MAX (64) cars: entries at sp+1056, count +1568, direction +1572, time +1576.
 @ RacePS2Base__render_cars x1
 - char fr[1056] __attribute__((aligned(16)));
-+ char fr[1344] __attribute__((aligned(16)));
++ char fr[1600] __attribute__((aligned(16)));
 @ RacePS2Base__render_cars x1
 - *(int *)(sp + 64) = 0;
 - *(int *)(sp + 68) = sp;
 - *(int *)(sp + 72) = f20;
-+ *(int *)(sp + 1312) = 0;
-+ *(int *)(sp + 1316) = sp;
-+ *(int *)(sp + 1320) = f20;
++ *(int *)(sp + 1568) = 0;
++ *(int *)(sp + 1572) = sp;
++ *(int *)(sp + 1576) = f20;
 @ RacePS2Base__render_cars x1
 - { int c_ = v0 == 0; v0 = sp + 16; if (c_) goto L_00340AA4; }
 + { int c_ = v0 == 0; v0 = sp + 1056; if (c_) goto L_00340AA4; }
@@ -80,7 +80,7 @@
 + v0 = sp + 1056;
 @ RacePS2Base__render_cars x2
 - v0 = *(int *)(sp + 64);
-+ v0 = *(int *)(sp + 1312);
++ v0 = *(int *)(sp + 1568);
 @ RacePS2Base__render_cars x1
 - a0 = sp + 16;
 + a0 = sp + 1056;
