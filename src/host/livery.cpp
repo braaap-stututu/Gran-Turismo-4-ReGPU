@@ -33,6 +33,8 @@ struct Decal
     int side = 1;
     float u = 0, v = 0, size = 0.4f, angle = 0, opacity = 1;
     bool mirror = true;
+    bool glass = false, lights = false; // on the windows, on lights and trim too
+    float gloss = 1;                    // 1 as glossy as the paint, 0 matte
 };
 struct Livery
 {
@@ -40,7 +42,8 @@ struct Livery
     std::string name;
     float dims[3] = {};   // the body's box (GT4's units); 0: any car
     bool mine = true;     // on the player's car alone (with a size)
-    bool painted = false; // the editor's paint (its five pictures beside the file)
+    bool painted = false; // the editor's paint (its pictures beside the file)
+    float paintGloss = 1; // the paint's gloss (as a decal's)
     int paintSlot = -1;   // where its paint is in the blob (kPaintSlots of them)
     std::vector<Decal> decals;
     bool Sized() const { return dims[0] > 0 && dims[1] > 0 && dims[2] > 0; }
@@ -84,17 +87,19 @@ const Colour kColours[] = { { "White", 245, 245, 245 }, { "Black", 12, 12, 12 },
                             { "Blue", 20, 70, 220 }, { "Navy", 15, 25, 90 }, { "Purple", 120, 40, 180 }, { "Pink", 240, 110, 170 },
                             { "Silver", 190, 192, 196 }, { "Grey", 100, 100, 104 }, { "Gold", 200, 160, 60 }, { "Brown", 110, 65, 30 } };
 const char* const kTools[4] = { "Decals", "Brush", "Spray can", "Eraser" };
-int g_tool = 0, g_colour = 0;
+const char* const kSurfaces[3] = { "Paint", "Lights and trim", "Glass" };
+int g_tool = 0, g_colour = 0, g_paintOn = 0; // (g_paintOn: the kind of surface painted on)
 float g_brush = 0.06f, g_flow = 0.7f; // the brush's radius in metres, how much a pass puts on
 bool g_mirrorPaint = false;           // a stroke on one side made on the other too
 bool g_strokeOn = false;              // the mouse button held since the last point
 int g_strokeFace = 0;
 float g_strokeU = 0, g_strokeV = 0;
-uint32_t g_paintDirty = 0;            // bit slot * 5 + face: to the GPU
+uint64_t g_paintDirty = 0;            // bit slot * 15 + kind * 5 + face: to the GPU
 uint32_t g_rng = 12345;
 
 struct Livery;
-std::wstring PaintFile(const Livery& l, int face);
+std::wstring PaintFile(const Livery& l, int kind, int face);
+uint8_t* PaintFace(int slot, int kind, int face);
 
 std::wstring Folder()
 {
@@ -225,7 +230,7 @@ void Build()
         if (g_liveries[li].paintSlot >= 0)
         {
             float* e = table + 4 + count * (kDecalBytes / 4);
-            e[0] = 5.0f, e[3] = 1.0f, e[8] = float(g_liveries[li].paintSlot), e[14] = float(li);
+            e[0] = 5.0f, e[3] = 1.0f, e[4] = g_liveries[li].paintGloss, e[8] = float(g_liveries[li].paintSlot), e[14] = float(li);
             count++;
         }
     for (size_t li = 0; li < g_liveries.size(); li++)
@@ -245,9 +250,12 @@ void Build()
             const float a = d.angle * 3.14159265f / 180.0f;
             e[12] = std::cos(a), e[13] = std::sin(a), e[14] = float(li);
             e[15] = g_open && g_tool == 0 && int(li) == g_editing && int(di) == g_decal ? 1.0f : 0.0f; // (outlined while edited)
+            e[16] = float((d.glass ? 1 : 0) | (d.lights ? 2 : 0)), e[17] = d.gloss;
             count++;
         }
     reinterpret_cast<uint32_t*>(table)[0] = count;
+    static const bool classes = getenv("GT4_LIVERY_CLASSES") && atoi(getenv("GT4_LIVERY_CLASSES")) != 0;
+    reinterpret_cast<uint32_t*>(table)[1] = classes ? 1u : 0u; // (the shader tints each kind of shape: tests)
     g_any = count > 0;
     g_tableVersion++;
 }
@@ -302,7 +310,12 @@ void LoadAll()
                             d /= kUnitsPerMetre;
                 }
                 else if (w == "paint")
+                {
                     l.painted = true;
+                    float g = 1;
+                    if (sscanf(line + at, "%f", &g) == 1)
+                        l.paintGloss = std::clamp(g, 0.0f, 1.0f);
+                }
                 else if (w == "for")
                 {
                     char who[16] = {};
@@ -311,10 +324,11 @@ void LoadAll()
                 }
                 else if (w == "decal")
                 {
-                    char pic[512] = {}, side[32] = {}, extra[32] = {};
+                    char pic[512] = {}, side[32] = {}, extra[4][32] = {};
                     Decal d;
                     d.mirror = false;
-                    const int n = sscanf(line + at, " %511s %31s %f %f %f %f %f %31s", pic, side, &d.u, &d.v, &d.size, &d.angle, &d.opacity, extra);
+                    const int n = sscanf(line + at, " %511s %31s %f %f %f %f %f %31s %31s %31s %31s", pic, side, &d.u, &d.v, &d.size, &d.angle, &d.opacity,
+                                         extra[0], extra[1], extra[2], extra[3]);
                     int s = -1;
                     for (int k = 0; k < 5; k++)
                         if (!strcmp(side, kSides[k]))
@@ -324,7 +338,16 @@ void LoadAll()
                         Log("livery: %ls line %d: decal picture side u v size [angle opacity mirror] wanted", fd.cFileName, number);
                         continue;
                     }
-                    d.side = s, d.picture = pic, d.mirror = !strcmp(extra, "mirror");
+                    d.side = s, d.picture = pic;
+                    for (const char* word : extra)
+                        if (!strcmp(word, "mirror"))
+                            d.mirror = true;
+                        else if (!strcmp(word, "glass"))
+                            d.glass = true;
+                        else if (!strcmp(word, "lights"))
+                            d.lights = true;
+                        else if (!strncmp(word, "gloss=", 6))
+                            d.gloss = std::clamp(float(atof(word + 6)), 0.0f, 1.0f);
                     d.u = std::clamp(d.u, -1.5f, 1.5f), d.v = std::clamp(d.v, -1.5f, 1.5f), d.size = std::clamp(d.size, 0.02f, 10.0f);
                     d.opacity = n >= 7 ? std::clamp(d.opacity, 0.0f, 1.0f) : 1.0f;
                     if (n < 6)
@@ -342,21 +365,22 @@ void LoadAll()
     // the painted liveries' paint, into the blob's slots
     if (g_blob.size() != kBytes)
         g_blob.assign(kBytes, 0);
-    memset(g_blob.data() + kPaintOffset, 0, size_t(kPaintSlots) * 5 * kPaintFaceBytes);
+    memset(g_blob.data() + kPaintOffset, 0, size_t(kPaintSlots) * kPaintFaces * kPaintFaceBytes);
     int slots = 0;
     for (Livery& l : g_liveries)
     {
         if (!l.painted || slots >= int(kPaintSlots))
             continue;
         l.paintSlot = slots++;
-        for (int face = 0; face < 5; face++)
-        {
-            Picture p;
-            if (LoadPicture(PaintFile(l, face), kPaintSide, p) && p.w == kPaintSide && p.h == kPaintSide)
-                memcpy(g_blob.data() + kPaintOffset + (size_t(l.paintSlot) * 5 + size_t(face)) * kPaintFaceBytes, p.rgba.data(), kPaintFaceBytes);
-        }
+        for (int kind = 0; kind < 3; kind++)
+            for (int face = 0; face < 5; face++)
+            {
+                Picture p;
+                if (LoadPicture(PaintFile(l, kind, face), kPaintSide, p) && p.w == kPaintSide && p.h == kPaintSide)
+                    memcpy(PaintFace(l.paintSlot, kind, face), p.rgba.data(), kPaintFaceBytes);
+            }
     }
-    g_paintDirty = (1u << (kPaintSlots * 5)) - 1;
+    g_paintDirty = (uint64_t(1) << (kPaintSlots * kPaintFaces)) - 1;
     size_t decals = 0;
     for (const Livery& l : g_liveries)
         decals += l.decals.size();
@@ -365,11 +389,15 @@ void LoadAll()
     Build();
 }
 
-// a paint face's picture: beside the livery's file, its name and the side's
-std::wstring PaintFile(const Livery& l, int face)
+// a paint face's picture: beside the livery's file, its name, the kind of surface's (none for the paint) and the side's
+std::wstring PaintFile(const Livery& l, int kind, int face)
 {
     const std::wstring base = l.file.size() > 4 ? l.file.substr(0, l.file.size() - 4) : l.file;
-    return base + L"_" + Wide(kSides[face]) + L".png";
+    return base + (kind == 1 ? L"_lights" : kind == 2 ? L"_glass" : L"") + L"_" + Wide(kSides[face]) + L".png";
+}
+uint8_t* PaintFace(int slot, int kind, int face)
+{
+    return g_blob.data() + kPaintOffset + (size_t(slot) * kPaintFaces + size_t(kind) * 5 + size_t(face)) * kPaintFaceBytes;
 }
 
 bool SavePng(const std::wstring& path, const uint8_t* rgba, uint32_t w, uint32_t h)
@@ -423,12 +451,28 @@ void Save(Livery& l)
     if (l.Sized())
         fprintf(f, "body %.3f %.3f %.3f\nfor %s\n", l.dims[0], l.dims[1], l.dims[2], l.mine ? "mine" : "all");
     for (const Decal& d : l.decals)
-        fprintf(f, "decal %s %s %.3f %.3f %.3f %.1f %.2f%s\n", d.picture.c_str(), kSides[d.side], d.u, d.v, d.size, d.angle, d.opacity, d.mirror ? " mirror" : "");
+    {
+        fprintf(f, "decal %s %s %.3f %.3f %.3f %.1f %.2f%s%s%s", d.picture.c_str(), kSides[d.side], d.u, d.v, d.size, d.angle, d.opacity, d.mirror ? " mirror" : "",
+                d.glass ? " glass" : "", d.lights ? " lights" : "");
+        if (d.gloss != 1.0f)
+            fprintf(f, " gloss=%.2f", d.gloss);
+        fprintf(f, "\n");
+    }
     if (l.painted && l.paintSlot >= 0)
     {
-        fprintf(f, "paint\n");
-        for (int face = 0; face < 5; face++)
-            SavePng(PaintFile(l, face), g_blob.data() + kPaintOffset + (size_t(l.paintSlot) * 5 + size_t(face)) * kPaintFaceBytes, kPaintSide, kPaintSide);
+        fprintf(f, "paint %.2f\n", l.paintGloss);
+        for (int kind = 0; kind < 3; kind++)
+            for (int face = 0; face < 5; face++)
+            {
+                const uint8_t* px = PaintFace(l.paintSlot, kind, face);
+                bool any = false;
+                for (uint32_t i = 3; i < kPaintFaceBytes && !any; i += 4)
+                    any = px[i] != 0;
+                if (any || kind == 0) // (the lights' and glass's only when painted)
+                    SavePng(PaintFile(l, kind, face), px, kPaintSide, kPaintSide);
+                else
+                    DeleteFileW(PaintFile(l, kind, face).c_str());
+            }
     }
     fclose(f);
     g_stamps[l.file] = Stamp(l.file);
@@ -549,8 +593,8 @@ int PaintSlot(Livery& l)
         if (!used[s])
         {
             l.paintSlot = s;
-            memset(g_blob.data() + kPaintOffset + size_t(s) * 5 * kPaintFaceBytes, 0, size_t(5) * kPaintFaceBytes);
-            g_paintDirty |= 31u << (s * 5);
+            memset(PaintFace(s, 0, 0), 0, size_t(kPaintFaces) * kPaintFaceBytes);
+            g_paintDirty |= ((uint64_t(1) << kPaintFaces) - 1) << (s * kPaintFaces);
             Build();
             return s;
         }
@@ -575,7 +619,7 @@ void Stamp(Livery& l, int face, float u, float v)
     const float n = float(kPaintSide);
     const float cx = (u * 0.5f + 0.5f) * n, cy = (0.5f - v * 0.5f) * n;
     const float rx = std::max(g_brush / (2.0f * hu) * n, 0.75f), ry = std::max(g_brush / (2.0f * hv) * n, 0.75f);
-    uint8_t* px = g_blob.data() + kPaintOffset + (size_t(s) * 5 + size_t(face)) * kPaintFaceBytes;
+    uint8_t* px = PaintFace(s, g_paintOn, face);
     const Colour& col = kColours[g_colour];
     const auto put = [&](int x, int y, float a) {
         if (x < 0 || y < 0 || x >= int(kPaintSide) || y >= int(kPaintSide) || a <= 0.0f)
@@ -609,7 +653,7 @@ void Stamp(Livery& l, int face, float u, float v)
                 const float d = std::sqrt(dx * dx + dy * dy);
                 put(x, y, g_flow * std::clamp((1.0f - d) / 0.25f, 0.0f, 1.0f) * (g_tool == 3 ? 0.6f : 0.4f));
             }
-    g_paintDirty |= 1u << (s * 5 + face);
+    g_paintDirty |= uint64_t(1) << (s * kPaintFaces + g_paintOn * 5 + face);
     if (!l.painted)
         l.painted = true, g_rowsVersion++;
     g_dirty = true, g_changedAt = GetTickCount64();
@@ -665,10 +709,20 @@ const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion)
     return g_any || g_open ? g_blob.data() : nullptr;
 }
 
-uint32_t TakePaintDirty()
+uint64_t TakePaintDirty()
 {
     std::lock_guard lock(g_m);
-    return std::exchange(g_paintDirty, 0u);
+    return std::exchange(g_paintDirty, uint64_t(0));
+}
+
+unsigned EditorPickClasses()
+{
+    std::lock_guard lock(g_m);
+    if (g_tool != 0)
+        return 1u << g_paintOn;
+    const Livery* l = g_editing >= 0 && g_editing < int(g_liveries.size()) ? &g_liveries[size_t(g_editing)] : nullptr;
+    const Decal* d = l && !l->decals.empty() ? &l->decals[size_t(std::clamp(g_decal, 0, int(l->decals.size()) - 1))] : nullptr;
+    return 1u | 2u | (d && d->glass ? 4u : 0u);
 }
 
 void Copy(uint8_t* dst, size_t from, size_t bytes)
@@ -769,8 +823,8 @@ bool EditorTakeClick(float& u, float& v)
 
 namespace
 {
-enum Row { kCar, kMine, kTool, kColour, kBrush, kFlow, kMirrorPaint, kClearPaint, kDecal, kPicture, kSide, kU, kV, kSize, kAngle, kOpacity, kMirror, kAdd,
-           kRemove, kRows };
+enum Row { kCar, kMine, kTool, kPaintOn, kColour, kBrush, kFlow, kPaintGloss, kMirrorPaint, kClearPaint, kDecal, kPicture, kSide, kU, kV, kSize, kAngle,
+           kOpacity, kGloss, kMirror, kOnGlass, kOnLights, kAdd, kRemove, kRows };
 }
 
 void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButtons, int wheel, bool shift)
@@ -827,6 +881,24 @@ void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButton
     case kTool:
         g_tool = (g_tool + (step ? step : 1) + 4) % 4, g_rowsVersion++, Build();
         break;
+    case kPaintOn:
+        g_paintOn = (g_paintOn + (step ? step : 1) + 3) % 3, g_rowsVersion++;
+        break;
+    case kPaintGloss:
+        l.paintGloss = std::clamp(l.paintGloss + 0.1f * float(step ? step : 1), 0.0f, 1.0f), Changed();
+        break;
+    case kGloss:
+        if (d)
+            d->gloss = std::clamp(d->gloss + 0.1f * float(step ? step : 1), 0.0f, 1.0f), Changed();
+        break;
+    case kOnGlass:
+        if (d)
+            d->glass = !d->glass, Changed();
+        break;
+    case kOnLights:
+        if (d)
+            d->lights = !d->lights, Changed();
+        break;
     case kColour:
         g_colour = (g_colour + (step ? step : 1) + int(std::size(kColours))) % int(std::size(kColours)), g_rowsVersion++;
         break;
@@ -842,8 +914,8 @@ void EditorInput(uint16_t held, float mouseU, float mouseV, unsigned mouseButton
     case kClearPaint:
         if (pick && l.paintSlot >= 0)
         {
-            memset(g_blob.data() + kPaintOffset + size_t(l.paintSlot) * 5 * kPaintFaceBytes, 0, size_t(5) * kPaintFaceBytes);
-            g_paintDirty |= 31u << (l.paintSlot * 5);
+            memset(PaintFace(l.paintSlot, g_paintOn, 0), 0, size_t(5) * kPaintFaceBytes); // (the kind of surface being painted)
+            g_paintDirty |= uint64_t(31) << (l.paintSlot * kPaintFaces + g_paintOn * 5);
             Changed();
         }
         break;
@@ -943,11 +1015,14 @@ int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
     ChasePageRow& mine = row("On your car only (or all of this model)", "");
     mine.check = true, mine.checked = l && l->mine;
     row("Tool (hold the mouse button on the car)", kTools[g_tool]);
+    row("Paint on", kSurfaces[g_paintOn]);
     row("Colour", kColours[g_colour].name);
     snprintf(v, sizeof v, "%.1f cm", g_brush * 100.0f);
     row("Brush size (wheel)", v, std::clamp(std::log(g_brush / 0.005f) / std::log(200.0f), 0.0f, 1.0f));
     snprintf(v, sizeof v, "%.0f %%", g_flow * 100.0f);
     row("Flow", v, g_flow);
+    snprintf(v, sizeof v, "%s", !l ? "" : l->paintGloss >= 0.95f ? "as the paint" : l->paintGloss <= 0.05f ? "matte" : "satin");
+    row("Paint gloss", v, l ? l->paintGloss : -1.0f);
     ChasePageRow& mp = row("Paint both sides at once", "");
     mp.check = true, mp.checked = g_mirrorPaint;
     row("Clear the paint", "", -1.0f).button = true;
@@ -965,8 +1040,14 @@ int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
     row("Angle (Shift+wheel)", v, d ? (d->angle + 180.0f) / 360.0f : -1.0f);
     snprintf(v, sizeof v, "%.0f %%", d ? d->opacity * 100.0f : 0.0f);
     row("Opacity", v, d ? d->opacity : -1.0f);
+    snprintf(v, sizeof v, "%s", !d ? "" : d->gloss >= 0.95f ? "as the paint" : d->gloss <= 0.05f ? "matte" : "satin");
+    row("Gloss", v, d ? d->gloss : -1.0f);
     ChasePageRow& m = row("Mirror on the other side", "");
     m.check = true, m.checked = d && d->mirror;
+    ChasePageRow& og = row("On glass too", "");
+    og.check = true, og.checked = d && d->glass;
+    ChasePageRow& ol = row("On lights and trim too", "");
+    ol.check = true, ol.checked = d && d->lights;
     row("Add a decal", "", -1.0f).button = true;
     row("Remove this decal", "", -1.0f).button = true;
     return n;

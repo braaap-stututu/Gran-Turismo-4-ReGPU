@@ -15,7 +15,7 @@
 //                                           all: on every car of that model)
 //     decal roundel7.png right 0 -0.35 0.5 0 1 mirror
 //
-//   decal picture side u v size angle opacity [mirror]
+//   decal picture side u v size angle opacity [mirror] [glass] [lights] [gloss=G]
 //     side: left, right, top, front or back: where it is projected from.
 //     u, v: the picture's middle on that face of the box, each from -1 to 1:
 //           sides: u along the car (-1 back .. 1 front), v up (-1 bottom .. 1 top)
@@ -24,9 +24,13 @@
 //     size: the picture's height in metres (its width as its proportions make it); angle: turned, degrees.
 //     Each picture is shown the right way round from outside the car.
 //     mirror: on a side, the same decal at the same place on the other side too.
+//     glass, lights: on the windows, and on lights and trim (grilles, badges, black plastic), too; only on the
+//     paint otherwise.
+//     gloss: 1 as glossy as the paint (GT4's reflection over it as over the paint), 0 matte (none).
 //
-//   paint                                  (the editor's painting: name_left.png, name_right.png, name_top.png,
-//                                           name_front.png and name_back.png beside the file, 512 x 512)
+//   paint [gloss]                          (the editor's painting: name_left.png, name_right.png, name_top.png,
+//                                           name_front.png and name_back.png beside the file, 512 x 512; on lights
+//                                           and trim name_lights_left.png and so on, on glass name_glass_left.png)
 //
 // The pictures (PNG, JPG, BMP; their alpha used) are packed into one 2048 x 2048 atlas. The files are read again
 // within a second of being saved. The editor (F4 in a race) writes them. GT4_LIVERY=0: off.
@@ -42,13 +46,15 @@ constexpr uint32_t kAtlas = 2048;                          // atlas side, pixels
 constexpr uint32_t kHeaderBytes = 4096;                    // the decal table before the atlas
 constexpr uint32_t kDecalBytes = 80;
 constexpr uint32_t kMaxDecals = (kHeaderBytes - 16) / kDecalBytes; // 51
-// Paint (the editor's brush, spray can and eraser): a picture for each face of the body's box, 512 x 512, in the
-// face's own terms as u, v above (not turned to be read from outside); up to kPaintSlots liveries have paint
+// Paint (the editor's brush, spray can and eraser): for each kind of surface (paint, lights and trim, glass) a picture
+// for each face of the body's box, 512 x 512, in the face's own terms as u, v above (not turned to be read from
+// outside); up to kPaintSlots liveries have paint. A face's place: slot * 15 + kind * 5 + face
 constexpr uint32_t kPaintSide = 512;
 constexpr uint32_t kPaintSlots = 4;
+constexpr uint32_t kPaintFaces = 15; // (a slot's)
 constexpr uint32_t kPaintFaceBytes = kPaintSide * kPaintSide * 4;
 constexpr uint32_t kPaintOffset = kHeaderBytes + kAtlas * kAtlas * 4;
-constexpr uint32_t kBytes = kPaintOffset + kPaintSlots * 5 * kPaintFaceBytes;
+constexpr uint32_t kBytes = kPaintOffset + kPaintSlots * kPaintFaces * kPaintFaceBytes;
 constexpr float kUnitsPerMetre = 4096.0f;
 
 // The decal table and the atlas as the shader reads them (kBytes): null when there are no decals. tableVersion
@@ -56,8 +62,9 @@ constexpr float kUnitsPerMetre = 4096.0f;
 const uint8_t* Blob(uint32_t& tableVersion, uint32_t& atlasVersion);
 // bytes of it from `from` on, copied while nothing changes it
 void Copy(uint8_t* dst, size_t from, size_t bytes);
-// The paint faces changed since the last call: bit slot * 5 + face (their bytes at kPaintOffset + that * kPaintFaceBytes)
-uint32_t TakePaintDirty();
+// The paint faces changed since the last call: bit slot * 15 + kind * 5 + face (their bytes at kPaintOffset + that *
+// kPaintFaceBytes)
+uint64_t TakePaintDirty();
 // Any decals to draw, or the editor open
 bool On();
 // The livery for a body (its size in GT4's units): its number, -1 none. who: 1 the player's car (its livery found by
@@ -77,6 +84,9 @@ void EditorPicked(int side, float u, float v);
 // Where the last click was (0..1 on the picture), once: false when there is none to look for
 bool EditorTakeClick(float& u, float& v);
 int EditorRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);
+// The kinds of a body's shapes the mouse may pick (bit 0 paint, 1 lights and trim, 2 glass): a paint tool's surface,
+// or for the decals the paint and trim, and glass where the decal goes on glass
+unsigned EditorPickClasses();
 
 // The player's car's name (the game's, while a race runs: discord.cpp's hook)
 void SetPlayerCar(const char* name);

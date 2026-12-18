@@ -28,6 +28,26 @@ How your car is recognised:
 
 The decal being edited has a yellow frame.
 
+### Paint, glass, lights and trim
+
+Decals and paint go on the car's paint only, unless you ask for more:
+
+- A decal's **On glass too** and **On lights and trim too** rows (`glass`, `lights` in the file) let it go on the
+  windows, and on lights, grilles, badges and black plastic. A sticker on glass is solid, not see-through.
+- For painting, **Paint on** picks **Paint**, **Lights and trim** or **Glass**: strokes go on that kind of surface
+  only, and each kind keeps its own paint.
+
+How the parts are told apart: glass is what the game draws see-through. GT4 draws its reflection layer over the paint
+(and over shiny lights); a solid part under it, with a smooth texture of about the body's main colour, is paint, and
+everything else is lights and trim. `GT4_LIVERY_CLASSES=1` tints each kind (paint green, lights and trim red, glass
+blue, the reflection yellow), to check it on a car.
+
+### Gloss
+
+Each decal has a **Gloss** row (`gloss=` in the file), and the paint one (**Paint gloss**, the number on the `paint`
+line): from "as the paint" (GT4's reflection runs over it as over the paint) down to matte (no reflection on it), with
+satin between.
+
 ### Painting
 
 The **Tool** row (the third) picks **Decals**, **Brush**, **Spray can** or **Eraser**. With a paint tool, hold the
@@ -72,8 +92,11 @@ Details: `src/host/livery.h`. `GT4_LIVERY=0` turns liveries off.
 - A decal is projected straight from one side of the car's box, so on strongly curved panels it stretches a little,
   and it does not go on windows or lights.
 - Its brightness follows the paint under it; GT4's reflection goes over it.
-- Paint goes on everything solid on the body that faces that side: tail lights and grilles too (glass is left out).
-  On a curved panel between two sides, both sides' paint shows, blended.
+- On a curved panel between two sides, both sides' paint shows, blended; a stroke across from one side to another is
+  not joined up.
+- Telling paint from trim is by the game's own data and can be wrong on some cars (`GT4_LIVERY_CLASSES=1` shows it).
+  A red tail lamp on a red car counts as paint.
+- Gloss takes away GT4's reflection; it does not make anything shinier than the paint.
 - A livery `for all` can go on another model of nearly the same size.
 - For a moment at a race's start, before the game reports your car's place, a livery goes on every car of its size.
 - Two cars of the same model in your garage share a livery in the menus (in a race, only the one you drive has it).

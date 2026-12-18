@@ -433,10 +433,11 @@ float4 LiveryTexel(int2 at) {
     const uint v = meshes.Load(kLivery + 4096u + (uint(at.y) * 2048u + uint(at.x)) * 4u);
     return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
 }
-// The livery's paint (the editor's brush and spray can): a 512 x 512 picture for each face of the body's box, in slot s
-// after the atlas; each face's where the surface faces it, blended where two meet
-float3 LiveryPaint(float3 mp, float4 mh, float3 nrm, float3 c, uint s, float shade) {
-    const uint base = kLivery + 4096u + 2048u * 2048u * 4u + s * 5u * 512u * 512u * 4u;
+// The livery's paint (the editor's brush and spray can): for each kind of surface (paint, lights and trim, glass) a
+// 512 x 512 picture for each face of the body's box, in slot s after the atlas; each face's where the surface faces it,
+// blended where two meet. Its colour goes on c, how much of it covers there on cover, its gloss on gloss
+void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shade, float paintGloss, inout float3 c, inout float cover, inout float gloss) {
+    const uint base = kLivery + 4096u + 2048u * 2048u * 4u + (s * 15u + surf * 5u) * 512u * 512u * 4u;
     [unroll] for (uint face = 0; face < 5; face++) {
         const uint axis = face < 2u ? 0u : face == 2u ? 1u : 2u;
         const float sign = face == 0u || face == 4u ? -1.0 : 1.0;
@@ -450,26 +451,35 @@ float3 LiveryPaint(float3 mp, float4 mh, float3 nrm, float3 c, uint s, float sha
         const uint at = base + face * 512u * 512u * 4u;
         const float4 t = lerp(lerp(LiveryPaintTexel(at, i0), LiveryPaintTexel(at, int2(i1.x, i0.y)), w.x),
                               lerp(LiveryPaintTexel(at, int2(i0.x, i1.y)), LiveryPaintTexel(at, i1), w.x), w.y);
-        c = lerp(c, saturate(t.rgb * shade), t.a * smoothstep(0.3, 0.55, facing));
+        const float a = t.a * smoothstep(0.3, 0.55, facing);
+        c = lerp(c, saturate(t.rgb * shade), a);
+        cover = max(cover, a), gloss = lerp(gloss, paintGloss, a);
     }
-    return c;
 }
-float3 LiveryDecals(float3 mp, float4 mh, float3 c) {
+// The livery on a car body's shape of kind cls (0 paint, 1 lights and trim, 2 glass, 3 GT4's reflection layer: the
+// paint's livery, for its gloss alone): its paint, then its decals over it
+void LiveryApply(float3 mp, float4 mh, uint cls, inout float3 c, out float cover, out float gloss) {
+    cover = 0.0, gloss = 1.0;
     const uint n = min(meshes.Load(kLivery), 51u);
+    const uint surf = cls == 3u ? 0u : cls;
     mp.xz = -mp.xz; // (GT4's cars face -z, their left at +x: x made + on the right, z + at the front)
     // the surface's direction (the plane of this pixel's 2x2 quad): a decal only where the surface faces its side
     const float3 nrm = normalize(cross(ddx(mp), ddy(mp)) + 1e-12);
-    // how lit the paint is here, for the decal's own colour: GT4's lighting is already in the paint's colour
-    const float shade = clamp(max(c.r, max(c.g, c.b)) * 1.6, 0.2, 1.15);
+    // how lit the surface is here, for the decal's own colour: GT4's lighting is already in the paint's colour (glass:
+    // a sticker on it is lit as it is)
+    const float shade = surf == 2u ? 0.9 : clamp(max(c.r, max(c.g, c.b)) * 1.6, 0.2, 1.15);
     for (uint k = 0; k < n; k++) {
         const uint at = kLivery + 16u + k * 80u;
         const float4 e0 = asfloat(meshes.Load4(at)), e1 = asfloat(meshes.Load4(at + 16u)), e2 = asfloat(meshes.Load4(at + 32u)),
-                     e3 = asfloat(meshes.Load4(at + 48u));
+                     e3 = asfloat(meshes.Load4(at + 48u)), e4 = asfloat(meshes.Load4(at + 64u));
         if (abs(e3.z - mh.w) > 0.5) continue; // (another car's livery)
         if (uint(e0.x) == 5u) { // its paint (the decals after it go over it)
-            c = LiveryPaint(mp, mh, nrm, c, uint(e2.x), shade);
+            LiveryPaint(mp, mh, nrm, surf, uint(e2.x), shade, e1.x, c, cover, gloss);
             continue;
         }
+        // (e4.x: 1 on glass too, 2 on lights and trim too)
+        const uint on = uint(e4.x + 0.5);
+        if ((surf == 1u && !(on & 2u)) || (surf == 2u && !(on & 1u))) continue;
         const uint axis = uint(e0.x);
         const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
         const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
@@ -494,14 +504,15 @@ float3 LiveryDecals(float3 mp, float4 mh, float3 c) {
         const float2 w = px - float2(i0);
         const int2 i1 = min(i0 + 1, int2(e2.xy + e2.zw - 1.0));
         const float4 t = lerp(lerp(LiveryTexel(i0), LiveryTexel(int2(i1.x, i0.y)), w.x), lerp(LiveryTexel(int2(i0.x, i1.y)), LiveryTexel(i1), w.x), w.y);
-        c = lerp(c, saturate(t.rgb * shade), t.a * e0.w * smoothstep(0.35, 0.5, facing));
+        const float a = t.a * e0.w * smoothstep(0.35, 0.5, facing);
+        c = lerp(c, saturate(t.rgb * shade), a);
+        cover = max(cover, a), gloss = lerp(gloss, e4.y, a);
         // the decal being edited: its frame drawn (editor, livery.cpp)
         if (e3.w > 0.5) {
             const float2 edge = min(f, 1.0 - f) * 2.0 * e1.zw; // metres from the frame
-            if (min(edge.x, edge.y) < 0.012) c = float3(1.0, 0.85, 0.1);
+            if (min(edge.x, edge.y) < 0.012) c = float3(1.0, 0.85, 0.1), cover = 1.0;
         }
     }
-    return c;
 }
 NV vsn(uint vid : SV_VertexID) {
 #ifdef MERGED
@@ -537,7 +548,8 @@ NV vsn(uint vid : SV_VertexID) {
     o.cd = (flags >> 16) & 1u ? float2(W - zv, W + zv) : float2(1.0, 1.0);
     // a car body's piece (flag 26, BakeShape): its point from the body's middle (sk[23], w the livery), half the box (sk[24])
     // (sk[24].w: metres to the unit: about 1 / 4096 for a race's whole-number vertices, 1 for the menus' models)
-    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0) : float4(0.0, 0.0, 0.0, 0.0);
+    // (w: 1 + what the shape is: 1 paint, 2 lights and trim, 3 glass, 4 GT4's reflection layer)
+    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0 + float((flags >> 27) & 3u)) : float4(0.0, 0.0, 0.0, 0.0);
     o.v.mh = float4(sk[24].xyz * sk[24].w, sk[23].w);
     return o;
 }
@@ -655,8 +667,20 @@ PO ps(P i) {
     }
 #ifdef NATIVE
     // the livery's decals (livery.h): projected from the sides, top or ends of the car body's box onto its paint
-    if (i.mp.w > 0.5)
-        c.rgb = LiveryDecals(i.mp.xyz, i.mh, c.rgb);
+    if (i.mp.w > 0.5) {
+        const uint cls = uint(i.mp.w + 0.5) - 1u;
+        float3 lc = c.rgb;
+        float cover, gloss;
+        LiveryApply(i.mp.xyz, i.mh, cls, lc, cover, gloss);
+        if (cls == 3u)
+            c.rgb *= gloss; // GT4's reflection layer: less of it over matte vinyl and paint
+        else {
+            c.rgb = lc;
+            if (cls == 2u) c.a = max(c.a, cover); // (a sticker on glass is not see-through)
+        }
+        if (meshes.Load(kLivery + 4u) != 0u) // GT4_LIVERY_CLASSES=1: what each shape is taken for, tinted
+            c.rgb = lerp(c.rgb, cls == 0u ? float3(0.1, 0.9, 0.1) : cls == 1u ? float3(0.9, 0.1, 0.1) : cls == 2u ? float3(0.1, 0.3, 1.0) : float3(1.0, 0.9, 0.1), 0.6);
+    }
 #endif
     // fog (PRIM.FGE), on the GS's bytes: ((C - FOGCOL) * F >> 8) + FOGCOL, FOGCOL in m7.z
     if (i.f >= 0.0) {
@@ -3613,10 +3637,10 @@ void DrawLiveryOverlay(ID3D12GraphicsCommandList* list)
     const D3D12_RESOURCE_DESC bd = bb->GetDesc();
     const float scale = std::clamp(float(bd.Height) / 1080.0f, 0.75f, 2.0f);
     OverlayPicture& o = g_liveryPage;
-    ChasePageRow rows[24];
+    ChasePageRow rows[32];
     int selected = 0;
     uint32_t version = 0;
-    const int n = livery::EditorRows(rows, 24, selected, version);
+    const int n = livery::EditorRows(rows, 32, selected, version);
     if (!n)
         return;
     if (!o.have || scale != o.scale || version != g_liveryPageVersion)
@@ -5566,7 +5590,7 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
             g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, bytes);
         }
     // the paint faces painted on since the last picture (1 MB each)
-    for (uint32_t dirty = livery::TakePaintDirty(); dirty; dirty &= dirty - 1)
+    for (uint64_t dirty = livery::TakePaintDirty(); dirty; dirty &= dirty - 1)
     {
         const size_t start = livery::kPaintOffset + size_t(std::countr_zero(dirty)) * livery::kPaintFaceBytes;
         uint8_t* at;
@@ -5621,6 +5645,66 @@ constexpr size_t kShapeBytes = 512; // a shape's constants in the picture's uplo
 // have matrices of their own. A body gets the livery made for its size (one car model). GT4_LIVERY_CAR=n: only the
 // n-th body of a picture (0: the first drawn).
 std::vector<int32_t> g_liveryBody;  // by GsFrame::shapes' index: -1, or the body's number
+std::vector<uint8_t> g_liveryClass; // by GsFrame::shapes' index: what the shape is (LiveryClass)
+// A car body's shape's texture, for the livery: its mean colour and how busy it is (the mean change from a texel to the
+// next, in RGB summed): kept by the texture's hash. Untextured: none (busy 0, colour -1).
+struct TexLook { float rgb[3] = { -1, -1, -1 }; float busy = 0; };
+static TexLook LiveryTexLook(const hal::GsFrame& f, const hal::GsPrim& p)
+{
+    if (!((p.prim >> 4) & 1) || p.tex < 0 || size_t(p.tex) >= f.textures.size() || !f.textures[size_t(p.tex)])
+        return {};
+    const hal::GsTexture& tx = *f.textures[size_t(p.tex)];
+    static std::unordered_map<uint64_t, TexLook> seen;
+    if (const auto it = seen.find(tx.hash); it != seen.end())
+        return it->second;
+    const size_t n = tx.pixels.size();
+    const uint32_t w = tx.w, h = std::min<uint32_t>(tx.h, w ? uint32_t(n / w) : 0);
+    double sum[3] = {}, busy = 0, count = 0, pairs = 0;
+    const auto rgb = [&](uint32_t x, uint32_t y, float* o) {
+        const uint32_t px = tx.pixels[size_t(y) * w + x];
+        o[0] = float(px & 255) / 255.0f, o[1] = float((px >> 8) & 255) / 255.0f, o[2] = float((px >> 16) & 255) / 255.0f;
+    };
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+        {
+            float c[3], r[3], d[3];
+            rgb(x, y, c);
+            for (int k = 0; k < 3; k++)
+                sum[k] += c[k];
+            count++;
+            if (x + 1 < w)
+                rgb(x + 1, y, r), busy += std::fabs(r[0] - c[0]) + std::fabs(r[1] - c[1]) + std::fabs(r[2] - c[2]), pairs++;
+            if (y + 1 < h)
+                rgb(x, y + 1, d), busy += std::fabs(d[0] - c[0]) + std::fabs(d[1] - c[1]) + std::fabs(d[2] - c[2]), pairs++;
+        }
+    TexLook look;
+    if (count)
+        for (int k = 0; k < 3; k++)
+            look.rgb[k] = float(sum[k] / count);
+    look.busy = pairs ? float(busy / pairs) : 0.0f;
+    if (static const char* dump = getenv("GT4_LIVERY_DUMP"); dump && count) // (tests: each car texture's picture, named by its numbers)
+    {
+        char name[512];
+        snprintf(name, sizeof name, "%s\\b%03d_c%03d-%03d-%03d_%ux%u_%016llx.ppm", dump, int(look.busy * 1000), int(look.rgb[0] * 255), int(look.rgb[1] * 255),
+                 int(look.rgb[2] * 255), tx.w, h, (unsigned long long)tx.hash);
+        if (FILE* o = fopen(name, "wb"))
+        {
+            fprintf(o, "P6 %u %u 255\n", w, h);
+            for (size_t i = 0; i < size_t(w) * h; i++)
+                fputc(int(tx.pixels[i] & 255), o), fputc(int((tx.pixels[i] >> 8) & 255), o), fputc(int((tx.pixels[i] >> 16) & 255), o);
+            fclose(o);
+        }
+    }
+    if (seen.size() > 8192)
+        seen.clear();
+    return seen[tx.hash] = look;
+}
+// What a car body's shape is, for the livery: 0 paint, 1 lights and trim, 2 glass, 3 GT4's reflection layer (here: the
+// last two; LiveryBodies tells the paint from the rest)
+static uint8_t LiveryClass(const hal::GsFrame&, const hal::GsPrim& p, const native::ShapeDraw& sd)
+{
+    return sd.light == 6 || sd.light == 9 ? 3 : (p.prim >> 6) & 1 ? 2 : 1;
+}
 std::vector<float> g_liveryBoxes;   // 8 a body: its middle and livery, half its size (GT4's units)
 // a model-space point of a shape's vertex n
 static void ShapePoint(const native::ShapeDraw& sd, uint32_t n, float q[3])
@@ -5636,14 +5720,16 @@ static void ShapePoint(const native::ShapeDraw& sd, uint32_t n, float q[3])
         memcpy(q, at, 12);
 }
 // The livery editor's click: where on the body (its run of prims, box lo..hi) the picture's point (u, v: 0..1) lands
-static void LiveryPick(const hal::GsFrame& f, const std::vector<size_t>& run, const float lo[3], const float hi[3], float u, float v)
+// (classes: the kinds of shape it may land on, bit LiveryClass)
+static uint8_t LiveryClass(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeDraw& sd);
+static void LiveryPick(const hal::GsFrame& f, const std::vector<size_t>& run, const float lo[3], const float hi[3], float u, float v, unsigned classes)
 {
     float bestW = 1e30f, hit[3] = {}, nrm[3] = {};
     for (const size_t k : run)
     {
         const hal::GsPrim& p = f.prims[k];
         const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-        if (sd.light == 6 || sd.light == 9 || ((p.prim >> 6) & 1))
+        if (!((classes >> LiveryClass(f, p, sd)) & 1u))
             continue;
         const float sx = float((p.scissor >> 16) & 0x7FF) + 1.0f, sy = float((p.scissor >> 48) & 0x7FF) + 1.0f;
         const float mx = u * sx, my = v * sy;
@@ -5807,6 +5893,7 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
 void LiveryBodies(const hal::GsFrame& f)
 {
     g_liveryBody.assign(f.shapes.size(), -1);
+    g_liveryClass.assign(f.shapes.size(), 0);
     g_liveryBoxes.clear();
     if (!g_meshMirror || !livery::On())
         return;
@@ -5905,12 +5992,85 @@ void LiveryBodies(const hal::GsFrame& f)
         for (int c = 0; c < 3; c++)
             g_liveryBoxes.push_back((b.hi[c] - b.lo[c]) * 0.5f);
         g_liveryBoxes.push_back(b.metre);
+        // What each shape is. Glass is blended; GT4 draws its reflection layer over the paint (and over shiny lights): a
+        // solid shape whose corners are mostly the reflection layer's, whose texture is smooth (lights, badges and grilles
+        // are busy: measured 0.08-0.15, paint under 0.06) and of about the body's main colour (a tail lamp's red is not a
+        // blue car's), is paint; the rest is lights and trim. (A black car's paint and black plastic look alike: the
+        // reflection layer tells them apart.)
+        const double q = b.metre < 0.5f ? 1.0 : double(livery::kUnitsPerMetre); // (whole numbers, or metres to 1 / 4096)
+        const auto key = [&](const float* pt) {
+            return (uint64_t(int64_t(std::llround(pt[0] * q)) & 0x1FFFFF) << 42) | (uint64_t(int64_t(std::llround(pt[1] * q)) & 0x1FFFFF) << 21) |
+                   uint64_t(int64_t(std::llround(pt[2] * q)) & 0x1FFFFF);
+        };
+        std::unordered_set<uint64_t> shine;
         for (const size_t k : b.run)
+            if (const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba]; sd.light == 6 || sd.light == 9)
+                for (uint32_t n = 0; n < sd.verts && n < 128; n++)
+                {
+                    float pt[3];
+                    ShapePoint(sd, n, pt);
+                    shine.insert(key(pt));
+                }
+        struct Seen { uint8_t cls; bool candidate; TexLook look; uint32_t verts, shared; };
+        std::vector<Seen> seen(b.run.size());
+        for (size_t i = 0; i < b.run.size(); i++)
         {
-            const hal::GsPrim& p = f.prims[k];
+            const hal::GsPrim& p = f.prims[b.run[i]];
             const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-            if (sd.light != 6 && sd.light != 9 && !((p.prim >> 6) & 1)) // (the paint: no reflection layer, nothing blended)
-                g_liveryBody[p.v[2].rgba] = slot;
+            Seen& s = seen[i];
+            s.cls = LiveryClass(f, p, sd), s.look = LiveryTexLook(f, p), s.verts = std::min<uint32_t>(sd.verts, 128), s.candidate = false, s.shared = 0;
+            if (s.cls != 1)
+                continue;
+            uint32_t on = 0;
+            for (uint32_t n = 0; n < s.verts; n++)
+            {
+                float pt[3];
+                ShapePoint(sd, n, pt);
+                on += shine.count(key(pt)) != 0;
+            }
+            s.shared = on, s.candidate = s.verts && on * 2 >= s.verts && s.look.busy < 0.06f;
+        }
+        // (two colours alike: of about the same hue, and brightness within a factor of two: panels differ by their
+        // baked shading, not their hue; black plastic and a dark window are far darker than paint)
+        const auto alike = [](const TexLook& a, const TexLook& c) {
+            if (a.rgb[0] < 0 || c.rgb[0] < 0)
+                return true; // (untextured: its colour is the lighting's)
+            const float sa = a.rgb[0] + a.rgb[1] + a.rgb[2] + 0.03f, sc = c.rgb[0] + c.rgb[1] + c.rgb[2] + 0.03f, ratio = sa / sc;
+            float hue = 0;
+            for (int k = 0; k < 3; k++)
+                hue = std::max(hue, std::fabs(a.rgb[k] / sa - c.rgb[k] / sc));
+            return hue < 0.06f && ratio > 0.5f && ratio < 2.0f;
+        };
+        // the body's main colour: the candidate's whose colour the most of the candidates' corners share
+        const TexLook* main = nullptr;
+        uint32_t best = 0;
+        for (const Seen& s : seen)
+            if (s.candidate && s.look.rgb[0] >= 0)
+            {
+                uint32_t share = 0;
+                for (const Seen& o : seen)
+                    if (o.candidate && o.look.rgb[0] >= 0 && alike(o.look, s.look))
+                        share += o.verts;
+                if (share > best)
+                    best = share, main = &s.look;
+            }
+        for (size_t i = 0; i < b.run.size(); i++)
+        {
+            Seen& s = seen[i];
+            if (s.candidate)
+                s.cls = !main || alike(s.look, *main) ? 0 : 1;
+            const hal::GsPrim& p = f.prims[b.run[i]];
+            g_liveryBody[p.v[2].rgba] = slot, g_liveryClass[p.v[2].rgba] = s.cls;
+            static const bool why = getenv("GT4_LIVERY_WHY") != nullptr; // (tests: each shape's numbers, once a picture every 3 s)
+            static ULONGLONG whyAt = 0;
+            if (why && (i > 0 || GetTickCount64() - whyAt > 3000))
+            {
+                if (i == 0)
+                    whyAt = GetTickCount64(), Log("livery why: main colour %.2f %.2f %.2f", main ? main->rgb[0] : -1.0f, main ? main->rgb[1] : -1.0f, main ? main->rgb[2] : -1.0f);
+                if (whyAt && GetTickCount64() - whyAt < 50)
+                    Log("livery why: shape %zu light %u verts %u shared %u class %u candidate %d busy %.3f rgb %.2f %.2f %.2f", i, f.shapes[p.v[2].rgba].light, s.verts,
+                        s.shared, s.cls, int(s.candidate), s.look.busy, s.look.rgb[0], s.look.rgb[1], s.look.rgb[2]);
+            }
         }
     }
     // the editor: the player's car, or where that is not known the one nearest the camera
@@ -5928,7 +6088,7 @@ void LiveryBodies(const hal::GsFrame& f)
             livery::EditorTarget(dims, placeKnown);
             float u, v;
             if (livery::EditorTakeClick(u, v))
-                LiveryPick(f, b.run, b.lo, b.hi, u, v);
+                LiveryPick(f, b.run, b.lo, b.hi, u, v, livery::EditorPickClasses());
         }
     }
 }
@@ -5958,7 +6118,7 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     const uint32_t index = p.v[2].rgba;
     const int32_t body = index < g_liveryBody.size() ? g_liveryBody[index] : -1;
     const uint32_t flags = s.pre | uint32_t(s.light) << 8 | uint32_t(s.clips) << 16 | ((p.prim >> 5) & 1) << 17 | uint32_t(s.verts & 127) << 18 | uint32_t(textured) << 25 |
-                           uint32_t(body >= 0) << 26;
+                           uint32_t(body >= 0) << 26 | uint32_t(body >= 0 ? g_liveryClass[index] & 3 : 0) << 27;
     memcpy(&k[5][3], &flags, 4);
     const size_t lights = s.light >= 11 ? 16 : 9; // (the routines with eight lights)
     memcpy(k[7], s.k[7], lights * 16);
