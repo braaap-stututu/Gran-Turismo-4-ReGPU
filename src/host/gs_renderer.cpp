@@ -395,6 +395,7 @@ struct P { float4 p : SV_Position; float4 c : COLOR; float4 t : TEXCOORD; nopers
 #ifdef NATIVE
     float4 mp : TEXCOORD1; // a car body's point from its box's middle (metres), w 1: the livery's decals go on it (livery.h)
     nointerpolation float4 mh : TEXCOORD2; // half the box's size (metres), w the livery's number
+    float ml : TEXCOORD3; // how lit it is against its first light's full (the livery's colours lit so), -1 not known
 #endif
 };
 P vs(V i) { P o; o.p = float4(i.p.x * scale.x - 1.0, 1.0 - i.p.y * scale.y, i.p.z, 1.0); o.c = i.c; o.t = i.t; o.f = i.f; return o; }
@@ -458,21 +459,33 @@ void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shad
 }
 // The livery on a car body's shape of kind cls (0 paint, 1 lights and trim, 2 glass, 3 GT4's reflection layer: the
 // paint's livery, for its gloss alone): its paint, then its decals over it
-void LiveryApply(float3 mp, float4 mh, uint cls, inout float3 c, out float cover, out float gloss) {
+void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, inout float3 c, out float cover, out float gloss) {
     cover = 0.0, gloss = 1.0;
     const uint n = min(meshes.Load(kLivery), 51u);
+    const float livery = floor(mh.w + 0.001), paintLum = mh.w - livery; // (the body's livery; its paint's own brightness, 0 unknown)
     const uint surf = cls == 3u ? 0u : cls;
     mp.xz = -mp.xz; // (GT4's cars face -z, their left at +x: x made + on the right, z + at the front)
     // the surface's direction (the plane of this pixel's 2x2 quad): a decal only where the surface faces its side
     const float3 nrm = normalize(cross(ddx(mp), ddy(mp)) + 1e-12);
-    // how lit the surface is here, for the decal's own colour: GT4's lighting is already in the paint's colour (glass:
-    // a sticker on it is lit as it is)
-    const float shade = surf == 2u ? 0.9 : clamp(max(c.r, max(c.g, c.b)) * 1.6, 0.2, 1.15);
+    // How lit the surface is here, for the decal's and paint's own colour. On the paint: its brightness as drawn over its
+    // own (its texture's: GT4's light, shading and the scene's darkness all in it, as a white decal there would be lit).
+    // Elsewhere, and where the paint's is not known: GT4's lighting, the vertex colour's brightness (the texture times it
+    // twice over: half is as the texture is)
+    // (lit: GT4's lighting against its first light's full, from the shape's lighting constants; the most trusted, where
+    // the shape is lit by them.) GT4's textures are made darker than the colours they show, its lighting taking them up
+    // 1.4 to 2 times; a picture's colours are full: they are brought down as a texture's would be (kTexture: a red stripe on
+    // a silver bumper in the garage came out at 202 of 255 where the light the bumper shows gives 150-180, and white
+    // decals stood out from any GT4 white)
+    static const float kTexture = 0.62;
+    const float3 kLum = float3(0.299, 0.587, 0.114);
+    const float shade = lit >= 0.0 ? clamp(lit * kTexture, 0.02, 1.0)
+                      : surf == 0u && paintLum > 0.01 ? clamp(dot(c, kLum) / paintLum * (kTexture / 0.85), 0.02, 1.0)
+                      : clamp(dot(vc, kLum) * (255.0 / 128.0) * (kTexture / 0.85), 0.02, 1.0);
     for (uint k = 0; k < n; k++) {
         const uint at = kLivery + 16u + k * 80u;
         const float4 e0 = asfloat(meshes.Load4(at)), e1 = asfloat(meshes.Load4(at + 16u)), e2 = asfloat(meshes.Load4(at + 32u)),
                      e3 = asfloat(meshes.Load4(at + 48u)), e4 = asfloat(meshes.Load4(at + 64u));
-        if (abs(e3.z - mh.w) > 0.5) continue; // (another car's livery)
+        if (abs(e3.z - livery) > 0.5) continue; // (another car's livery)
         if (uint(e0.x) == 5u) { // its paint (the decals after it go over it)
             LiveryPaint(mp, mh, nrm, surf, uint(e2.x), shade, e1.x, c, cover, gloss);
             continue;
@@ -551,6 +564,12 @@ NV vsn(uint vid : SV_VertexID) {
     // (w: 1 + what the shape is: 1 paint, 2 lights and trim, 3 glass, 4 GT4's reflection layer)
     o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0 + float((flags >> 27) & 3u)) : float4(0.0, 0.0, 0.0, 0.0);
     o.v.mh = float4(sk[24].xyz * sk[24].w, sk[23].w);
+    // (GT4's lighting: the ambient and each light's colour, the material's in them, times how much the surface faces
+    // it. Over the first light's colour: how lit it is, whatever the paint's colour, 1 facing that light fully)
+    const uint lk = (flags >> 8) & 255u;
+    const float keyLum = dot(sk[11].xyz, float3(0.299, 0.587, 0.114));
+    o.v.ml = ((lk >= SH_LIGHT_SPEC4 && lk <= SH_LIGHT_DIFFUSE) || (lk >= SH_LIGHT_FULL4 && lk <= SH_LIGHT_FULL16)) && keyLum > 1.0
+           ? dot(float3(R, G, B), float3(0.299, 0.587, 0.114)) / keyLum : -1.0;
     return o;
 }
 #endif
@@ -671,7 +690,7 @@ PO ps(P i) {
         const uint cls = uint(i.mp.w + 0.5) - 1u;
         float3 lc = c.rgb;
         float cover, gloss;
-        LiveryApply(i.mp.xyz, i.mh, cls, lc, cover, gloss);
+        LiveryApply(i.mp.xyz, i.mh, cls, i.c.rgb, i.ml, lc, cover, gloss);
         if (cls == 3u)
             c.rgb *= gloss; // GT4's reflection layer: less of it over matte vinyl and paint
         else {
@@ -6054,6 +6073,9 @@ void LiveryBodies(const hal::GsFrame& f)
                 if (share > best)
                     best = share, main = &s.look;
             }
+        // (the paint's own brightness, for lighting the livery as the paint is lit: in the box's livery number's fraction)
+        if (main && main->rgb[0] >= 0)
+            g_liveryBoxes[size_t(slot) * 8 + 3] = float(id) + std::clamp(0.299f * main->rgb[0] + 0.587f * main->rgb[1] + 0.114f * main->rgb[2], 0.02f, 0.98f);
         for (size_t i = 0; i < b.run.size(); i++)
         {
             Seen& s = seen[i];
