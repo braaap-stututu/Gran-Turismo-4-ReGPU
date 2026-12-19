@@ -763,7 +763,7 @@ PO ps(P i) {
                     const float ta = Texel(int2(base) + int2(tx, ty)).a;
                     sum += g * (glass ? ta : step(aref, floor(ta * 128.0 + 0.5))), all += g;
                 }
-            if (glass) t.a = sum / all;
+            if (glass) t.a = sum / all, t.a *= lerp(0.25, 1.0, smoothstep(0.80, 0.97, t.a)); // (GT4 tints it against looking in: nearly clear from inside)
             else insideCut = sum / all;
             if (!glass && insideCut < 0.999) t.rgb *= saturate(t.a); // (what lies under the clear part is a marker colour)
         }
@@ -878,7 +878,7 @@ PO ps(P i) {
     else if (pad.x < 6.5) ok = a8 > pad.y;
     else                  ok = a8 != pad.y;
 #ifdef LIVERY
-    if (insideCut >= 0.0) ok = insideCut >= 0.5;
+    if (insideCut >= 0.0) ok = insideCut >= 0.57; // (over half: a tint drawn as a chequerboard, the Lupos, is glass)
 #endif
 #ifndef NOTEST // (known to pass: without the discard the GPU drops hidden pixels, and writes depth, before shading)
     if (ok == (mode.z > 0.5)) discard;
@@ -6301,7 +6301,8 @@ void InsideCar(const hal::GsFrame& f)
                 g_insideSkip[f.prims[k].v[2].rgba] = 1;
         }
     static const bool plain = getenv("GT4_INSIDE_PLAIN") != nullptr; // (as GT4 draws it)
-    float least = 1e9f;
+    static std::vector<float> lights;
+    lights.clear();
     for (const size_t k : g_insideRun)
     {
         const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
@@ -6310,10 +6311,12 @@ void InsideCar(const hal::GsFrame& f)
         if (sd.light == 4 || sd.light == 3) // (its ambient and first light: 20 and 64 on a sunny day, 10 and 30 under street lamps; a few shapes' ambient is their own glow)
         {
             const auto lum = [&](int row) { return 0.299f * sd.k[row][0] + 0.587f * sd.k[row][1] + 0.114f * sd.k[row][2]; };
-            least = std::min(least, 2.0f * lum(10) + (sd.light == 3 ? 2.0f : 1.0f) * lum(11));
+            lights.push_back(2.0f * lum(10) + (sd.light == 3 ? 2.0f : 1.0f) * lum(11));
         }
     }
-    const float bright = least < 1e8f ? std::min(least / 100.0f, 1.0f) : 0.6f;
+    if (!lights.empty()) // (the middle one: dark and glowing pieces do not count)
+        std::nth_element(lights.begin(), lights.begin() + ptrdiff_t(lights.size() / 2), lights.end());
+    const float bright = lights.empty() ? 0.6f : std::min(lights[lights.size() / 2] / 100.0f, 1.0f);
     g_insideLight = bright * bright * bright;
     if (static const char* skip = getenv("GT4_INSIDE_SKIP"); skip && !g_insideRun.empty())
     {

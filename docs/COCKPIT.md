@@ -22,7 +22,8 @@ The car the eye is in is known by its shapes' own matrices: the eye, taken back 
 - **The windows.** Their frames, the mirrors and some steering wheels are cut out of small pictures (64 to 256 points
   across) whose points are either solid or clear, so from the seat they had steps as large as a finger. The picture is
   read a little out of focus and cut where it is half solid: a smooth edge. Frames drawn with tinted glass are
-  blended, and are softened only.
+  blended, and are softened only; the tint, there against looking in, is a quarter as
+  strong from inside.
 - **The cabin.** GT4 draws it black. Where it has no colour of its own it gets a little daylight by the way it faces, less
   at night.
 
@@ -34,3 +35,5 @@ The car the eye is in is known by its shapes' own matrices: the eye, taken back 
   behind. A few cars (the Mitsubishi i concept) have a very coarse steering wheel picture.
 - The mirrors' and wheel's pictures keep their own low resolution; only their outlines are smoothed.
 - VR was tried with made-up head poses, not with a headset on.
+- Tried: one picture of every car (722) at Deep Forest, about 40 again after the last changes, a night course and triple
+  screens. Not seen: the two 1886 three-wheelers, whose rolling start took too long to hand over the car.
