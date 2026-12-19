@@ -207,12 +207,6 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 
 ## Known issues
 
-- **Crashes at high internal resolutions:** on some NVIDIA cards (reported on GTX 1660 Ti, RTX 2060, 3050, 3070 and
-  4070) the graphics driver resets, usually above 2x as a race starts
-  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Most logs are from NVIDIA drivers older
-  than 621.01, and there is now one from an AMD card, so update yours first if you can; a lower internal resolution
-  may help too. If it still crashes, play
-  until it happens a second time and send a report from the Report tab: that log names the command the card stopped at.
 - **Deep Forest Raceway reversed:** the picture turns white for a moment (reported on AMD graphics).
 - **Spec II** stays a 32-bit game with the older renderer.
 - **Split screen:** reported not to work, with the cars missing
@@ -221,7 +215,7 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   0.5.2 works around memory that Kaspersky reserves inside the game. Not yet confirmed on a PC with Kaspersky. If
   yours still closes, please send a report from the Report tab.
 - **Extended Grid:**
-  - You hear the engines of the six cars nearest you.
+  - You hear the engines of the eight loudest cars around you.
   - Saved replays keep the first eight cars; pit crews and B-spec show the first six.
   - Saving partway through a championship and continuing later hasn't been tested with more than six cars.
 - **Spec II:** only version 1.10 (Full) runs. Championships, endurance races and the online-only pages are not yet
