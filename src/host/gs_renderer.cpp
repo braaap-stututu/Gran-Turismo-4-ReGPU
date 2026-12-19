@@ -2417,27 +2417,22 @@ bool PagesOn()
     static const bool on = !getenv("GT4_TARGET_PAGES") || atoi(getenv("GT4_TARGET_PAGES")) != 0;
     return on;
 }
-uint64_t g_pageAt[512]; // by GS page (8 KB): the last picture that drew into it
+renderer::PageHistory g_pageAt; // by GS page (8 KB): the last picture that drew into it
 // x (a Target or a Depth at page `first`) is used (written: drawn into) down to line h, `fbw` pages wide, in pixel format psm
 template <class X> void NotePages(X& x, uint32_t first, uint32_t fbw, uint32_t psm, UINT h, bool written = true)
 {
     const UINT rows = psm & 2 ? 64 : 32, n = std::max(1u, fbw) * ((h + rows - 1) / rows);
-    const uint32_t end = std::min(512u, first + n);
     if (x.pagesAt != g_r.number || x.pages < n)
         x.pages = x.pagesAt == g_r.number ? std::max(x.pages, n) : n, x.pagesAt = g_r.number;
-    if (written && end > first && (g_pageAt[first] != g_r.number || g_pageAt[end - 1] != g_r.number))
-        for (uint32_t i = first; i < end; i++)
-            g_pageAt[i] = g_r.number;
+    if (written)
+        g_pageAt.Write(first, n, g_r.number);
 }
 // (unused for a few pictures, too: in-between ones and other views draw what the first drew)
 template <class X> bool DrawnOver(const X& x, uint32_t first)
 {
     if (!PagesOn() || !x.pages || x.lastUse + 4 >= g_r.number)
         return false;
-    UINT over = 0, all = 0;
-    for (uint32_t i = first; i < std::min(512u, first + x.pages); i++)
-        all++, over += g_pageAt[i] > x.lastUse;
-    return all && over * 2 >= all;
+    return g_pageAt.MostlyReplaced(first, x.pages, x.lastUse);
 }
 
 // What the draws at an FBP asked of its target's grid (Target::tallAt and on), for the next target there
@@ -2517,7 +2512,7 @@ Target& RealTargetFor(uint32_t fbp, ID3D12GraphicsCommandList* list, UINT w = 0,
 void CopyWhole(ID3D12GraphicsCommandList* list, ID3D12Resource* to, ID3D12Resource* from)
 {
     const D3D12_RESOURCE_DESC a = from->GetDesc(), b = to->GetDesc();
-    if (a.Width != b.Width || a.Height != b.Height)
+    if (to == from || !renderer::MatchingSurfaces(a, b))
     {
         static int told = 0;
         if (told < 20)
@@ -4074,7 +4069,7 @@ Target& SelfCopy(Target& t, ID3D12GraphicsCommandList* list, const D3D12_BOX* bo
         }
         AbTransition(list, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
         AbTransition(list, c, D3D12_RESOURCE_STATE_COPY_DEST);
-        g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyResource(c.ab.Get(), t.ab.Get());
+        CopyWhole(list, c.ab.Get(), t.ab.Get());
         AbTransition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
     c.w = t.w, c.h = t.h;
