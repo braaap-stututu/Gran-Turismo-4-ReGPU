@@ -65,6 +65,13 @@ them. With them the cabin gets a little light, a fifth of what `GT4_CABIN_LIGHT=
 "Wheel and dials" on the seat's page (`cockpit_dash`): both, the dials alone (with a real wheel before the screen), or none:
 then the cabin is black, as GT4 draws it.
 
+## Convertibles
+
+GT4 has an open body, with its whole interior and a driver, for 77 cars (`car/open/` beside `car/lod/`), and races them in it
+with two cars on the track at most: the PS2 had no memory for more. `roofs_down` (gt4.ini; "Convertibles" among the
+Enhancements) has them open in any field, opponents too (`func_003B5358`). The cockpit view then shows the car's own
+dashboard. A few soft tops have a closed body only (the 1998 SLs, the Opel Speedster, the Eclipse Spyder) and stay closed.
+
 ## Looking back
 
 L1 / C turns the view round, as in the bumper view, and likewise without the car: from the seat there would be little but
