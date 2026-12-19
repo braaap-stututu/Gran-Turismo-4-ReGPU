@@ -12,6 +12,7 @@
 #include "hal/gif.h"
 #include "hal/kernel.h"
 #include "host/log.h"
+#include "host/settings.h"
 #include "native/shape_decode.h"
 
 namespace hal { void GifShape(const native::ShapeDraw& s); } // src/hal/gif.cpp
@@ -158,13 +159,12 @@ bool OneColour(const uint8_t* mem, const ShapeCall& c)
 struct Count { uint32_t taken = 0, left = 0, unseen = 0, flat = 0; } g_n;
 
 // its box on the screen from the mesh's corners; false: wholly outside the view volume (nothing to draw)
-bool Box(const ShapeCall& c, const Mesh& m, ShapeDraw& s)
+bool Box(const ShapeCall& c, const Mesh& m, ShapeDraw& s, bool& behind)
 {
     __m128 r[4];
     for (int i = 0; i < 4; i++)
         r[i] = _mm_load_ps(c.k[i]);
     uint32_t out = 0x3F;
-    bool behind = false;
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
     s.z = s.q = 0;
     for (int n = 0; n < 8; n++)
@@ -267,6 +267,14 @@ bool TryShape(uint8_t* mem, hal::Vu1& vu, uint32_t entry)
             Log("native: mesh ring busy, keeping queued draws and running this shape on VU1");
         return g_n.left++, false;
     }
+    ShapeDraw s;
+    bool behind = false;
+    const bool visible = mesh && Box(c, *mesh, s, behind);
+    // VU1 clips before calculating fog for the new vertices. A vertex at
+    // or behind the eye has no usable projected fog value for interpolation
+    // on the GPU. Fall back before emitting any registers or GIF commands.
+    if (visible && behind && c.clips && (prim & 32) && GetSettings().profile != Profile::Enhanced)
+        return g_n.left++, false;
     if (c.loads)
     {
         memcpy(&vu.vf[28], c.k[0], 64);
@@ -277,9 +285,8 @@ bool TryShape(uint8_t* mem, hal::Vu1& vu, uint32_t entry)
     g_n.taken++;
     if (c.nothing)
         return g_n.unseen++, true;
-    ShapeDraw s;
     const Mesh& m = *mesh;
-    if (Box(c, m, s))
+    if (visible)
     {
         memcpy(s.k, c.k, 7 * 16), memcpy(s.k + 7, c.k + 8, sizeof s.k - 7 * 16);
         s.mix = c.mix; // retain the VU clipping limits in k[6]

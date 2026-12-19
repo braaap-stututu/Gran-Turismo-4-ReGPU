@@ -22,7 +22,8 @@ def capture(args, name, exe, native):
     if name == "candidate" and args.replay_at:
         env["GT4_COMMAND_REPLAY"] = str(args.replay_at)
     instance = GT4Instance.launch(exe=exe, disc=args.disc, direct_race={"course": args.track, "skip_countdown": True}, autodrive=True,
-                                  clock_seed=42, physics_hz=60, extra_env=env, profile=args.profile)
+                                  clock_seed=42, physics_hz=60, extra_env=env, profile=args.profile,
+                                  width=args.size[0], height=args.size[1])
     try:
         game = instance.client
         game.wait_for_race()
@@ -65,6 +66,7 @@ def main():
     parser.add_argument("--disc", type=Path)
     parser.add_argument("--track", default="tsukuba")
     parser.add_argument("--profile", choices=["original", "original_hd"], help="use the profile's timing and graphics defaults")
+    parser.add_argument("--size", type=int, nargs=2, default=[640, 480], metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("--steps", type=int, nargs="+", default=[180, 181, 360])
     parser.add_argument("--baseline", type=Path, help="compare two native builds instead of CPU and native")
     parser.add_argument("--replay-at", type=int, help="require an exact GPU replay of the Nth eligible native picture")
@@ -72,6 +74,8 @@ def main():
     parser.add_argument("--tolerance", type=int, default=0)
     parser.add_argument("--fraction", type=float, default=0)
     args = parser.parse_args()
+    if not (320 <= args.size[0] <= 16384 and 240 <= args.size[1] <= 16384):
+        parser.error("size must be between 320x240 and 16384x16384")
     if args.replay_at is not None and args.replay_at < 1:
         parser.error("--replay-at must be positive")
     args.out.mkdir(parents=True)
