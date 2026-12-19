@@ -100,6 +100,18 @@ struct GsPrim
         default: return darken ? Op::Composite : Op::Draw;
         }
     }
+    uint32_t Destination() const { return uint32_t(frame & 0x1FF) * 32; }
+    // Explicit texture inputs, including transfers with PRIM.TME clear.
+    // The host can keep a depth and a colour target at the same GS address.
+    bool ReadsTarget(uint32_t blocks, bool includeDepth = true) const
+    {
+        if (type == kDeadPrim) return false;
+        if (IsLocalCopy()) return (tex0 & 0x3FFF) == blocks;
+        if (memIdxFbp == int(blocks) || memClutFbp == int(blocks) ||
+            (darken && composite.scene == int(blocks)))
+            return true;
+        return fbTex == int(blocks) && (includeDepth || ((tex0 >> 20) & 0x30) != 0x30);
+    }
     void Remap(int textureBase, uint32_t shapeBase)
     {
         if (tex >= 0) tex += textureBase;

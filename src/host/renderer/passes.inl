@@ -68,7 +68,6 @@ void DropDead(hal::GsFrame& f)
     const auto fbpOf = [](const hal::GsPrim& p) { return uint32_t(p.frame & 0x1FF) * 32; };
     const auto zbpOf = [](const hal::GsPrim& p) { return uint32_t(p.zbuf & 0x1FF) * 32; };
     const auto usesZ = [](const hal::GsPrim& p) { return ((p.test >> 16) & 1) && (((p.test >> 17) & 3) != 1 || !((p.zbuf >> 32) & 1)); };
-    const auto reads = [](const hal::GsPrim& p, uint32_t b) { return uint32_t(p.fbTex) == b || uint32_t(p.memIdxFbp) == b || uint32_t(p.memClutFbp) == b; };
     const auto zFormat = [](const hal::GsPrim& p) { return ((p.frame >> 24) & 0x30) == 0x30; };
     static std::vector<uint8_t> dead;
     size_t dropped = 0;
@@ -88,7 +87,7 @@ void DropDead(hal::GsFrame& f)
         const uint32_t to = fbpOf(p);
         bool used = false;
         for (size_t k = e; k < v.size() && !used; k++)
-            used = (dead.size() != v.size() || !dead[k]) && (reads(v[k], to) || (usesZ(v[k]) && zbpOf(v[k]) == to) || (fbpOf(v[k]) == to && !zFormat(v[k]) && ((v[k].prim >> 6) & 1)));
+            used = (dead.size() != v.size() || !dead[k]) && (v[k].ReadsTarget(to) || (usesZ(v[k]) && zbpOf(v[k]) == to) || (fbpOf(v[k]) == to && !zFormat(v[k]) && ((v[k].prim >> 6) & 1)));
         if (!used)
         {
             if (dead.size() != v.size())
@@ -116,7 +115,7 @@ void DropDead(hal::GsFrame& f)
         for (size_t k = fill; k < v.size(); k++)
         {
             // (a Z buffer at the same place is another texture here: GT4 keeps its depths in the display buffer not being drawn)
-            const bool read = reads(v[k], to) && ((v[k].tex0 >> 20) & 0x30) != 0x30;
+            const bool read = v[k].ReadsTarget(to, false);
             if (!read && fbpOf(v[k]) != to)
                 continue;
             if (read || (usesZ(v[k]) && !((v[k].zbuf >> 32) & 1)) || v[k].type != 6)
@@ -189,12 +188,17 @@ void FoldScene(hal::GsFrame& f)
     while (gEnd < v.size() && v[gEnd].type == 6 && v[gEnd].darken && v[gEnd].composite == v[g].composite && v[gEnd].frame == v[g].frame)
         gEnd++;
     size_t c = gEnd;
-    const auto reads = [](const hal::GsPrim& p, uint32_t b) { return (((p.prim >> 4) & 1) && uint32_t(p.fbTex) == b && ((p.tex0 >> 20) & 0x30) != 0x30) || uint32_t(p.memIdxFbp) == b || uint32_t(p.memClutFbp) == b; };
-    while (c < v.size() && (v[c].type == kDeadPrim || (!reads(v[c], scene) && fbpOf(v[c]) != scene)))
+    while (c < v.size() && (v[c].type == kDeadPrim || (!v[c].ReadsTarget(scene, false) && fbpOf(v[c]) != scene)))
         c++;
     if (c == v.size() || v[c].type != 6 || uint32_t(v[c].fbTex) != scene || v[c].memPal < 0 || ((v[c].prim >> 5) & 3) || (v[c].test & 0x4001) || !((v[c].zbuf >> 32) & 1) || ((v[c].tex0 >> 35) & 3) != 0 ||
         ((v[c].frame >> 24) & 0xF) != 1 || (v[c].frame >> 32) || fbpOf(v[c]) == scene)
         return no(1, c);
+    // Moving glare to the final copy must preserve its source. A local
+    // transfer or an intervening render can replace it before the copy.
+    for (size_t j = g; j < gEnd; ++j)
+        for (size_t k = gEnd; k < c; ++k)
+            if (v[k].type != kDeadPrim && v[j].ReadsTarget(v[k].Destination()))
+                return no(6, k);
     size_t cEnd = c;
     float box[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, area = 0;
     for (; cEnd < v.size() && v[cEnd].type == 6 && v[cEnd].frame == v[c].frame && uint32_t(v[cEnd].fbTex) == scene && v[cEnd].memPal == v[c].memPal && v[cEnd].prim == v[c].prim; cEnd++)
@@ -217,7 +221,7 @@ void FoldScene(hal::GsFrame& f)
         area += (p.v[1].x - p.v[0].x) * (p.v[1].y - p.v[0].y);
     }
     for (size_t k = cEnd; k < v.size(); k++) // (the scene read again, or drawn on)
-        if (v[k].type != kDeadPrim && (reads(v[k], scene) || fbpOf(v[k]) == scene))
+        if (v[k].type != kDeadPrim && (v[k].ReadsTarget(scene, false) || fbpOf(v[k]) == scene))
             return no(3, c);
     const uint32_t display = fbpOf(v[c]);
     for (const hal::GsPrim& p : v)
@@ -305,10 +309,10 @@ size_t FoldCurves(hal::GsFrame& f, size_t at, size_t tiles, size_t nIn, size_t n
     const auto readLater = [&] { // the tiles' buffer, after them
         for (size_t k = end; k < v.size(); k++)
         {
-            if (uint32_t(v[k].frame & 0x1FF) * 32 == buffer && v[k].type == 6 && v[k].fbTex < 0)
-                break;
-            if (v[k].fbTex == int(buffer) || v[k].memIdxFbp == int(buffer) || v[k].memClutFbp == int(buffer))
+            if (v[k].ReadsTarget(buffer))
                 return true;
+            if (v[k].Destination() == buffer && v[k].type == 6 && v[k].fbTex < 0)
+                break;
         }
         return false;
     };

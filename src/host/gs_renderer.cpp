@@ -5580,6 +5580,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             }
             if (p0.IsLocalCopy())
             {
+                g_depthFirst.Close();
                 RunLocalCopy(p0, list);
                 segEnd = ++i; // (the next draws' extent from them)
                 continue;
@@ -5638,10 +5639,10 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             }
             if (g_depthFirst.open) // (does this run end what the depths went first for?)
             {
-                const bool tex = (p0.prim >> 4) & 1, z = (p0.test >> 16) & 1, zw = z && !((p0.zbuf >> 32) & 1);
+                const bool z = (p0.test >> 16) & 1, zw = z && !((p0.zbuf >> 32) & 1);
                 const uint32_t zt = z ? uint32_t(p0.test >> 17) & 3 : 1, zb = uint32_t(p0.zbuf & 0x1FF);
                 const int w = int(g_depthFirst.fbp), zf = int(g_depthFirst.zbp * 32);
-                if ((tex && (p0.fbTex == w || p0.fbTex == zf || (p0.Mem() && (p0.memIdxFbp == w || p0.memClutFbp == w)))) || (fbp == uint32_t(w) && p0.darken) ||
+                if (p0.ReadsTarget(w) || p0.ReadsTarget(zf) || (fbp == uint32_t(w) && p0.darken) ||
                     (zb == g_depthFirst.zbp && ((zw && zt <= 1) || (fbp != uint32_t(w) && z && (zw || zt > 1)))) || fbp == uint32_t(zf))
                     g_depthFirst.Close();
             }
