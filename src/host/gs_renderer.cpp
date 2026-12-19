@@ -6191,6 +6191,42 @@ void LiveryBodies(const hal::GsFrame& f)
         for (int c = 0; c < 3; c++)
             g_liveryBoxes.push_back((b.hi[c] - b.lo[c]) * 0.5f);
         g_liveryBoxes.push_back(b.metre);
+        // (worked out once for a car at each of its levels of detail, known by its shapes' meshes, textures and lighting: it
+        // took a tenth of a millisecond a car each picture)
+        struct Sorted { std::vector<std::pair<uint8_t, float>> shapes; float box; };
+        static std::unordered_map<uint64_t, Sorted> sorted;
+        uint64_t look = 14695981039346656037ull;
+        {
+            const auto mix = [&](uint64_t v) { look = (look ^ v) * 1099511628211ull, look ^= look >> 29; };
+            mix(b.run.size());
+            for (const size_t k : b.run)
+            {
+                const hal::GsPrim& p = f.prims[k];
+                const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+                const bool textured = ((p.prim >> 4) & 1) && p.tex >= 0 && size_t(p.tex) < f.textures.size() && f.textures[size_t(p.tex)];
+                mix(textured ? f.textures[size_t(p.tex)]->hash : 0), mix(uint64_t(sd.mesh) << 32 | uint32_t(sd.index));
+                mix(uint64_t(sd.indices) << 32 | uint32_t(sd.verts) << 16 | uint32_t(sd.light) << 8 | uint32_t(p.prim & 0x50) | uint32_t(sd.pre & 15));
+                if (sd.verts)
+                    for (const uint32_t n : { 0u, std::min<uint32_t>(sd.verts, 128) - 1 })
+                    {
+                        float at[4] = {};
+                        ShapePoint(sd, n, at);
+                        uint64_t bits[2];
+                        memcpy(bits, at, 16), mix(bits[0]), mix(bits[1]);
+                    }
+            }
+        }
+        static const bool tests = getenv("GT4_LIVERY_WHY") || getenv("GT4_LIVERY_DUMP");
+        if (const auto known = sorted.find(look); known != sorted.end() && known->second.shapes.size() == b.run.size() && !tests)
+        {
+            g_liveryBoxes[size_t(slot) * 8 + 3] = float(id) + known->second.box;
+            for (size_t k = 0; k < b.run.size(); k++)
+            {
+                const size_t shape = f.prims[b.run[k]].v[2].rgba;
+                g_liveryBody[shape] = slot, g_liveryClass[shape] = known->second.shapes[k].first, g_liveryPaint[shape] = known->second.shapes[k].second;
+            }
+            continue;
+        }
         // What each shape is. Glass is blended; GT4 draws its reflection layer over the paint (and over shiny lights and
         // chrome), and lights the paint its own way (the shape's light number: on most cars not the lamps', the chrome's or
         // the floor's). Body panels: lit the way most of the reflective surface is, under the reflection layer, and large
@@ -6399,6 +6435,13 @@ void LiveryBodies(const hal::GsFrame& f)
         // Body parts drawn with the windows (pillars, a window's surround, a closed car's roof panel): see-through shapes
         // whose solid texels are smooth and of the main colour, next to a window's black edge; or large and smooth. Their
         // solid texels are paint, the rest glass (kind 5). A lamp has neither (busy, or no black in it).
+        // (a soft top: the largest piece at the top of the car that GT4's reflection does not run over; what is of its colour
+        // and not of the paint's, as the cloth round its rear window, goes with it)
+        const Seen* top = nullptr;
+        for (const Seen& s : seen)
+            if (s.cls == 1 && s.height > 0.85f && s.area > 0.3f && s.shared * 2 < s.verts && s.look.rgb[0] >= 0 && peak(s.look) > 0.1f && (!top || s.area > top->area))
+                top = &s;
+        const auto cloth = [&](const TexLook& l) { return top && main && alike(l, top->look, 0.05f) && !alike(l, *main, 0.05f); };
         std::unordered_map<uint64_t, float> glassArea;
         for (size_t i = 0; i < seen.size(); i++)
             if (seen[i].cls == 2 && lightOf(i) == paintLight)
@@ -6410,6 +6453,8 @@ void LiveryBodies(const hal::GsFrame& f)
             TexLook solid;
             for (int k = 0; k < 3; k++)
                 solid.rgb[k] = l.solidRgb[k];
+            if (cloth(solid))
+                return false;
             // (a roof or a pillar of another colour: smooth, at a window's black edge, and longer than any lamp)
             if (s.size > 0.8f && l.black >= 0.05f && l.solid >= 0.08f && l.solidBusy < 0.06f && (deep(solid) || peak(solid) > 0.6f * peak(*main)) &&
                 (peak(*main) > 0.12f || alike(solid, *main, 0.06f))) // (a near-black car: its soft top is as dark)
@@ -6507,6 +6552,10 @@ void LiveryBodies(const hal::GsFrame& f)
             if (s.lo[2] > 0.88f * length || s.hi[2] > 0.88f * length)
                 if ((s.size > 0.8f && s.mid > 0.3f) || (s.look.vivid < 0.1f && s.look.solid > 0.5f))
                     return false;
+            // (nor a solid piece drawn again see-through: a soft top)
+            for (const Seen& o : seen)
+                if (o.cls == 1 && o.look.hash == s.look.hash && o.verts == s.verts && std::fabs(o.area - s.area) < 0.01f * s.area)
+                    return false;
             return !onWindow(i);
         };
         float stickers = 0;
@@ -6523,7 +6572,7 @@ void LiveryBodies(const hal::GsFrame& f)
             else if (s.cls == 2 && lightOf(i) != 0 && pillar(s, lightOf(i) == paintLight))
                 s.cls = 5;
             if (s.candidate)
-                s.cls = !s.mirror && !panel(s) ? 1 : whole(s) ? 0 : 7;
+                s.cls = (!s.mirror && !panel(s)) || (!whole(s) && cloth(s.look)) ? 1 : whole(s) ? 0 : 7;
             if (s.cls == 1 && !s.window && lightOf(i) != 0 && whole(s))
             {
                 if (blackPaint(s) && s.gloss >= (frame(s) ? 0.6f : 0.0f))
@@ -6557,6 +6606,12 @@ void LiveryBodies(const hal::GsFrame& f)
                         s.shared, s.cls, int(s.candidate), s.look.busy, s.look.rgb[0], s.look.rgb[1], s.look.rgb[2], s.area, s.size, (unsigned long long)s.look.hash, s.look.solid, s.look.black, s.look.solidRgb[0], s.look.solidRgb[1], s.look.solidRgb[2], s.look.solidBusy, s.height, s.gloss, s.behind, s.look.vivid, s.look.vividRgb[0], s.look.vividRgb[1], s.look.vividRgb[2], s.look.vividBusy);
             }
         }
+        if (sorted.size() > 512)
+            sorted.clear();
+        Sorted& keep = sorted[look];
+        keep.box = g_liveryBoxes[size_t(slot) * 8 + 3] - float(id), keep.shapes.clear();
+        for (const size_t k : b.run)
+            keep.shapes.push_back({ g_liveryClass[f.prims[k].v[2].rgba], g_liveryPaint[f.prims[k].v[2].rgba] });
     }
     // the player's headlights in the colour painted on them: the front fifth of the body's box on the picture (with room
     // round it), and in it the additive flare sprites' middles and GT4's lamp glows (tint shapes outside any body)
