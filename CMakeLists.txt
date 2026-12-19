@@ -45,10 +45,21 @@ FetchContent_Declare(libchdr
     URL_HASH SHA256=e4978b4701cba7e429789c8db51af32c8b0032f85f51c140def49556eafd867d)
 FetchContent_MakeAvailable(libchdr)
 
-# src/native/shape_math.inl as text too, for the vertex shader (src/host/gs_renderer.cpp)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/native/shape_math.inl")
+# Embed the GS shader with the same lighting code the CPU checker uses.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/src/host/renderer/gs.hlsl" "${CMAKE_SOURCE_DIR}/src/native/shape_math.inl")
+file(READ "${CMAKE_SOURCE_DIR}/src/host/renderer/gs.hlsl" GT4_SHADER)
 file(READ "${CMAKE_SOURCE_DIR}/src/native/shape_math.inl" GT4_SHAPE_MATH)
-file(WRITE "${CMAKE_BINARY_DIR}/gen/shape_math_text.h" "R\"SH(${GT4_SHAPE_MATH})SH\"\n")
+string(REPLACE [=[#include "native/shape_math.inl"]=] "${GT4_SHAPE_MATH}" GT4_SHADER "${GT4_SHADER}")
+# Keep each literal below MSVC's 16 KiB limit.
+string(LENGTH "${GT4_SHADER}" GT4_SHADER_LENGTH)
+math(EXPR GT4_SHADER_LAST "${GT4_SHADER_LENGTH} - 1")
+set(GT4_SHADER_HEADER "")
+foreach(OFFSET RANGE 0 ${GT4_SHADER_LAST} 12000)
+    string(SUBSTRING "${GT4_SHADER}" ${OFFSET} 12000 CHUNK)
+    string(APPEND GT4_SHADER_HEADER "R\"GS(${CHUNK})GS\"\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/gen/gs_shader_text.h" CONTENT "${GT4_SHADER_HEADER}" @ONLY)
 include_directories("${CMAKE_BINARY_DIR}/gen")
 file(GLOB_RECURSE GT4_SOURCES CONFIGURE_DEPENDS src/native/*.cpp src/native/*.h src/host/*.cpp src/host/*.h src/disc/*.cpp src/disc/*.h src/hal/*.cpp src/hal/*.h src/main.cpp)
 # The game code (docs/GAME-BUILD.md): tools/port_link.py writes build/game/gt4game.lib and the
