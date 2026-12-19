@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -143,14 +144,9 @@ float Settings::ProjectionAspect(uint32_t outW, uint32_t outH) const
     return h ? float(w) / float(h) : 4.0f / 3.0f;
 }
 
-void LoadSettings(const std::filesystem::path& ini)
+static SettingsProfile ReadProfile(std::istream& in, SettingsProfile::Keys* entries = nullptr)
 {
-    g_iniPath = ini;
-    std::ifstream in(ini);
-    if (!in)
-        Log("settings: %s not found, using defaults", ini.string().c_str());
     SettingsProfile profile;
-    std::vector<std::pair<std::string, std::string>> entries;
     std::string line;
     while (std::getline(in, line))
     {
@@ -162,8 +158,20 @@ void LoadSettings(const std::filesystem::path& ini)
         std::string key = Trim(line.substr(0, eq)), value = Trim(line.substr(eq + 1));
         std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return char(std::tolower(c)); });
         profile.Note(key, value);
-        entries.emplace_back(std::move(key), std::move(value));
+        if (entries)
+            entries->emplace_back(std::move(key), std::move(value));
     }
+    return profile;
+}
+
+void LoadSettings(const std::filesystem::path& ini)
+{
+    g_iniPath = ini;
+    std::ifstream in(ini);
+    if (!in)
+        Log("settings: %s not found, using defaults", ini.string().c_str());
+    SettingsProfile::Keys entries;
+    const auto profile = ReadProfile(in, &entries);
     Settings& s = g_settings;
     s = profile.Defaults();
     Log("settings: profile %s%s", ProfileName(s.profile), profile.Legacy() ? " (legacy settings)" : "");
@@ -369,17 +377,9 @@ static bool SaveKeys(std::vector<std::pair<std::string, std::string>> want, cons
         }
         CloseHandle(f);
     }
-    // A partial save (even just F6) must not change the defaults on restart.
-    // Settle all the old migrations together when advancing the file version.
-    const auto settle = [&](const char* key, std::string value) {
-        if (std::none_of(want.begin(), want.end(), [&](const auto& kv) { return kv.first == key; }))
-            want.emplace_back(key, std::move(value));
-    };
-    settle("profile", ProfileName(g_settings.profile));
-    settle("settings_version", "4");
-    settle("physics_hz", std::to_string(g_settings.physicsHz));
-    settle("frame_interpolation", g_settings.frameInterpolation ? "true" : "false");
-    settle("sound_filter", g_settings.clearSound ? "clear" : "ps2");
+    // Respect launcher changes made since the game started.
+    std::istringstream current(text);
+    ReadProfile(current).PrepareSave(want, g_settings);
     std::vector<bool> done(want.size(), false);
     std::string out;
     const bool crlf = text.find("\r\n") != std::string::npos || text.empty();

@@ -1,6 +1,8 @@
 #pragma once
 #include "settings.h"
 #include <cstdlib>
+#include <utility>
+#include <vector>
 
 // Files predating profiles can rely on omitted settings as well as explicit
 // ones. A disc or memory-card path alone can be written before the first run.
@@ -38,6 +40,31 @@ struct SettingsProfile
             s.clearSound = s.triggerEffects = s.lookCamera = s.showroomRotate = s.chase.inCycle = true;
         }
         return s;
+    }
+    using Keys = std::vector<std::pair<std::string, std::string>>;
+    void PrepareSave(Keys& want, const Settings& s) const
+    {
+        // Partial saves must not turn inherited defaults into explicit overrides.
+        // Version 3 already has the desired legacy defaults without any migration.
+        if (Explicit() || version >= 3)
+            return;
+        const auto settle = [&](const char* key, std::string value) {
+            for (const auto& entry : want)
+                if (entry.first == key)
+                    return;
+            want.emplace_back(key, std::move(value));
+        };
+        // A disc-only file would look like a legacy installation after its first edit.
+        settle("settings_version", "4");
+        if (!Legacy())
+            return;
+        settle("profile", "enhanced");
+        if (version < 2)
+        {
+            settle("physics_hz", std::to_string(s.physicsHz));
+            settle("frame_interpolation", s.frameInterpolation ? "true" : "false");
+        }
+        settle("sound_filter", s.clearSound ? "clear" : "ps2");
     }
     void Migrate(Settings& s) const
     {
