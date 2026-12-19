@@ -393,6 +393,7 @@ public sealed class Bridge
             },
             options = new
             {
+                profiles = new[] { "original", "original_hd", "enhanced" }.Select(GameSettings.ProfilePatch),
                 resolutions,
                 aspects = Options.Aspects.Select(x => new { value = x.Value, name = x.Name }),
                 fps = Options.Fps,

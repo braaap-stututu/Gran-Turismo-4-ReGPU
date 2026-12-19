@@ -196,6 +196,11 @@ function render() {
   $("launch").textContent = c.running ? "Running" : "Play"
 
   // graphics page
+  const names = { original: "Original (1×)", original_hd: "Original HD", enhanced: "Enhanced" }
+  const choices = o.profiles.map(p => ({ value: p.profile, name: names[p.profile] }))
+  const match = o.profiles.find(p => Object.entries(p).every(([key, value]) => set[key] === value))
+  if (!match) choices.unshift({ value: "", name: "Custom" })
+  fill($("profile"), choices, match?.profile ?? "")
   fill($("resolution"), o.resolutions.map((r) => ({ value: r, name: res(r) })), set.resolution)
   $("resolution").disabled = set.fullscreen
   for (const b of $("display").children) b.classList.toggle("on", (b.dataset.full === "1") === set.fullscreen)
@@ -212,7 +217,7 @@ function render() {
   fill($("startType"), o.startTypes, set.startType)
   fill($("drivingAids"), o.drivingAids, set.drivingAids)
   if (!o.fps.includes(set.maxFps)) { const x = el("option", "", fpsName(set.maxFps)); x.value = String(set.maxFps); $("maxFps").append(x); $("maxFps").value = String(set.maxFps) }
-  for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry", "discordStatus"]) $(k).classList.toggle("on", !!set[k])
+  for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "lookCamera", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry", "discordStatus"]) $(k).classList.toggle("on", !!set[k])
   fill($("telemetryFormat"), [{ value: "fm7", name: "Forza Motorsport 7" }, { value: "horizon", name: "Forza Horizon 4 / 5" }], set.telemetryFormat)
   if (document.activeElement !== $("telemetryTarget")) $("telemetryTarget").value = set.telemetryTarget
   for (const id of ["telemetryFormat-field", "telemetryTarget-field"]) $(id).classList.toggle("off", !set.telemetry)
@@ -345,6 +350,10 @@ function change(patch) {
   // put the old value back, as the FM2 launcher found on Linux)
   saveTimer = setTimeout(() => guarded(async () => { try { state = await call("save", state.settings); render() } finally { saveTimer = 0 } }), 250)
 }
+$("profile").onchange = (e) => {
+  const preset = state.options.profiles.find(p => p.profile === e.target.value)
+  if (preset) change(preset)
+}
 $("resolution").onchange = (e) => change({ resolution: e.target.value })
 $("aspect").onchange = (e) => change({ aspect: e.target.value })
 $("renderScale").onchange = (e) => change({ renderScale: +e.target.value })
@@ -362,7 +371,7 @@ $("stickDeadzones").onclick = () => {
 }
 for (const k of ["stickDeadzoneLeft", "stickDeadzoneRight"]) $(k).oninput = (e) => change({ [k]: +e.target.value })
 $("display").onclick = (e) => { const b = e.target.closest("button"); if (b) change({ fullscreen: b.dataset.full === "1" }) }
-for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry", "discordStatus"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
+for (const k of ["vsync", "frameInterpolation", "clarity", "texturePacks", "deflicker", "sharpUi", "clearSound", "triggerEffects", "lookCamera", "showroomRotate", "gt3Camera", "chaseCamera", "skipMissionWait", "ultrawide", "ffbInvert", "tonemap", "hdr", "ssLighting", "ssShadows", "rtShadows", "oldRenderer", "game32", "telemetry", "discordStatus"]) $(k).onclick = () => change({ [k]: !state.settings[k] })
 $("telemetryFormat").onchange = (e) => change({ telemetryFormat: e.target.value })
 $("telemetryTarget").onchange = (e) => change({ telemetryTarget: e.target.value })
 $("ssLightingStrength").oninput = (e) => change({ ssLightingStrength: +e.target.value })

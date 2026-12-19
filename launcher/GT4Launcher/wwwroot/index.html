@@ -114,6 +114,10 @@
   <main class="page grid3" id="page-graphics" hidden>
     <section class="panel">
       <div class="panel-head"><h2>Display</h2></div>
+      <label class="field" data-tip="Applies graphics, physics, camera, controller effects and sound settings. Original uses 1× sampling. Original HD uses the window resolution. Enhanced uses widescreen and 360 Hz physics.">
+        <span>Game preset</span>
+        <select id="profile"></select>
+      </label>
       <label class="field" data-tip="The window's size. Your display's own modes from 1280x720 up. Fullscreen always uses the display's own size.">
         <span>Resolution</span>
         <select id="resolution"></select>
@@ -464,6 +468,10 @@
         <div class="toggle-row" data-tip="For a DualSense: the brake trigger stiffens with speed and throbs as the ABS works, and the throttle trigger buzzes as the driven wheels slip. Set the brake and the throttle to L2 and R2 in GT4's own controller options to feel it. GT4's Vibration option turns this off too. Not in Spec II yet.">
           <div><div class="toggle-title">Trigger effects</div><div class="toggle-sub">A DualSense's brake and throttle, in races</div></div>
           <button class="switch" id="triggerEffects" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="Switch off to use GT4's right-stick throttle and brake controls.">
+          <div><div class="toggle-title">Look around</div><div class="toggle-sub">Use the right stick for the race camera</div></div>
+          <button class="switch" id="lookCamera" role="switch"></button>
         </div>
         <div class="toggle-row" data-tip="Push the right stick left or right to turn the car on show in the dealerships, your garage and Arcade's car selection. Click the stick to zoom in, and again to zoom out. Two seconds after you let go, the car starts turning by itself again. Off: the car only turns by itself, as on the PS2. Takes effect the next time the game starts; in GT4 you can also switch it on the game's own Options screen (ReGPU, Enhancements). Not in Spec II yet.">
           <div><div class="toggle-title">Turn showroom cars</div><div class="toggle-sub">With the right stick; click it to zoom</div></div>

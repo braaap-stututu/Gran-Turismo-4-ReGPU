@@ -73,26 +73,32 @@ public static class Paths
 public sealed class GameSettings
 {
     // The game's defaults (src/host/settings.h) when a key isn't in the file.
+    public string Profile { get; set; } = "original_hd";
+    public bool LookCamera { get; set; }
+    public bool NativeLines { get; set; } = true;
+    public bool SharpTextures { get; set; }
+    public int Msaa { get; set; }
+    public double SceneLines { get; set; } = 1;
     public string Resolution { get; set; } = "1920x1080";
     public bool Fullscreen { get; set; }
     public bool Vsync { get; set; } = true;
     public int MaxFps { get; set; }
     public bool FrameInterpolation { get; set; }
     /// <summary>Race physics steps a second: 60 (the PS2's) or a multiple up to 960 (physics_hz, src/host/settings.h).</summary>
-    public int PhysicsHz { get; set; } = 360;
-    public string Aspect { get; set; } = "native";
+    public int PhysicsHz { get; set; } = 60;
+    public string Aspect { get; set; } = "4:3";
     public double RenderScale { get; set; } = 0; // (0: native, the window's own resolution, as the game takes it)
-    public bool Clarity { get; set; } = true;
+    public bool Clarity { get; set; }
     /// <summary>Graphics, Older renderer: races drawn as up to 0.7.3 (old_renderer; src/host/old_renderer.cpp).</summary>
     public bool OldRenderer { get; set; }
     /// <summary>Graphics, 32-bit game: start gt4pc-x86.exe, the 32-bit build beside the 64-bit one, instead (game_32bit;
     /// a fallback, Game.ExeFor).</summary>
     public bool Game32 { get; set; }
-    public bool TexturePacks { get; set; } = true;
+    public bool TexturePacks { get; set; }
     /// <summary>Graphics, Car detail: how far away race cars keep their detailed models (car_detail; src/host/settings.h).</summary>
-    public string CarDetail { get; set; } = "high";
-    public bool Ultrawide { get; set; } = true;
-    public bool Deflicker { get; set; }
+    public string CarDetail { get; set; } = "original";
+    public bool Ultrawide { get; set; }
+    public bool Deflicker { get; set; } = true;
     /// <summary>Graphics, GT7 tone mapping (tonemap, src/host/tonemap.h) and HDR10 out (hdr; hdr_peak: the display's peak in
     /// nits, 0 as Windows reports it; hdr_highlights: how far the brightest parts are pushed up).</summary>
     public bool Tonemap { get; set; }
@@ -112,17 +118,17 @@ public sealed class GameSettings
     /// <summary>Graphics, ray-traced car shadows (rt_shadows; DXR tier 1.1, else GT4's own).</summary>
     public bool RtShadows { get; set; }
     /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
-    public bool TriggerEffects { get; set; } = true;
+    public bool TriggerEffects { get; set; }
     /// <summary>Enhancements, Turn showroom cars: the right stick turns the car on show in the dealerships, the garage and Arcade (showroom_rotate).</summary>
-    public bool ShowroomRotate { get; set; } = true;
+    public bool ShowroomRotate { get; set; }
     /// <summary>Enhancements, Controller: the sticks' deadzones, % of their travel; -1 is each controller's usual one
     /// (stick_deadzone_left / _right = auto | 0..50).</summary>
     public double StickDeadzoneLeft { get; set; } = -1;
     public double StickDeadzoneRight { get; set; } = -1;
     /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
-    public bool ClearSound { get; set; } = true;
+    public bool ClearSound { get; set; }
     /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
-    public bool SharpUi { get; set; } = true;
+    public bool SharpUi { get; set; }
     /// <summary>The older upscaler, not on any page now (kept as the file has it): off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
     public string UiUpscale { get; set; } = "off";
     /// <summary>The upscaler's PC font, not on any page now: an installed font family or a font file; empty: the game's own lettering (uiFont).</summary>
@@ -131,7 +137,7 @@ public sealed class GameSettings
     public bool Gt3Camera { get; set; }
     /// <summary>Enhancements, Ultracam: the chase camera in the change-view cycle (chase_camera; its own settings,
     /// chase_*, are set in the game's race pause menu and kept as they are here).</summary>
-    public bool ChaseCamera { get; set; } = true;
+    public bool ChaseCamera { get; set; }
     /// <summary>Enhancements, Extended Grid: the cars on the grid in every race (grid_cars; 6 is GT4's own grid).</summary>
     public int GridCars { get; set; } = 6;
     /// <summary>Enhancements, Extended Grid: GT Mode events and championships run this many times their laps (lap_multiplier; 1 is GT4's own).</summary>
@@ -198,16 +204,50 @@ public sealed class GameSettings
     static string Axis(string v) => Options.WheelAxes.Contains(v) ? v : "";
     static string N(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
 
+    public static GameSettings ForProfile(string name) => name switch
+    {
+        "original" => new() { Profile = name, NativeLines = false, RenderScale = 1 },
+        "enhanced" => new()
+        {
+            Profile = name, PhysicsHz = 360, Aspect = "native", CarDetail = "high",
+            SharpUi = true, Ultrawide = true, TexturePacks = true, Clarity = true, Deflicker = false,
+            ClearSound = true, TriggerEffects = true, LookCamera = true, ShowroomRotate = true, ChaseCamera = true
+        },
+        _ => new()
+    };
+
+    // Only these properties are replaced when applying a preset. Leave display
+    // mode, bindings, wheel, saves, disc, race rules and connectivity alone.
+    public static object ProfilePatch(string name)
+    {
+        var s = ForProfile(name);
+        return new
+        {
+            s.Profile, s.PhysicsHz, s.FrameInterpolation, s.Aspect, s.RenderScale, s.NativeLines, s.SceneLines,
+            s.Clarity, s.SharpTextures, s.Msaa, s.TexturePacks, s.CarDetail, s.Ultrawide, s.Deflicker,
+            s.Tonemap, s.Hdr, s.SsLighting, s.PaintCoat, s.RtShadows, s.SharpUi, s.UiUpscale,
+            s.ClearSound, s.TriggerEffects, s.ShowroomRotate, s.LookCamera, s.Gt3Camera, s.ChaseCamera
+        };
+    }
+
     /// <summary>gt4.ini, or another game's (Spec II's, beside gt4pc-specii.exe).</summary>
     public static GameSettings Load(string? file = null)
     {
-        var s = new GameSettings();
+        var entries = Read(file ?? Paths.SettingsFile);
+        var profile = entries.LastOrDefault(k => k.Key == "profile").Value;
+        int.TryParse(entries.LastOrDefault(k => k.Key == "settings_version").Value, out var version);
+        bool legacy = profile is not ("original" or "original_hd" or "enhanced") && version < 4 &&
+            (version > 0 || entries.Any(k => k.Key is not ("disc" or "memory_card" or "settings_version" or "profile")));
+        var s = ForProfile(legacy ? "enhanced" : profile ?? "original_hd");
         string w = "1920", h = "1080";
-        int version = 0;
-        foreach (var (k, v) in Read(file ?? Paths.SettingsFile))
+        foreach (var (k, v) in entries)
             switch (k)
             {
-                case "settings_version": version = int.TryParse(v, out var sv) ? sv : 0; break;
+                case "look_camera": s.LookCamera = Bool(v); break;
+                case "native_lines": s.NativeLines = Bool(v); break;
+                case "sharp_textures": s.SharpTextures = Bool(v); break;
+                case "msaa": s.Msaa = int.TryParse(v, out var samples) ? Math.Clamp(samples, 0, 8) : 0; break;
+                case "scene_lines": s.SceneLines = Num(v, 1, 2, 1); break;
                 case "width": w = v; break;
                 case "height": h = v; break;
                 case "fullscreen": s.Fullscreen = Bool(v); break;
@@ -294,12 +334,12 @@ public sealed class GameSettings
             }
         // before settings_version 2 the defaults were 60 Hz physics with high frame rate races (written out
         // by the launcher): such a file takes the new defaults, 360 Hz and uncapped races (as the game does)
-        if (version < 2)
+        if (legacy && version < 2)
         {
             if (s.PhysicsHz == 60) s.PhysicsHz = 360;
             s.FrameInterpolation = false;
         }
-        if (version < 3) s.ClearSound = true; // before 3 the PS2's filter was the default, written out the same way
+        if (legacy && version < 3) s.ClearSound = true; // before 3 the PS2's filter was the default, written out the same way
         s.Resolution = $"{(int.TryParse(w, out var wi) ? Math.Max(320, wi) : 1920)}x{(int.TryParse(h, out var hi) ? Math.Max(240, hi) : 1080)}";
         return s;
     }
@@ -314,7 +354,13 @@ public sealed class GameSettings
         var disc = Disc.Contains('#') || Disc.Any(char.IsControl) ? null : Disc.Trim();
         var values = new List<(string Key, string Value)>
         {
-            ("settings_version", "3"),
+            ("settings_version", "4"),
+            ("profile", Profile is "original" or "enhanced" ? Profile : "original_hd"),
+            ("look_camera", B(LookCamera)),
+            ("native_lines", B(NativeLines)),
+            ("sharp_textures", B(SharpTextures)),
+            ("msaa", Math.Clamp(Msaa, 0, 8).ToString(CultureInfo.InvariantCulture)),
+            ("scene_lines", Math.Clamp(SceneLines, 1, 2).ToString(CultureInfo.InvariantCulture)),
             ("width", w.ToString(CultureInfo.InvariantCulture)),
             ("height", h.ToString(CultureInfo.InvariantCulture)),
             ("fullscreen", B(Fullscreen)),
