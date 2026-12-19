@@ -52,6 +52,7 @@
 #include "presenter.h"
 #include "settings.h"
 #include "shader_compiler.h"
+#include "renderer/lifetime.h"
 #include "ui_font.h"
 
 using Microsoft::WRL::ComPtr;
@@ -64,7 +65,8 @@ constexpr UINT kRtvs = 1024, kDsvs = 256; // render target and Z buffer views (t
 constexpr UINT kTargetW = 1024, kTargetH = 1024; // GS pixels covered by a frame buffer target
 constexpr UINT kMaxVertices = 1 << 20;
 constexpr UINT kFrames = 5; // (pictures recorded and on the GPU at once: three were one triple screen set)
-constexpr UINT kSrvs = 4096; // shader-visible descriptors: targets and cached textures
+constexpr UINT kSrvs = 4096; // normal descriptor budget for targets and cached textures
+constexpr UINT kSrvCapacity = kSrvs * 2; // burst space for frames whose views cannot retire yet
 constexpr UINT kConsts = 52; // the shader's cbuffer C, in 32-bit values
 constexpr UINT kUpRtvs = 16;  // UpscaledFor's render target views
 
@@ -2203,7 +2205,7 @@ bool Init()
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.rtvHeap));
     hd = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kUpRtvs };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.upRtvHeap));
-    hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvs, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
+    hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCapacity, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.srvHeap));
     hd = { D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvs };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.dsvHeap));
@@ -2311,102 +2313,7 @@ bool NativeNow()
     return g_native.h && (!turn || (int(hal::GameSeconds()) & 1));
 }
 
-// Retired textures' resources are released on a thread of their own: thousands of them at once
-// took the renderer ~450 ms, which held the game past its VBLANKs.
-void ReleaseLater(std::vector<ComPtr<ID3D12Resource>>&& dead)
-{
-    static std::mutex m;
-    static std::condition_variable cv;
-    static std::vector<ComPtr<ID3D12Resource>> pile;
-    static const bool started = [] {
-        std::thread([] {
-            for (;;)
-            {
-                std::vector<ComPtr<ID3D12Resource>> mine;
-                {
-                    std::unique_lock lock(m);
-                    cv.wait(lock, [] { return !pile.empty(); });
-                    mine.swap(pile);
-                }
-                mine.clear();
-            }
-        }).detach();
-        return true;
-    }();
-    (void)started;
-    {
-        std::lock_guard lock(m);
-        for (auto& r : dead)
-            pile.push_back(std::move(r));
-    }
-    cv.notify_one();
-}
-
-// A descriptor slot. When the heap is full, textures no frame in flight can still read are
-// retired (their slots were handed out again by a plain wrap before, which overwrote live
-// textures' and targets' views: a long-cached CLUT then read some other texture).
-UINT AllocSrv()
-{
-    // (GT4_SRV_LIMIT=n, tests: a heap of n slots, so that it fills, and textures are retired, within a few minutes)
-    static const UINT limit = getenv("GT4_SRV_LIMIT") ? std::clamp(UINT(atoi(getenv("GT4_SRV_LIMIT"))), 256u, kSrvs) : kSrvs;
-    if (g_r.freeSrv.empty() && g_r.nextSrv < limit)
-        return g_r.nextSrv++;
-    if (g_r.freeSrv.empty())
-    {
-        std::vector<ComPtr<ID3D12Resource>> dead;
-        for (auto it = g_r.textures.begin(); it != g_r.textures.end();)
-            if (it->second.lastUse + kFrames < g_r.number)
-            {
-                if (!it->second.lastUse) // (never drawn with: one just being made, whoever made it still holding it)
-                {
-                    static int told = 0;
-                    if (told < 20)
-                        told++, Log("gs renderer: a texture retired before its first use (%llX): a bug", (unsigned long long)it->first);
-                }
-                g_r.freeSrv.push_back(it->second.srv);
-                dead.push_back(std::move(it->second.tex));
-                g_texBytes -= it->second.bytes;
-                it = g_r.textures.erase(it);
-            }
-            else
-                ++it;
-        ReleaseLater(std::move(dead));
-        Log("gs renderer: descriptor heap full, %zu textures retired, %zu kept", g_r.freeSrv.size(), g_r.textures.size());
-        if (g_r.freeSrv.empty())
-            Fatal("gs renderer: out of texture descriptors (%zu textures in use)", g_r.textures.size());
-    }
-    const UINT srv = g_r.freeSrv.back();
-    g_r.freeSrv.pop_back();
-    return srv;
-}
-
-// RTV and DSV slots: those of targets and Z buffers TrimTargets let go are used again (a view
-// is read when OMSetRenderTargets is recorded, so a slot is free at once). The heaps used to be
-// filled once over: at a high render scale with no trimming, a long session would run off the end.
-UINT AllocRtv()
-{
-    if (!g_r.freeRtv.empty())
-    {
-        const UINT i = g_r.freeRtv.back();
-        g_r.freeRtv.pop_back();
-        return i;
-    }
-    if (g_r.nextRtv >= kRtvs)
-        Fatal("gs renderer: out of render target views (%zu targets)", g_r.targets.size());
-    return g_r.nextRtv++;
-}
-UINT AllocDsv()
-{
-    if (!g_r.freeDsv.empty())
-    {
-        const UINT i = g_r.freeDsv.back();
-        g_r.freeDsv.pop_back();
-        return i;
-    }
-    if (g_r.nextDsv >= kDsvs)
-        Fatal("gs renderer: out of depth stencil views (%zu Z buffers)", g_r.depths.size());
-    return g_r.nextDsv++;
-}
+#include "renderer/descriptors.inl"
 
 void TransitionAt(ID3D12GraphicsCommandList* list, Target& t, D3D12_RESOURCE_STATES to, int line);
 #define GpuMark(target) PresenterGpuMark(uint32_t(__LINE__) << 16 | (uint32_t(target) & 0xFFFF))
@@ -4376,10 +4283,9 @@ UINT TextureFor(const hal::GsTexture& tx, ID3D12GraphicsCommandList* list)
     }
     const auto texT0 = std::chrono::steady_clock::now();
     struct TexTime { std::chrono::steady_clock::time_point t0; ~TexTime() { g_hitch.texMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } texTime{ texT0 };
-    Texture& t = g_r.textures[key];
+    Texture& t = ReserveTexture(key);
     g_hitch.textures++, g_hitch.uploadKb += tw * th * 4 / 1024;
     t.hash = hash;
-    t.lastUse = g_r.number;
     g_texAlphaMin = t.alphaMin = LeastAlpha(tx), g_texMips = t.mips = false, g_texCut = t.cutout = false;
     const auto ms = [](std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); };
     auto c0 = std::chrono::steady_clock::now();
@@ -4672,10 +4578,7 @@ UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12Gr
     if (!g_r.psoUpscale || !baseSrv || w > 8192 || h > 8192)
         return 0;
     static const bool tint = getenv("GT4_UI_UPSCALE_TINT") != nullptr;
-    Texture& t = g_r.textures[key]; // (an unordered_map: other elements stay where they are, iterators may not)
-    t.lastUse = g_r.number; // (now: AllocSrv below, with the heap full, retires every texture no picture in flight reads, and a
-                            // new one still at 0 was among them, its resource let go while this went on to use it: 0.8.0's
-                            // crashes at a race's end, with the UI upscale on)
+    Texture& t = ReserveTexture(key);
     // One of the same size that no picture in flight reads any more is drawn anew instead of a new one: HUD textures that
     // change all the time (Hong Kong's) made a new one at about 2 ms each, several a picture. GT4_UP_REUSE=0: never.
     static const bool reuse = !getenv("GT4_UP_REUSE") || atoi(getenv("GT4_UP_REUSE")) != 0;
@@ -4906,7 +4809,7 @@ void TrimTextures()
     static std::vector<std::pair<uint64_t, uint64_t>> order; // lastUse, key
     order.clear();
     for (const auto& [key, t] : g_r.textures)
-        if (t.lastUse + kFrames < g_r.number)
+        if (renderer::CanRetire(t.srv, t.lastUse, g_r.number, kFrames))
             order.push_back({ t.lastUse, key });
     std::sort(order.begin(), order.end());
     std::vector<ComPtr<ID3D12Resource>> dead;
@@ -5344,9 +5247,8 @@ void PrepareTextures(const hal::GsFrame& f, ID3D12GraphicsCommandList* list)
     });
     for (Job& j : jobs)
     {
-        Texture& t = g_r.textures[j.tx->hash];
+        Texture& t = ReserveTexture(j.tx->hash);
         t.hash = j.tx->hash;
-        t.lastUse = g_r.number;
         t.alphaMin = j.alphaMin, t.cutout = j.cutout;
         if (t.tex) // (there without mipmaps: pictures in flight read it and its view)
         {
