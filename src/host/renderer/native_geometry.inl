@@ -20,7 +20,7 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
         D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
         D3D12_RESOURCE_DESC rd{};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = native::kMeshRing + livery::kBytes; // (the decals' table and atlas after the meshes: livery.h)
+        rd.Width = native::kMeshRing + livery::kBytes + dash::kBytes; // (the decals' table and atlas after the meshes: livery.h; then the cockpit dashboard's)
         rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
         rd.SampleDesc.Count = 1;
         rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -73,6 +73,17 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
             to(D3D12_RESOURCE_STATE_COPY_DEST);
             g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, bytes);
         }
+    // the cockpit dashboard's meshes
+    static uint32_t dashMade = 0;
+    static std::vector<uint8_t> dashMeshes;
+    if (dash::Meshes(dashMeshes, dashMade))
+    {
+        uint8_t* at;
+        const auto [from, off] = RingAlloc(dashMeshes.size(), at);
+        memcpy(at, dashMeshes.data(), dashMeshes.size());
+        to(D3D12_RESOURCE_STATE_COPY_DEST);
+        g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + livery::kBytes, from, off, dashMeshes.size());
+    }
     // the paint faces painted on since the last picture (1 MB each)
     for (uint64_t dirty = livery::TakePaintDirty(); dirty; dirty &= dirty - 1)
     {
@@ -185,7 +196,7 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     }
     else if (inside) // (the cabin: its points and the eye in metres, how light it is)
     {
-        const float unit = s.pre >= 1 && s.pre <= 3 ? 1.0f / 4096.0f : 1.0f;
+        const float unit = s.pre >= 1 && s.pre <= 3 ? 1.0f / g_insideUnit : 1.0f;
         for (int i = 0; i < 4; i++)
             k[26][i] = i == 3 ? g_insideLight : 0.0f, k[27][i] = unit, k[28][i] = i == 3 ? float((s.light >= 1 && s.light <= 4) || (s.light >= 11 && s.light <= 13)) : i == 1 || g_insideSkip[index] == 2 ? g_insideEye[i] : -g_insideEye[i], k[29][i] = i == 3 && ((p.prim >> 6) & 1) ? 1.0f : 0.0f;
         k[29][0] = g_insideSkip[index] == 2 ? 1.0f : -1.0f; // (which way is ahead: -z, or turned)

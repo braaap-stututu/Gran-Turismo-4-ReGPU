@@ -123,6 +123,15 @@ float4 Texel(int2 tc) {
 #endif
 #endif
 }
+#ifdef LIVERY
+// How solid a point of a cut-out picture is (the cockpit's window frames): its alpha, or whether that passes the test. Read
+// plainly: Texel in the loops that ask for it took the compiler ten seconds
+float CutAlpha(int2 p, int2 turn, int4 cut, bool glass, float aref) {
+    p = clamp(p & turn, cut.xz, cut.yw);
+    const float a = tex.Load(int3(p, 0)).a;
+    return glass ? a : step(aref, floor(a * 128.0 + 0.5));
+}
+#endif
 // One GS texel of a render target bound whole: CLAMP within TW x TH, read at the GS pixel's first
 // target sample (m3.xy target samples per GS pixel)
 // A target texel's alpha from its alpha bytes (abi, m6.z 2) where the target holds 1.0 (0x80 and up):
@@ -387,7 +396,9 @@ float3 LiveryMetal(float3 rgb, float shade, float metal) {
     const float sheen = 0.38 + 0.42 * nv * nv + 0.3 * saturate(g_mN.y) + nl * (0.55 * pow(nh, 6.0) + 0.75 * pow(nh, 28.0));
     // (flakes no smaller than a pixel: further off, fewer and larger ones, fainter; two sizes blended as it changes)
     const float level = log2(max(g_mPixel * 1.1 / 0.0012, 1.0)), l0 = floor(level);
-    const float sparkle = lerp(LiveryFlakes(H, 0.0012 * exp2(l0)), LiveryFlakes(H, 0.0012 * exp2(l0 + 1.0)), level - l0) * exp2(-0.3 * level) * (0.25 + 0.75 * nl);
+    float two = 0.0;
+    [loop] for (int f = 0; f < 2; f++) two += LiveryFlakes(H, 0.0012 * exp2(l0 + float(f))) * (f ? level - l0 : 1.0 - level + l0); // (loops, here and over the faces: written out they took the compiler ten seconds)
+    const float sparkle = two * exp2(-0.3 * level) * (0.25 + 0.75 * nl);
     const float3 flash = lerp(rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 0.05), 1.0, 0.25);
     float3 m = rgb * shade * sheen + flash * shade * (sparkle * 1.25 * metal + 0.10 * nl * pow(nh, 40.0));
     // (a light colour, silver above all, is seen by its shades: kept from going white)
@@ -405,7 +416,7 @@ float LiveryMetalTexel(uint at, int2 p) {
 // blended where two meet. Its colour goes on c, how much of it covers there on cover, its gloss on gloss
 void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shade, float paintGloss, bool metallic, float keep, inout float3 c, inout float cover, inout float gloss, inout float3 sheen) {
     const uint base = kLivery + 4096u + 2048u * 2048u * 4u + (s * 15u + surf * 5u) * 512u * 512u * 4u;
-    [unroll] for (uint face = 0; face < 5; face++) {
+    [loop] for (uint face = 0; face < 5; face++) {
         const uint axis = face < 2u ? 0u : face == 2u ? 1u : 2u;
         const float sign = face == 0u || face == 4u ? -1.0 : 1.0;
         const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
@@ -681,15 +692,41 @@ PO ps(P i) {
         const bool glass = i.mp.w > 15.5 && i.mp.w < 16.5 && i.k2.w > 0.5; // (a frame drawn with its tinted glass, blended: out of focus alone)
         if (i.mp.w > 15.5 && (glass || (pad.x > 4.5 && pad.x < 6.5)) && m6.z > -0.5 && !IS_TARGET) {
             const float aref = pad.y + (pad.x > 5.5 ? 1.0 : 0.0); // (at least this much: GT4's test is "more than")
+            const uint wms = uint(m3.z) & 3, wmt = uint(m3.z) >> 2;
+            const int4 cut = int4(wms == 2 ? int2(m4.xy) : int2(0, m1.x - 1.0), wmt == 2 ? int2(m4.zw) : int2(0, m1.y - 1.0)); // (CLAMP's: the places read stay in it)
+            const int2 turn = int2(wms == 0 ? int(m1.x) - 1 : -1, wmt == 0 ? int(m1.y) - 1 : -1);
             const float2 at = uv * m1.xy - 0.5, base = floor(at), w = at - base;
             float sum = 0.0, all = 0.0;
-            [loop] for (int ty = -2; ty <= 3; ty++)
-                [loop] for (int tx = -2; tx <= 3; tx++) {
-                    const float2 d = float2(tx, ty) - w;
-                    const float g = exp(-dot(d, d) / (2.0 * 1.25 * 1.25));
-                    const float ta = Texel(int2(base) + int2(tx, ty)).a;
-                    sum += g * (glass ? ta : step(aref, floor(ta * 128.0 + 0.5))), all += g;
+            [loop] for (int n = 0; n < 36; n++) {
+                const int2 o = int2(n % 6, n / 6) - 2;
+                const float2 d = float2(o) - w;
+                const float g = exp(-dot(d, d) / (2.0 * 1.25 * 1.25)), ta = CutAlpha(int2(base) + o, turn, cut, glass, aref);
+                sum += g * ta, all += g;
+            }
+            // Near an edge: a slope of one point in ten is a wave of steps ten points long, more than that evens out. The edge's
+            // way from a wider look, then how solid it is along it, ten points to each side
+            [branch] if (sum > 0.002 * all && sum < 0.998 * all) {
+                float2 grad = 0.0;
+                [loop] for (int m = 0; m < 100; m++) {
+                    const int2 o = int2(m % 10, m / 10) - 4;
+                    const float2 d = float2(o) - w;
+                    const float near_ = saturate(1.0 - dot(d, d) / 20.25); // (none left at the window's rim: cut off there, it jumped from point to point)
+                    grad += d * (near_ * near_ * CutAlpha(int2(base) + o, turn, cut, glass, aref));
                 }
+                const float strong = length(grad);
+                [branch] if (strong > 5.0) { // (a straight edge's is about 14; a corner's or a thin bar's less: those stay as they are)
+                    const float2 along = float2(-grad.y, grad.x) / strong;
+                    float line_ = 0.0, weights = 0.0;
+                    [loop] for (int k = 0; k < 84; k++) { // (21 places, the four points about each)
+                        const float far_ = float(k / 4 - 10);
+                        const float2 p = at + along * far_, pb = floor(p), pw = p - pb;
+                        const int2 o = int2(k & 1, (k >> 1) & 1);
+                        const float g = exp(-far_ * far_ / (2.0 * 5.0 * 5.0)) * (o.x ? pw.x : 1.0 - pw.x) * (o.y ? pw.y : 1.0 - pw.y);
+                        line_ += g * CutAlpha(int2(pb) + o, turn, cut, glass, aref), weights += g;
+                    }
+                    sum = lerp(sum / all, line_ / weights, smoothstep(5.0, 10.0, strong)) * all;
+                }
+            }
             if (glass) t.a = sum / all, t.a *= lerp(0.25, 1.0, smoothstep(0.80, 0.97, t.a)); // (GT4 tints it against looking in: nearly clear from inside)
             else insideCut = sum / all;
             if (!glass && insideCut < 0.999) t.rgb *= saturate(t.a); // (what lies under the clear part is a marker colour)

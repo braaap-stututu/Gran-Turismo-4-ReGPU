@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "chase_camera.h"
+#include "host/cockpit_dash.h"
 #include "host/livery.h"
 #include "host/log.h"
 #include "host/settings.h"
@@ -86,14 +87,17 @@ float ForScreens()
     const float away = GetSettings().triple.dist / 100;
     if (where == kAtWheel)
         return c.wheel > 0 ? std::clamp(c.wheel + kPastWheel - away, -0.25f, 0.40f) : 0;
+    if (c.measured && !(c.foot > 0) && c.wheel > 0) // (no windscreen before the driver's eyes: as far past the wheel as one is)
+        return std::clamp(c.wheel + 0.25f - away, -0.25f, std::max(c.wheel - 0.20f, 0.0f));
     if (!c.measured || !(c.foot > 0))
-        return 0; // (no windscreen before the driver's eyes)
+        return 0;
     return std::clamp(c.foot - away, -0.25f, std::max(c.level - 0.30f, 0.0f)); // (the eye 30 cm from the glass at least)
 }
 
-std::atomic<bool> g_shown{ false };
+std::atomic<bool> g_shown{ false }, g_back{ false };
 std::atomic<ULONGLONG> g_shownAt{ 0 };
 std::atomic<float> g_ownFov{ 0 }; // GT4's camera's, degrees
+const bool g_measure = std::getenv("GT4_GLASS_LOG") != nullptr; // (tests: the windscreen measured whatever the settings, for cockpit_cars.inl)
 const bool g_trace = std::getenv("GT4_SEATLOG") != nullptr;
 
 // the car's name as a key: small letters, digits and _
@@ -250,6 +254,8 @@ bool SeatKey(const std::string& key, const std::string& value)
 }
 
 bool SeatViewShown() { return g_shown.load() && GetTickCount64() - g_shownAt.load() < 1000; }
+bool SeatLooksBack() { return g_back.load() && SeatViewShown(); }
+extern "C" int GT4_GAME_ABI gt4_seat_back() { return SeatLooksBack(); }
 bool SeatPageOpen() { return g_open.load(std::memory_order_relaxed); }
 
 void SeatPageShow()
@@ -383,7 +389,9 @@ int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
 
 bool SeatWantsWindscreen(float moved[3])
 {
-    if (g_screens.load() != kAtWindscreen || !RealScreens() || !SeatViewShown())
+    if (!g_measure && (g_screens.load() != kAtWindscreen || !RealScreens()))
+        return false;
+    if (!SeatViewShown())
         return false;
     std::lock_guard lock(g_lock);
     const auto it = g_known.find(g_car);
@@ -424,7 +432,18 @@ extern "C" void GT4_GAME_ABI gt4_seat_car(const float* seat, const float* wheel,
     std::lock_guard lock(g_lock);
     g_car = { seat[0], seat[1], seat[2], wheel[0], wheel[1], wheel[2] };
     const float d = eye[2] - wheel[2];
-    g_known[g_car].wheel = d > 0.2f && d < 1.0f ? d : 0.0f;
+    Car& c = g_known[g_car];
+    c.wheel = d > 0.2f && d < 1.0f ? d : 0.0f;
+    // (its windscreen as measured beforehand: every car of the game's; another's is looked for in the race)
+    static const struct { float seatY, seatZ, wheelY, wheelZ, up, level, foot; } cars[] = {
+#define COCKPIT_CAR(...) { __VA_ARGS__ },
+#include "game/include/cockpit_cars.inl"
+#undef COCKPIT_CAR
+    };
+    if (!c.measured && !g_measure)
+        for (const auto& k : cars)
+            if (k.level >= 0 && std::fabs(k.seatY - seat[1]) + std::fabs(k.seatZ - seat[2]) + std::fabs(k.wheelY - wheel[1]) + std::fabs(k.wheelZ - wheel[2]) < 0.002f)
+                c.measured = true, c.level = k.level, c.foot = k.foot;
     g_drawnAt = GetTickCount64();
 }
 
@@ -436,18 +455,21 @@ extern "C" void GT4_GAME_ABI gt4_seat_move(float* m, int mount, const float* ang
     g_shown = mount == kMount, g_shownAt = GetTickCount64();
     if (mount != kMount || !ang)
         return;
+    // the cockpit's camera is fixed to the car, level in it: its own axes are the car's (camera space: x right, y up,
+    // forward -z); looking back (L1) it faces the other way along the car's heading (chase_camera.cpp)
+    const double forward = std::sin(double(ang[2])) * m[2] + std::cos(double(ang[2])) * m[10];
+    g_back = forward < 0;
     SeatSettings s = Now();
     {
         std::lock_guard lock(g_lock);
         s.ahead += ForScreens();
+        if (dash::OwnFigure()) // (an open car's driver is all there but the head: further back is inside them)
+            s.ahead = std::max(s.ahead, -0.08f);
         if (g_drawn[0] != s.right || g_drawn[1] != s.up || g_drawn[2] != s.ahead)
             g_drawn[0] = s.right, g_drawn[1] = s.up, g_drawn[2] = s.ahead, g_drawnAt = GetTickCount64();
     }
     if (s.up == 0 && s.ahead == 0 && s.right == 0)
         return;
-    // the cockpit's camera is fixed to the car, level in it: its own axes are the car's (camera space: x right, y up,
-    // forward -z); looking back (L1) it faces the other way along the car's heading (chase_camera.cpp)
-    const double forward = std::sin(double(ang[2])) * m[2] + std::cos(double(ang[2])) * m[10];
     const float f = forward < 0 ? -1.0f : 1.0f;
     if (static ULONGLONG at = 0; g_trace && GetTickCount64() - at > 1000)
         at = GetTickCount64(), Log("seat: ang %.3f %.3f %.3f camera's right %.3f %.3f %.3f up %.3f %.3f %.3f facing %.3f", ang[0], ang[1], ang[2], m[0], m[4], m[8], m[1], m[5], m[9], forward);

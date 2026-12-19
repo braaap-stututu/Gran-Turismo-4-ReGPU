@@ -16,6 +16,7 @@
 #include <windows.h>
 
 #include "hal/cockpit_seat.h"
+#include "cockpit_dash.h"
 #include "log.h"
 
 namespace
@@ -234,7 +235,7 @@ void LoadSettings(const std::filesystem::path& ini)
         }
         else if (key.rfind("cockpit_", 0) == 0)
         {
-            if (!SeatKey(key, value))
+            if (!SeatKey(key, value) && !dash::SettingsKey(key, value))
                 Log("settings: unknown key '%s'", key.c_str());
         }
         else if (key.rfind("hud_", 0) == 0)

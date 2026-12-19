@@ -18,6 +18,7 @@ struct ChasePageRow;
 bool SeatViewShown();
 // The page: opened from the race pause menu (Select / Tab) while the cockpit is the view
 bool SeatPageOpen();
+bool SeatLooksBack(); // the cockpit view turned round (L1)
 void SeatPageShow();
 void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly); // as ChasePageInput
 int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);

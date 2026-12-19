@@ -37,6 +37,29 @@ void gt4_livery_step(char *conductor)
     gt4_livery_places(at, count, player < 0 ? 0 : player);
 }
 
+/* The cockpit view's dashboard (src/host/cockpit_dash.cpp): what its dials show, each step of a race, and how they are
+   marked, as the race's own panel has it (func_0039D218 asks func_0036CDF8) */
+extern int gt4_cockpit_up(void);
+extern void gt4_dash_values(const float *v);
+extern void func_0036CDF8(void *data, int *miles, int *speedTop, int *redFrom, int *revsTop);
+void gt4_dash_step(char *conductor)
+{
+    float v[8];
+    const u8 *c;
+    int i, count, miles = 0, speedTop = 0, redFrom = 0, revsTop = 0;
+    if (!conductor || !gt4_cockpit_up() || (count = I(conductor, 0xF8A0)) <= 0)
+        return;
+    for (i = 0; i < count && i < 32; i++)
+        if (((const u8 *)gt4_grid_slot(conductor, 0x6698, 0x10A0, i))[0x56A] == 0)
+            break;
+    /* (none the player's: the computer drives it, the first) */
+    c = (const u8 *)gt4_grid_slot(conductor, 0x6698, 0x10A0, i < count && i < 32 ? i : 0);
+    func_0036CDF8(*(void *const *)(c + 0x10), &miles, &speedTop, &redFrom, &revsTop);
+    v[0] = F(c, 0x738), v[1] = F(c, 0x640) * (miles ? 2.2369363f : 3.6f), v[2] = (float)c[0x624], v[3] = -F(c, 0x560);
+    v[4] = (float)miles, v[5] = (float)speedTop, v[6] = (float)redFrom, v[7] = (float)revsTop;
+    gt4_dash_values(v);
+}
+
 /* runMode: the race's (RaceBase +0xCC8): 0 and 1 driven, 2 and up replays */
 void gt4_telemetry_step(char *conductor, unsigned step, int runMode)
 {

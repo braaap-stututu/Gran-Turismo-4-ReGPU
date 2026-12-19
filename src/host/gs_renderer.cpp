@@ -44,6 +44,7 @@
 #include "hal/chase_camera.h"
 #include "hal/cockpit_seat.h"
 #include "hal/hud_art.h"
+#include "host/cockpit_dash.h"
 #include "host/livery.h"
 #include "hal/texpack.h"
 #include "host/texpack_load.h"
@@ -2397,6 +2398,8 @@ constexpr uint32_t kKnownPsos[] = {
     0x0007E144, 0x0007A144, 0x0007A000, 0x000795A9, 0x00079158, 0x00079148, 0x00042144, 0x00041144, 0x0003D000, 0x0003A148,
     0x00039168, 0x00039164, 0x00039144, 0x00021364, 0x00011364, 0x00009364, 0x00005144, 0x0007A168, 0x000791A8, 0x00079188,
     0x0003A000, 0x0003A348, 0x00039321, 0x000415A9, 0x00041188, 0x0003A158,
+    0x8107A144, 0x8107E000, 0x8107E144, 0x8503A144, 0x8503A148, 0x8503E144, 0x85042000, 0x8507A158, 0x8507E000, 0x8507E144, // (the cockpit view, a livery)
+    0x89006000, 0x8B006000, 0x8D006000,
 };
 std::atomic<unsigned> g_precompileLeft{ 0 };
 
@@ -4914,6 +4917,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 
 #include "renderer/passes.inl"
 #include "renderer/command_replay.inl"
+#include "renderer/dash.inl"
 
 void NoteCost(std::chrono::steady_clock::duration d);
 int InBetweenPlan(hal::GsFrame& f, std::chrono::steady_clock::time_point takenAt);
@@ -5034,6 +5038,7 @@ void GsRendererFrame()
         }
         UltrawideHud(f);
         FoldScene(f);
+        CockpitDash(f);
         PhaseMark("fold");
     }
     else if (!have && TripleShowing() && g_tri.view >= 0 && g_tri.view < MultiviewCount() - 1)
@@ -5394,7 +5399,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     g_depthFirst.merged = mergedMem != nullptr;
     if (mergedMem)
         g_depthFirst.mergedIb = { mergedGpu, UINT(mergedCap * 4), DXGI_FORMAT_R32_UINT },
-        g_depthFirst.ringIb = { g_meshRing->GetGPUVirtualAddress(), native::kMeshRing, DXGI_FORMAT_R16_UINT };
+        g_depthFirst.ringIb = { g_meshRing->GetGPUVirtualAddress(), kDashAt + dash::kBytes, DXGI_FORMAT_R16_UINT };
     FinishReadbacks();
     PhaseMark("readbacks");
     g_r.drawn.clear();
@@ -5408,7 +5413,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             return;
         list->SetGraphicsRootShaderResourceView(7, g_meshRing->GetGPUVirtualAddress());
         list->SetGraphicsRootShaderResourceView(8, shapeGpu);
-        const D3D12_INDEX_BUFFER_VIEW ibv{ g_meshRing->GetGPUVirtualAddress(), native::kMeshRing, DXGI_FORMAT_R16_UINT };
+        const D3D12_INDEX_BUFFER_VIEW ibv{ g_meshRing->GetGPUVirtualAddress(), kDashAt + dash::kBytes, DXGI_FORMAT_R16_UINT };
         list->IASetIndexBuffer(&ibv);
     };
     bindMeshes();
@@ -5544,6 +5549,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             for (size_t k = a; k < b; k++)
             {
                 const hal::GsPrim& p = f.prims[k];
+                if (p.type == native::kPrimShape && f.shapes[p.shapeIndex].pad == kOursMark)
+                    continue;
                 if (p.type == native::kPrimShape && g_meshMirror)
                 {
                     // a native shape: its vertices through its matrix, in view space as below (w is the distance)
@@ -5675,7 +5682,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         };
         constexpr uint32_t shapesMark = 1;
         PhaseMark("draw prep");
-        InsideCar(f);
+        if (std::exchange(g_insideFor, nullptr) != &f)
+            InsideCar(f);
         LiveryBodies(f); // (the draws choose their shaders by it, BakeShape reads it)
         const bool original = GetSettings().profile == Profile::Original;
         const bool depthFirst = g_native.h && !shadow && g_depthFirst.On();
@@ -6535,7 +6543,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                 appendMerged(at, sd);
                             }
                             flush();
-                            const D3D12_INDEX_BUFFER_VIEW ibv{ g_meshRing->GetGPUVirtualAddress(), native::kMeshRing, DXGI_FORMAT_R16_UINT };
+                            const D3D12_INDEX_BUFFER_VIEW ibv{ g_meshRing->GetGPUVirtualAddress(), kDashAt + dash::kBytes, DXGI_FORMAT_R16_UINT };
                             list->IASetIndexBuffer(&ibv);
                             g_cnt.worked = true;
                         }
@@ -6576,7 +6584,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             for (size_t k = i; k < j; k++)
                             {
                                 const hal::GsPrim& p = f.prims[k];
-                                if (p.type != native::kPrimShape)
+                                if (!Gt4Shape(f, p))
                                     continue;
                                 const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
                                 float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };

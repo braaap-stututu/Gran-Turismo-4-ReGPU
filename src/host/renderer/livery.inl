@@ -1,4 +1,7 @@
 // Included before native_geometry.inl's BakeShape: the cars' bodies found, the livery on them, the cockpit view's car.
+constexpr uint32_t kDashAt = native::kMeshRing + uint32_t(livery::kBytes); // where the cockpit dashboard's meshes are in the mesh buffer (dash.inl)
+constexpr uint8_t kOursMark = 1; // ShapeDraw::pad: one of those, not GT4's
+static bool Gt4Shape(const hal::GsFrame& f, const hal::GsPrim& p) { return p.type == native::kPrimShape && f.shapes[p.shapeIndex].pad != kOursMark; }
 // The livery (livery.h): which of the picture's shapes are a car body's paint, and that body's box. A car's body is a
 // run of shapes with one matrix, lit, with GT4's reflection layer among them, car-shaped; its wheels and the course
 // have matrices of their own. A body gets the livery made for its size (one car model). GT4_LIVERY_CAR=n: only the
@@ -231,7 +234,7 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
         return -1;
     std::unordered_map<std::string, std::pair<int, size_t>> counts;
     for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape && f.shapes[f.prims[k].shapeIndex].light == 0)
+        if (Gt4Shape(f, f.prims[k]) && f.shapes[f.prims[k].shapeIndex].light == 0)
         {
             auto& c = counts[std::string(reinterpret_cast<const char*>(f.shapes[f.prims[k].shapeIndex].k), 64)];
             if (!c.first++)
@@ -363,7 +366,8 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
 }
 // The car the eye is inside of (the cockpit view, src/game/runtime/cockpit.c; VR's head too): its shapes
 std::vector<size_t> g_insideRun;
-float g_insideEye[3] = {};
+float g_insideEye[3] = {}; // the eye in its car's space, metres
+float g_insideUnit = 4096; // that car's model's units to the metre
 static bool EyeOf(const native::ShapeDraw& s, double eye[3]) // (in the shape's space: where its clip x, y and w are all 0)
 {
     double a[3], b[3], d[3];
@@ -379,6 +383,8 @@ static bool EyeOf(const native::ShapeDraw& s, double eye[3]) // (in the shape's 
         eye[i] = -(s.k[3][0] * bd[i] + s.k[3][1] * da[i] + s.k[3][3] * ab[i]) / det;
     return true;
 }
+const hal::GsFrame* g_insideFor = nullptr; // the frame InsideCar has just looked at (CockpitDash)
+float g_insideBright = 0.6f; // how light it is outside: 0 .. 1
 float g_insideLight = -1; // how light it is outside: 1 a sunny day; below 0: the cabin stays black, as GT4 has it
 static uint8_t InsideOf(uint32_t shape) { return shape < g_insideSkip.size() ? g_insideSkip[shape] : 0; }
 // How far straight ahead of a point of the car's space (metres, its front at -z) the car the eye is in has a surface; 0: none
@@ -390,10 +396,10 @@ static float AheadOf(const hal::GsFrame& f, const std::vector<uint8_t>& turned, 
     {
         const native::ShapeDraw& sd = f.shapes[f.prims[k].shapeIndex];
         const uint32_t nv = std::min<uint32_t>(sd.verts, 128);
-        const float way = turned[k] ? -1.0f / 4096 : 1.0f / 4096;
+        const float way = (turned[k] ? -1.0f : 1.0f) / g_insideUnit;
         float q[128][3];
         for (uint32_t n = 0; n < nv; n++)
-            ShapePoint(sd, n, q[n]), q[n][0] = q[n][0] * way - x, q[n][1] = q[n][1] / 4096 - y, q[n][2] = z - q[n][2] * way;
+            ShapePoint(sd, n, q[n]), q[n][0] = q[n][0] * way - x, q[n][1] = q[n][1] / g_insideUnit - y, q[n][2] = z - q[n][2] * way;
         for (uint32_t t = 0; t + 2 < sd.indices; t += 3)
         {
             const uint16_t* ix = all + sd.index + t;
@@ -415,7 +421,7 @@ static float AheadOf(const hal::GsFrame& f, const std::vector<uint8_t>& turned, 
 static void FindWindscreen(const hal::GsFrame& f, const std::vector<uint8_t>& turned)
 {
     float moved[3];
-    if (f.view != 1 || !SeatWantsWindscreen(moved)) // (the middle screen's picture has it)
+    if (f.view == 0 || f.view == 2 || !SeatWantsWindscreen(moved)) // (the middle screen's picture has it)
         return;
     const float x = g_insideEye[0] - moved[0], y = g_insideEye[1] - moved[1], z = g_insideEye[2] + moved[2];
     float level = 0, foot = 0;
@@ -450,7 +456,7 @@ void InsideCar(const hal::GsFrame& f)
     static std::vector<Place> places;
     places.clear();
     for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape)
+        if (Gt4Shape(f, f.prims[k]))
         {
             const native::ShapeDraw& sd = f.shapes[f.prims[k].shapeIndex];
             double eye[3];
@@ -466,8 +472,12 @@ void InsideCar(const hal::GsFrame& f)
     if (most != places.end() && most->n >= (SeatViewShown() ? 4u : 12u))
     {
         g_insideRun.push_back(most->first);
+        // (a car's model has a scale of its own, 4096 to the metre or somewhat more: its matrix' w is the distance in metres)
+        const auto& m = f.shapes[f.prims[most->first].shapeIndex].k;
+        const float w = std::sqrt(m[0][3] * m[0][3] + m[1][3] * m[1][3] + m[2][3] * m[2][3]);
+        g_insideUnit = w > 1e-6f ? std::clamp(1 / w, 2000.0f, 9000.0f) : 4096.0f;
         for (int c = 0; c < 3; c++)
-            g_insideEye[c] = float(most->eye[c] / 4096.0);
+            g_insideEye[c] = float(most->eye[c] / g_insideUnit);
     }
     if (g_insideRun.empty())
         return;
@@ -475,13 +485,13 @@ void InsideCar(const hal::GsFrame& f)
     std::vector<uint8_t> turned(f.prims.size(), 0);
     g_insideRun.clear();
     for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape)
+        if (Gt4Shape(f, f.prims[k]))
         {
             const native::ShapeDraw& sd = f.shapes[f.prims[k].shapeIndex];
             double eye[3];
             if (sd.pre < 1 || sd.pre > 3 || sd.light == 7 || !EyeOf(sd, eye))
                 continue;
-            const double x = eye[0] / 4096.0, y = eye[1] / 4096.0 - g_insideEye[1], z = eye[2] / 4096.0;
+            const double x = eye[0] / g_insideUnit, y = eye[1] / g_insideUnit - g_insideEye[1], z = eye[2] / g_insideUnit;
             const bool same = std::fabs(x - g_insideEye[0]) + std::fabs(z - g_insideEye[2]) < 0.02, turn = std::fabs(x + g_insideEye[0]) + std::fabs(z + g_insideEye[2]) < 0.02;
             if (std::fabs(y) < 0.02 && (same || turn))
                 g_insideRun.push_back(k), turned[k] = !same;
@@ -491,7 +501,7 @@ void InsideCar(const hal::GsFrame& f)
     // own, both placed by themselves (not the car's matrix). What is small and right at the eye is that
     g_insideSkip.assign(f.shapes.size(), 0);
     for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape)
+        if (Gt4Shape(f, f.prims[k]))
         {
             const native::ShapeDraw& sd = f.shapes[f.prims[k].shapeIndex];
             double eye[3];
@@ -530,11 +540,56 @@ void InsideCar(const hal::GsFrame& f)
             lights.push_back(2.0f * lum(10) + (sd.light == 3 ? 2.0f : 1.0f) * lum(11));
         }
     }
+    if (SeatLooksBack()) // (the seat and the cabin's back would be all there is to see: as GT4 does it in the bumper view, without the car)
+    {
+        for (const size_t k : g_insideRun)
+            g_insideSkip[f.prims[k].shapeIndex] = 1;
+        // (its wheels and what is under it have matrices of their own: the pieces whose middle lies in the car)
+        const auto& m = f.shapes[f.prims[g_insideRun[0]].shapeIndex].k;
+        double r[3][3], o[3]; // the car's space to the picture's x, y and w
+        const int lane[3] = { 0, 1, 3 };
+        for (int c = 0; c < 3; c++)
+        {
+            for (int i = 0; i < 3; i++)
+                r[c][i] = double(m[i][lane[c]]) * g_insideUnit;
+            o[c] = m[3][lane[c]];
+        }
+        const double det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+        for (const hal::GsPrim& p : f.prims)
+            if (det != 0 && Gt4Shape(f, p) && !g_insideSkip[p.shapeIndex])
+            {
+                const auto& q = f.shapes[p.shapeIndex].k;
+                const double b[3] = { q[3][0] - o[0], q[3][1] - o[1], q[3][3] - o[2] };
+                double at[3];
+                for (int i = 0; i < 3; i++)
+                {
+                    const int j = (i + 1) % 3, n = (i + 2) % 3;
+                    at[i] = (b[0] * (r[1][j] * r[2][n] - r[1][n] * r[2][j]) + b[1] * (r[2][j] * r[0][n] - r[2][n] * r[0][j]) + b[2] * (r[0][j] * r[1][n] - r[0][n] * r[1][j])) / det;
+                }
+                if (!(std::fabs(at[0]) < 1.1 && at[1] > -0.2 && at[1] < 1.5 && std::fabs(at[2]) < 2.4))
+                    continue;
+                // (and no larger than such a piece: the sky's middle is here too)
+                const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
+                const float metre = std::sqrt(q[0][3] * q[0][3] + q[1][3] * q[1][3] + q[2][3] * q[2][3]);
+                bool small_ = true;
+                for (uint32_t v = 0; v < sd.verts && small_; v++)
+                {
+                    float s[3];
+                    ShapePoint(sd, v, s);
+                    small_ = std::max({ std::fabs(s[0]), std::fabs(s[1]), std::fabs(s[2]) }) * metre < 2.6f;
+                }
+                if (small_)
+                    g_insideSkip[p.shapeIndex] = 1;
+            }
+    }
     if (!lights.empty()) // (the middle one: dark and glowing pieces do not count)
         std::nth_element(lights.begin(), lights.begin() + ptrdiff_t(lights.size() / 2), lights.end());
     const float bright = lights.empty() ? 0.6f : std::min(lights[lights.size() / 2] / 100.0f, 1.0f);
-    static const bool cabinLight = getenv("GT4_CABIN_LIGHT") != nullptr;
-    g_insideLight = cabinLight ? bright * bright * bright : -1.0f;
+    g_insideBright = bright;
+    // (a little with our dashboard, which would float in the dark; else black as GT4 has it: a bare shell is a grey block)
+    static const float asked = getenv("GT4_CABIN_LIGHT") ? float(atof(getenv("GT4_CABIN_LIGHT"))) : -1.0f;
+    const float cabinLight = asked >= 0 ? asked : dash::Shown() ? 0.2f : 0.0f;
+    g_insideLight = cabinLight > 0 ? bright * bright * bright * cabinLight : -1.0f;
     if (static const char* skip = getenv("GT4_INSIDE_SKIP"); skip && !g_insideRun.empty())
     {
         for (const char* c = skip; *c;)
@@ -552,7 +607,7 @@ void InsideCar(const hal::GsFrame& f)
     {
         at = GetTickCount64();
         for (size_t k = 0; k < f.prims.size(); k++)
-            if (f.prims[k].type == native::kPrimShape && std::find(g_insideRun.begin(), g_insideRun.end(), k) == g_insideRun.end())
+            if (Gt4Shape(f, f.prims[k]) && std::find(g_insideRun.begin(), g_insideRun.end(), k) == g_insideRun.end())
             {
                 const native::ShapeDraw& sd = f.shapes[f.prims[k].shapeIndex];
                 double eye[3];
@@ -653,7 +708,7 @@ void LiveryBodies(const hal::GsFrame& f)
     for (size_t k = 0; k < f.prims.size(); k++)
     {
         const hal::GsPrim& p = f.prims[k];
-        if (p.type != native::kPrimShape)
+        if (!Gt4Shape(f, p))
             continue;
         if (!run.empty() && memcmp(f.shapes[f.prims[run.back()].shapeIndex].k, f.shapes[p.shapeIndex].k, 64) != 0)
             close();
@@ -670,7 +725,7 @@ void LiveryBodies(const hal::GsFrame& f)
             for (size_t k = 0; k < f.prims.size(); k++)
             {
                 const hal::GsPrim& p = f.prims[k];
-                if (p.type != native::kPrimShape)
+                if (!Gt4Shape(f, p))
                     continue;
                 const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
                 if (sd.light != 7 && sd.light != 8 && sd.light != 10 && sd.light != 5 && sd.light != 14)
@@ -1209,7 +1264,7 @@ void LiveryBodies(const hal::GsFrame& f)
                     if (cx >= lo[0] && cx <= hi[0] && cy >= lo[1] && cy <= hi[1])
                         g_beamSprites[uint32_t(k)] = colour;
                 }
-                else if (p.type == native::kPrimShape && f.shapes[p.shapeIndex].light == 7 && g_liveryBody[p.shapeIndex] < 0)
+                else if (Gt4Shape(f, p) && f.shapes[p.shapeIndex].light == 7 && g_liveryBody[p.shapeIndex] < 0)
                 {
                     const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
                     const float px = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, py = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
