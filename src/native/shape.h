@@ -26,6 +26,7 @@ struct alignas(16) ShapeDraw
     float box[4];       // GS coordinates (XYOFFSET not removed)
     float z = 0, q = 0;  // a point of it: depth and 1 / w
     uint32_t prim = 0;   // PRIM, from its GIF tag
+    float mix = 0; // blend factor for the paired sets of vertices
     uint16_t verts = 0;
     uint8_t alphaMin = 0, pad = 0; // no vertex's alpha is under this (0x80 = 1.0)
 };

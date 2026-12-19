@@ -314,16 +314,16 @@ struct PO { float4 c : SV_Target0; float a : SV_Target1; };
 
 #ifdef NATIVE
 // GT4's shapes (src/native, docs/NATIVE-RENDERER.md): the mesh from the ring, the constants baked for this
-// picture (BakeShape): 0..3 model to clip space, 4 fog (scale, offset, w's limit) and the mix of two shapes, 5 the texture's size in
-// its target, the mesh's place in the ring, the flags, 6 the VU's own clip z, 7.. the lighting block
+// picture (BakeShape): 0..3 VU transform, 4 fog (scale, offset, w's limit) and the mix of two shapes, 5 the texture's size in
+// its target, the mesh's place in the ring, the flags, 6 VU limits, 7..22 light, 23..25 viewport
 ByteAddressBuffer meshes : register(t8);
 #ifdef MERGED
 // (GT4_SHAPE_MERGE: many shapes in one draw, each index carrying its shape's number in its top 16 bits: the constants
 // read from the picture's buffer of them)
 ByteAddressBuffer shapeK : register(t9);
-static float4 sk[23];
+static float4 sk[26];
 #else
-cbuffer S2 : register(b2) { float4 sk[23]; };
+cbuffer S2 : register(b2) { float4 sk[26]; };
 #endif
 #define SH_OUT(n) out float n
 #define SH_K(i, j) sk[(i) < 4 ? (i) : (i) - 1][j]
@@ -336,7 +336,7 @@ struct NV { P v; float2 cd : SV_ClipDistance0; };
 NV vsn(uint vid : SV_VertexID) {
 #ifdef MERGED
     const uint slot = vid >> 16, id = vid & 0xFFFFu;
-    [unroll] for (uint k = 0; k < 23; k++) sk[k] = asfloat(shapeK.Load4(slot * 512u + k * 16u));
+    [unroll] for (uint k = 0; k < 26; k++) sk[k] = asfloat(shapeK.Load4(slot * 512u + k * 16u));
 #else
     const uint id = vid;
 #endif
@@ -357,14 +357,25 @@ NV vsn(uint vid : SV_VertexID) {
     }
     float X, Y, Z, W, S, T, R, G, B, A;
     ShShape(pre, (flags >> 8) & 255u, p.x, p.y, p.z, t.x, t.y, t.z, c.x, c.y, c.z, c.w, X, Y, Z, W, S, T, R, G, B, A);
-    const float3 pos = pre == SH_PRE_NONE ? asfloat(p) : float3(asint(p));
-    const float zv = dot(sk[6], float4(pos, 1.0)); // the VU clips at its own near and far planes
+    // Keep clip tests in VU space. The GS gets FTOI4 X/Y, integer
+    // XYZF depth and perspective-correct STQ. Behind the eye, keep the
+    // homogeneous position finite so the hardware can clip crossing edges.
     NV o;
-    o.v.p = float4(X, Y, Z, W);
+    precise float3 h = float3(X, Y, Z);
+    if (W > 0.0) {
+        precise float q = 1.0 / W;
+        precise float3 gs = min(h, sk[6].xyz) * q * sk[23].xyz + sk[24].xyz;
+        gs.xy = trunc(gs.xy * 16.0) / 16.0;
+        gs.z = floor(gs.z) + sk[24].w;
+        h = gs * W;
+    } else {
+        h = h * sk[23].xyz + W * sk[24].xyz;
+    }
+    o.v.p = float4((h.xy + sk[25].xy * W) * sk[25].zw + float2(-W, W), h.z * sk[23].w, W);
     o.v.c = float4(saturate(floor(float3(R, G, B)) / 255.0), clamp(trunc(A), 0.0, 255.0) / 128.0);
     o.v.t = float4(S * sk[5].x, T * sk[5].y, W, float((flags >> 25) & 1u));
     o.v.f = !((flags >> 17) & 1u) ? -1.0 : W <= 0.0 ? 1.0 : saturate(floor(min(W, sk[4].z) / W * sk[4].x + sk[4].y) / 255.0);
-    o.cd = (flags >> 16) & 1u ? float2(W - zv, W + zv) : float2(1.0, 1.0);
+    o.cd = (flags >> 16) & 1u ? float2(W - Z, W + Z) : float2(1.0, 1.0);
     return o;
 }
 #endif

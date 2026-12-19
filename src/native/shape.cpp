@@ -282,7 +282,7 @@ bool TryShape(uint8_t* mem, hal::Vu1& vu, uint32_t entry)
     if (Box(c, m, s))
     {
         memcpy(s.k, c.k, 7 * 16), memcpy(s.k + 7, c.k + 8, sizeof s.k - 7 * 16);
-        s.k[6][0] = c.mix; // (the limits: only w's is used)
+        s.mix = c.mix; // retain the VU clipping limits in k[6]
         s.mesh = m.offset, s.indices = m.indices;
         s.ticket = g_window.Pin(m.offset, m.bytes);
         s.index = (s.mesh + (((c.pre >= 4 ? c.verts * 2 : c.verts) * kVertexBytes + 15) & ~15u)) / 2;
