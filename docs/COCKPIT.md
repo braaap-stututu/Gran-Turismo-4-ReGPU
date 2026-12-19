@@ -24,10 +24,25 @@ shuts. All count from the car's own seat, so one setting fits every car; "This c
 | `cockpit_height`, `cockpit_forward`, `cockpit_right` | -0.3 to 0.3, -0.25 to 0.4, -0.3 to 0.3 | metres |
 | `cockpit_tilt` | -20 to 20 | degrees, up + |
 | `cockpit_fov` | -30 to 30 | degrees wider |
+| `cockpit_screens` | `seat`, `wheel`, `windscreen` | triple screens, below |
 | `cockpit_car_<name>` | | one car's own, the five numbers in that order |
 
 In VR the tilt and the field of view are the headset's. On triple screens the field of view is the screens' where their page
 (F7) sets it. The race's view is moved as each picture is drawn (`src/hal/cockpit_seat.cpp`), GT4's own camera stays put.
+
+### Where triple screens stand
+
+With the screens' real sizes and distance set (F7, "Screens"), the cockpit is drawn at true scale. "Screens stand at" on the
+seat's page (`cockpit_screens`) picks where in the car that puts them, the seat moved for the screens' distance (`triple_dist`):
+
+- **Own seat** (`seat`): the driver's own place; the screens are wherever their distance has them.
+- **Wheel** (`wheel`): 8 cm past the car's steering wheel (GT4's data say where that is). Little changes at 55 to 65 cm.
+- **Windscreen** (`windscreen`): at the foot of the windscreen, so that they are the car's windows and the blank dashboard is
+  behind you. The renderer measures it once a car (`FindWindscreen`): the glass straight ahead of the driver's eye, followed
+  down to the dashboard. The eye stays 30 cm from it. A car with no glass at eye level (the Caterham, the Formula car)
+  keeps its own seat.
+
+The page's own forward / back comes on top.
 
 ## What is drawn differently (`InsideCar`, gs_renderer.cpp)
 

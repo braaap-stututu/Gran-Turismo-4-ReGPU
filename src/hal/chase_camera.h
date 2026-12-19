@@ -33,7 +33,7 @@ struct ChasePageRow
     bool checked;
     int choices;   // tick boxes to pick one of (names), the one picked: choice
     int choice;
-    char names[3][10];
+    char names[3][12];
 };
 // The rows, the one selected, and a number that changes whenever any of it does.
 int ChasePageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);

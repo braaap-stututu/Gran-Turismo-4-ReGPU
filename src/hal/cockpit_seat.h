@@ -22,5 +22,11 @@ void SeatPageShow();
 void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly); // as ChasePageInput
 int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);
 
+// Triple screens with their real sizes (triple_mode = physical): where in the car they stand (cockpit_screens), the seat
+// moved forward or back for it. The renderer measures the windscreen: asked for (moved: right, up, ahead, how the picture's
+// eye is from the car's own seat), and its answer, metres ahead of the seat's eye at eye level and at its foot (0: none)
+bool SeatWantsWindscreen(float moved[3]);
+void SeatWindscreen(float level, float foot);
+
 // gt4.ini: a key's value taken (false: not one of these); the keys written (host/settings.cpp)
 bool SeatKey(const std::string& key, const std::string& value);

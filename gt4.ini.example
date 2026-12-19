@@ -79,6 +79,8 @@ cockpit_forward = 0
 cockpit_right = 0
 cockpit_tilt = 0
 cockpit_fov = 0
+# triple screens with their real sizes: where in the car they stand: seat (the car's own seat), wheel or windscreen
+cockpit_screens = seat
 # a steering wheel, any make, seen by the game as a Logitech Driving Force Pro (the launcher's Wheel tab)
 wheel = auto
 # the rotation the wheel's own driver is set to (degrees)

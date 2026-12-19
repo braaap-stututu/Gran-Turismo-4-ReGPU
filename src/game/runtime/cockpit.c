@@ -21,6 +21,7 @@ extern float CarGeometry__GetBackmirrorPosition_Z(Geo *g, float t);
 extern float CarGeometry__GetChairAngle(Geo *g, float t);
 extern void gt4_dbg(const char *fmt, ...);
 extern int gt4_envflag(const char *name);
+extern void gt4_seat_car(const float *seat, const float *wheel, const float *eye);
 
 /* The figures give: seats (the hip) 0.36 to 0.43 m under the wheel's middle, mirrors 0.69 to 0.83 m over them. Eyes are
    about 0.62 m over the hip of a driver leaning back a little, and 0.1 m behind it */
@@ -56,6 +57,14 @@ int gt4_cockpit_mount(void *automobile, float *record)
     float eye[3];
     if (!gt4_cockpit_eye(automobile, eye))
         return 0;
+    {
+        Geo g;
+        float s[3], w[3];
+        CarGeometry__structor_0(&g, automobile, 0);
+        s[0] = CarGeometry__GetSeatPosition_X(&g, 0), s[1] = CarGeometry__GetSeatPosition_Y(&g, 0), s[2] = CarGeometry__GetSeatPosition_Z(&g, 0);
+        w[0] = CarGeometry__GetSteeringWheelCenter_X(&g, 0), w[1] = CarGeometry__GetSteeringWheelCenter_Y(&g, 0), w[2] = CarGeometry__GetSteeringWheelCenter_Z(&g, 0);
+        gt4_seat_car(s, w, eye); /* (src/hal/cockpit_seat.cpp) */
+    }
     record[0] = -eye[0], record[1] = -eye[1], record[2] = -eye[2];
     record[3] = record[4] = record[5] = 0.0f;
     record[6] = 1.35f;

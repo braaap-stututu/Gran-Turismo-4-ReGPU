@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -43,12 +44,52 @@ const Field kFields[] = {
     { "Field of view", "cockpit_fov", &SeatSettings::fov, -30.0f, 30.0f, 1.0f },
 };
 constexpr int kFieldCount = int(sizeof kFields / sizeof kFields[0]);
-constexpr int kRowCount = kFieldCount + 2; // which cars, the fields, reset
+// the page's rows: which cars, (triple screens) where they stand, the fields, reset
+enum { kRowWho, kRowField, kRowReset = kRowField + kFieldCount, kRowScreens, kMaxRows };
 constexpr char kCarKey[] = "cockpit_car_"; // + the car's name: its five numbers, in kFields' order
 
 std::mutex g_lock; // the settings
 SeatSettings g_all;
 std::map<std::string, SeatSettings> g_cars;
+
+// where triple screens stand (cockpit_screens): the car's seat as it is, just past its steering wheel, at the windscreen's
+// foot
+enum { kOwnSeat, kAtWheel, kAtWindscreen };
+const char* const kScreens[3] = { "seat", "wheel", "windscreen" };
+std::atomic<int> g_screens{ kOwnSeat };
+constexpr float kPastWheel = 0.08f; // (metres: room for it)
+struct Car // what is known of the car, from its own seat's eye
+{
+    float wheel = 0;             // its steering wheel, metres ahead
+    bool measured = false;       // its windscreen looked for
+    float level = 0, foot = 0;   // it, metres ahead (0: none)
+    ULONGLONG asked = 0;         // when it was first looked for
+    ULONGLONG since = 0;         // as it has been found, the same each time (a race's first pictures have the car elsewhere)
+};
+std::map<std::array<float, 6>, Car> g_known; // by its seat and wheel
+std::array<float, 6> g_car{};
+float g_drawn[3] = {};       // the eye from the seat in the pictures drawn now
+ULONGLONG g_drawnAt = 0;     // since when
+
+bool RealScreens() { return TripleOn() && GetSettings().triple.physical; }
+
+// the seat moved ahead for the screens to stand there. Under g_lock
+float ForScreens()
+{
+    const int where = g_screens.load();
+    if (where == kOwnSeat || !RealScreens())
+        return 0;
+    const auto it = g_known.find(g_car);
+    if (it == g_known.end())
+        return 0;
+    const Car& c = it->second;
+    const float away = GetSettings().triple.dist / 100;
+    if (where == kAtWheel)
+        return c.wheel > 0 ? std::clamp(c.wheel + kPastWheel - away, -0.25f, 0.40f) : 0;
+    if (!c.measured || !(c.foot > 0))
+        return 0; // (no windscreen before the driver's eyes)
+    return std::clamp(c.foot - away, -0.25f, std::max(c.level - 0.30f, 0.0f)); // (the eye 30 cm from the glass at least)
+}
 
 std::atomic<bool> g_shown{ false };
 std::atomic<ULONGLONG> g_shownAt{ 0 };
@@ -94,6 +135,18 @@ uint16_t g_lastHeld = 0xFFFF; // (the press that opened the page counts as held)
 int g_repeatDir = 0;
 ULONGLONG g_repeatAt = 0;
 
+int RowList(int* rows)
+{
+    int n = 0;
+    rows[n++] = kRowWho;
+    if (TripleOn())
+        rows[n++] = kRowScreens;
+    for (int k = 0; k < kFieldCount; k++)
+        rows[n++] = kRowField + k;
+    rows[n++] = kRowReset;
+    return n;
+}
+
 // the settings being changed. Under g_lock
 SeatSettings& Edited()
 {
@@ -105,15 +158,22 @@ SeatSettings& Edited()
 
 void Adjust(int row, int dir)
 {
-    if (row == 0)
+    if (row == kRowScreens)
+    {
+        const int to = std::clamp(g_screens.load() + dir, 0, 2);
+        if (RealScreens() && to != g_screens.load())
+            g_screens = to, g_changed = true, g_version++;
+        return;
+    }
+    if (row == kRowWho)
     {
         if (g_thisCar.exchange(dir > 0) != (dir > 0))
             g_version++;
         return;
     }
-    if (row > kFieldCount)
+    if (row < kRowField || row >= kRowReset)
         return;
-    const Field& f = kFields[row - 1];
+    const Field& f = kFields[row - kRowField];
     std::lock_guard lock(g_lock);
     float& v = Edited().*f.at;
     const float n = Clamp(f, float(std::lround(v / f.step) + dir) * f.step);
@@ -135,6 +195,7 @@ void Save()
         std::lock_guard lock(g_lock);
         for (const Field& f : kFields)
             want.emplace_back(f.key, Number(g_all.*f.at));
+        want.emplace_back("cockpit_screens", kScreens[g_screens.load()]);
         for (const auto& [car, s] : g_cars)
         {
             std::string v;
@@ -167,6 +228,13 @@ bool SeatKey(const std::string& key, const std::string& value)
             g_all.*f.at = Clamp(f, num(value.c_str(), nullptr));
             return true;
         }
+    if (key == "cockpit_screens")
+    {
+        for (int k = 0; k < 3; k++)
+            if (value == kScreens[k])
+                g_screens = k;
+        return true;
+    }
     if (key.rfind(kCarKey, 0) != 0)
         return false;
     SeatSettings s;
@@ -207,12 +275,15 @@ void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly)
     const uint16_t pressed = uint16_t(held & ~g_lastHeld);
     g_lastHeld = held;
     const auto down = [&](int bit) { return (pressed >> bit) & 1; };
-    int row = g_row.load();
+    int list[kMaxRows];
+    const int n = RowList(list);
+    int at = std::clamp(g_row.load(), 0, n - 1);
     if (down(4))
-        row = (row + kRowCount - 1) % kRowCount, g_version++;
+        at = (at + n - 1) % n, g_version++;
     if (down(6))
-        row = (row + 1) % kRowCount, g_version++;
-    g_row = row;
+        at = (at + 1) % n, g_version++;
+    g_row = at;
+    const int row = list[at];
     // left / right: a step, then repeats while held
     const int dir = ((held >> 5) & 1) - ((held >> 7) & 1);
     const ULONGLONG now = GetTickCount64();
@@ -220,21 +291,23 @@ void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly)
         g_repeatDir = 0;
     else if (dir != g_repeatDir)
         g_repeatDir = dir, g_repeatAt = now + 350, Adjust(row, dir);
-    else if (now >= g_repeatAt && row != 0)
+    else if (now >= g_repeatAt && row != kRowWho && row != kRowScreens)
         g_repeatAt = now + 60, Adjust(row, dir);
     // Cross: the other choice, or the reset; Square: this row back to none
-    if (down(14) && row == 0)
+    if (down(14) && row == kRowScreens)
+        Adjust(row, g_screens.load() == 2 ? -2 : 1);
+    if (down(14) && row == kRowWho)
         Adjust(0, g_thisCar.load() ? -1 : 1);
-    if (down(14) && row == kRowCount - 1)
+    if (down(14) && row == kRowReset)
     {
         std::lock_guard lock(g_lock);
         Edited() = SeatSettings{};
         g_changed = true, g_version++;
     }
-    if (down(15) && row >= 1 && row <= kFieldCount)
+    if (down(15) && row >= kRowField && row < kRowReset)
     {
         std::lock_guard lock(g_lock);
-        Edited().*kFields[row - 1].at = 0;
+        Edited().*kFields[row - kRowField].at = 0;
         g_changed = true, g_version++;
     }
     // Triangle, Circle, Select or Start: back to the pause menu
@@ -244,9 +317,11 @@ void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly)
 
 int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
 {
-    selected = g_row.load();
+    int list[kMaxRows];
+    const int n = RowList(list);
+    selected = std::clamp(g_row.load(), 0, n - 1);
     version = g_version.load();
-    if (max < kRowCount)
+    if (max < n)
         return 0;
     const bool thisCar = g_thisCar.load();
     SeatSettings s;
@@ -254,18 +329,32 @@ int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
         std::lock_guard lock(g_lock);
         s = Edited();
     }
-    for (int i = 0; i < kRowCount; i++)
+    for (int i = 0; i < n; i++)
         rows[i] = ChasePageRow{}, rows[i].fill = -1;
     strncpy_s(rows[0].label, "Change it for", _TRUNCATE);
     rows[0].choices = 2, rows[0].choice = thisCar ? 1 : 0;
     strncpy_s(rows[0].names[0], "All cars", _TRUNCATE);
     strncpy_s(rows[0].names[1], "This car", _TRUNCATE);
+    if (list[1] == kRowScreens)
+    {
+        strncpy_s(rows[1].label, "Screens stand at", _TRUNCATE);
+        if (RealScreens())
+        {
+            rows[1].choices = 3, rows[1].choice = g_screens.load();
+            strncpy_s(rows[1].names[0], "Own seat", _TRUNCATE);
+            strncpy_s(rows[1].names[1], "Wheel", _TRUNCATE);
+            strncpy_s(rows[1].names[2], "Windscreen", _TRUNCATE);
+        }
+        else
+            strncpy_s(rows[1].value, "Set their sizes first (F7)", _TRUNCATE);
+    }
+    const int fields = n - 1 - kFieldCount;
     const TripleSettings& t = GetSettings().triple;
     const bool vr = MultiviewVr(), screens = !vr && TripleOn() && (t.physical || t.fov > 1.0f);
     for (int k = 0; k < kFieldCount; k++)
     {
         const Field& f = kFields[k];
-        ChasePageRow& r = rows[k + 1];
+        ChasePageRow& r = rows[fields + k];
         const float v = s.*f.at;
         strncpy_s(r.label, f.label, _TRUNCATE);
         const bool fov = f.at == &SeatSettings::fov, tilt = f.at == &SeatSettings::tilt;
@@ -287,9 +376,56 @@ int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
             snprintf(r.value, sizeof r.value, v == 0 ? "0 cm" : "%+.0f cm", double(v) * 100);
         r.fill = (v - f.lo) / (f.hi - f.lo);
     }
-    strncpy_s(rows[kRowCount - 1].label, thisCar ? "Reset this car" : "Reset all cars' setting", _TRUNCATE);
-    rows[kRowCount - 1].button = true;
-    return kRowCount;
+    strncpy_s(rows[n - 1].label, thisCar ? "Reset this car" : "Reset all cars' setting", _TRUNCATE);
+    rows[n - 1].button = true;
+    return n;
+}
+
+bool SeatWantsWindscreen(float moved[3])
+{
+    if (g_screens.load() != kAtWindscreen || !RealScreens() || !SeatViewShown())
+        return false;
+    std::lock_guard lock(g_lock);
+    const auto it = g_known.find(g_car);
+    if (it == g_known.end() || it->second.measured || GetTickCount64() - g_drawnAt < 150) // (the picture may be from before a move)
+        return false;
+    for (int k = 0; k < 3; k++)
+        moved[k] = g_drawn[k];
+    return true;
+}
+
+void SeatWindscreen(float level, float foot)
+{
+    std::lock_guard lock(g_lock);
+    Car& c = g_known[g_car];
+    const ULONGLONG now = GetTickCount64();
+    if (!c.asked)
+        c.asked = now;
+    if (foot <= 0) // (a side screen's picture has not all of the car: none only when none of them had it)
+    {
+        if (c.since || now - c.asked < 2000)
+            return;
+    }
+    else if (!c.since || std::fabs(level - c.level) > 0.01f || std::fabs(foot - c.foot) > 0.02f)
+    {
+        c.since = now, c.level = level, c.foot = foot;
+        return;
+    }
+    else if (now - c.since < 300)
+        return;
+    c.measured = true;
+    Log("cockpit seat: %s: windscreen %.2f m ahead at eye level, %.2f m at its foot, steering wheel %.2f m: seat %+.0f cm", CarKey().c_str(), level, foot, c.wheel, ForScreens() * 100);
+}
+
+// from the game, as the cockpit becomes the view: the car's seat and its steering wheel (its space: front at -z) and the
+// eye made from them (src/game/runtime/cockpit.c)
+extern "C" void GT4_GAME_ABI gt4_seat_car(const float* seat, const float* wheel, const float* eye)
+{
+    std::lock_guard lock(g_lock);
+    g_car = { seat[0], seat[1], seat[2], wheel[0], wheel[1], wheel[2] };
+    const float d = eye[2] - wheel[2];
+    g_known[g_car].wheel = d > 0.2f && d < 1.0f ? d : 0.0f;
+    g_drawnAt = GetTickCount64();
 }
 
 // --- from the race draw. m: the picture's view (world to camera, row vectors: p.x r0 + p.y r1 + p.z r2 + r3); mount: the
@@ -300,7 +436,13 @@ extern "C" void GT4_GAME_ABI gt4_seat_move(float* m, int mount, const float* ang
     g_shown = mount == kMount, g_shownAt = GetTickCount64();
     if (mount != kMount || !ang)
         return;
-    const SeatSettings s = Now();
+    SeatSettings s = Now();
+    {
+        std::lock_guard lock(g_lock);
+        s.ahead += ForScreens();
+        if (g_drawn[0] != s.right || g_drawn[1] != s.up || g_drawn[2] != s.ahead)
+            g_drawn[0] = s.right, g_drawn[1] = s.up, g_drawn[2] = s.ahead, g_drawnAt = GetTickCount64();
+    }
     if (s.up == 0 && s.ahead == 0 && s.right == 0)
         return;
     // the cockpit's camera is fixed to the car, level in it: its own axes are the car's (camera space: x right, y up,

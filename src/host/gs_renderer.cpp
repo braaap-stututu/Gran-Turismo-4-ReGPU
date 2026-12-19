@@ -6239,40 +6239,93 @@ static bool EyeOf(const native::ShapeDraw& s, double eye[3]) // (in the shape's 
 }
 float g_insideLight = -1; // how light it is outside: 1 a sunny day; below 0: the cabin stays black, as GT4 has it
 static uint8_t InsideOf(uint32_t shape) { return shape < g_insideSkip.size() ? g_insideSkip[shape] : 0; }
+// How far straight ahead of a point of the car's space (metres, its front at -z) the car the eye is in has a surface; 0: none
+static float AheadOf(const hal::GsFrame& f, const std::vector<uint8_t>& turned, float x, float y, float z)
+{
+    float best = 0;
+    const uint16_t* all = reinterpret_cast<const uint16_t*>(g_meshMirror);
+    for (const size_t k : g_insideRun)
+    {
+        const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
+        const uint32_t nv = std::min<uint32_t>(sd.verts, 128);
+        const float way = turned[k] ? -1.0f / 4096 : 1.0f / 4096;
+        float q[128][3];
+        for (uint32_t n = 0; n < nv; n++)
+            ShapePoint(sd, n, q[n]), q[n][0] = q[n][0] * way - x, q[n][1] = q[n][1] / 4096 - y, q[n][2] = z - q[n][2] * way;
+        for (uint32_t t = 0; t + 2 < sd.indices; t += 3)
+        {
+            const uint16_t* ix = all + sd.index + t;
+            if (ix[0] >= nv || ix[1] >= nv || ix[2] >= nv)
+                continue;
+            const float *a = q[ix[0]], *b = q[ix[1]], *c = q[ix[2]];
+            const float l0 = b[0] * c[1] - b[1] * c[0], l1 = c[0] * a[1] - c[1] * a[0], l2 = a[0] * b[1] - a[1] * b[0], sum = l0 + l1 + l2;
+            if (std::fabs(sum) < 1e-7f || l0 * sum < 0 || l1 * sum < 0 || l2 * sum < 0)
+                continue;
+            const float d = (l0 * a[2] + l1 * b[2] + l2 * c[2]) / sum;
+            if (d > 0.05f && (best == 0 || d < best))
+                best = d;
+        }
+    }
+    return best;
+}
+// Where the windscreen is, for the cockpit's seat on triple screens (hal/cockpit_seat.h; once a car): from the driver's
+// eye the first surface ahead is its glass, and lower down it goes on in a straight line to its foot at the dashboard
+static void FindWindscreen(const hal::GsFrame& f, const std::vector<uint8_t>& turned)
+{
+    float moved[3];
+    if (f.view != 1 || !SeatWantsWindscreen(moved)) // (the middle screen's picture has it)
+        return;
+    const float x = g_insideEye[0] - moved[0], y = g_insideEye[1] - moved[1], z = g_insideEye[2] + moved[2];
+    float level = 0, foot = 0;
+    for (int side = -1; side <= 1; side++)
+    {
+        const float at = x + float(side) * 0.12f, d0 = AheadOf(f, turned, at, y, z), d1 = AheadOf(f, turned, at, y - 0.02f, z), d2 = AheadOf(f, turned, at, y - 0.04f, z);
+        // (glass: no steeper back than about 20 degrees off level, and straight)
+        if (!(d0 > 0.15f && d0 < 1.5f && d1 >= d0 - 0.005f && d1 < d0 + 0.06f && std::fabs(d2 - 2 * d1 + d0) < 0.01f))
+            continue;
+        float last = d2, step = (d2 - d0) / 2;
+        for (int down = 3; down <= 15; down++)
+        {
+            const float d = AheadOf(f, turned, at, y - 0.02f * float(down), z);
+            if (d == 0 || std::fabs(d - last - step) > 0.015f)
+                break;
+            step = step * 0.7f + (d - last) * 0.3f, last = d;
+        }
+        if (side == 0 || level == 0)
+            level = d0;
+        foot = std::max(foot, last);
+    }
+    SeatWindscreen(level, foot);
+}
 void InsideCar(const hal::GsFrame& f)
 {
     g_insideRun.clear(), g_insideSkip.clear();
     if (!g_meshMirror)
         return;
-    for (size_t k = 0; k < f.prims.size();)
+    // (most pieces with the eye at one place of their space; a car's are often drawn a few at a time, and a side
+    // screen's picture has only some of them)
+    struct Place { double eye[3]; size_t first, n; };
+    static std::vector<Place> places;
+    places.clear();
+    for (size_t k = 0; k < f.prims.size(); k++)
+        if (f.prims[k].type == native::kPrimShape)
+        {
+            const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
+            double eye[3];
+            if (sd.pre < 1 || sd.pre > 3 || !EyeOf(sd, eye) || !(std::fabs(eye[0]) < 1.2 * 4096 && eye[1] > 0 && eye[1] < 2.5 * 4096 && std::fabs(eye[2]) < 3.0 * 4096))
+                continue;
+            const auto at = std::find_if(places.begin(), places.end(), [&](const Place& p) { return std::fabs(p.eye[0] - eye[0]) + std::fabs(p.eye[1] - eye[1]) + std::fabs(p.eye[2] - eye[2]) < 0.02 * 4096; });
+            if (at != places.end())
+                at->n++;
+            else if (places.size() < 64)
+                places.push_back({ { eye[0], eye[1], eye[2] }, k, 1 });
+        }
+    const auto most = std::max_element(places.begin(), places.end(), [](const Place& a, const Place& b) { return a.n < b.n; });
+    if (most != places.end() && most->n >= (SeatViewShown() ? 4u : 12u))
     {
-        if (f.prims[k].type != native::kPrimShape)
-        {
-            k++;
-            continue;
-        }
-        const native::ShapeDraw& first = f.shapes[f.prims[k].v[2].rgba];
-        size_t end = k + 1, n = 1;
-        std::vector<size_t> run{ k };
-        double eye[3];
-        const bool near_ = first.pre >= 1 && first.pre <= 3 && EyeOf(first, eye) && std::fabs(eye[0]) < 1.2 * 4096 && eye[1] > 0 && eye[1] < 2.5 * 4096 && std::fabs(eye[2]) < 3.0 * 4096;
-        for (; end < f.prims.size(); end++)
-            if (f.prims[end].type == native::kPrimShape)
-            {
-                if (memcmp(f.shapes[f.prims[end].v[2].rgba].k, first.k, 64) != 0)
-                    break;
-                n++;
-                if (near_)
-                    run.push_back(end);
-            }
-        if (near_ && n >= 12)
-        {
-            g_insideRun = run;
-            for (int c = 0; c < 3; c++)
-                g_insideEye[c] = float(eye[c] / 4096.0);
-            break;
-        }
-        k = end;
+        g_insideRun.push_back(most->first);
+        for (int c = 0; c < 3; c++)
+            g_insideEye[c] = float(most->eye[c] / 4096.0);
     }
     if (g_insideRun.empty())
         return;
@@ -6291,6 +6344,7 @@ void InsideCar(const hal::GsFrame& f)
             if (std::fabs(y) < 0.02 && (same || turn))
                 g_insideRun.push_back(k), turned[k] = !same;
         }
+    FindWindscreen(f, turned);
     // Whose eyes these are: a closed car's driver is a flat dark figure about the head, an open one's helmet a model of its
     // own, both placed by themselves (not the car's matrix). What is small and right at the eye is that
     g_insideSkip.assign(f.shapes.size(), 0);
