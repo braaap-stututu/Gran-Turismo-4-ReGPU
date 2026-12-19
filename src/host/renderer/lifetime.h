@@ -9,10 +9,7 @@ constexpr bool CanRetire(uint32_t view, uint64_t lastUse, uint64_t picture, unsi
 {
     return view && lastUse && picture > lastUse && picture - lastUse > slots;
 }
-}
 
-namespace renderer
-{
 // Only same-format, whole 2D copies are used by the target cache.
 template<class Desc> constexpr bool MatchingSurfaces(const Desc& a, const Desc& b)
 {
@@ -28,10 +25,24 @@ struct PageHistory
 {
     static constexpr unsigned Count = 512;
     uint64_t stamp[Count]{};
+    // A picture usually writes the same range hundreds of times. Track
+    // contiguous coverage per start, independently of overlapping writes
+    // from other surfaces. Equal timestamps at the two ends can hide gaps.
+    struct Range { uint64_t picture = 0; unsigned pages = 0; };
+    Range covered[Count]{};
     void Write(unsigned start, unsigned pages, uint64_t picture)
     {
-        for (unsigned i = 0; i < pages && i < Count; ++i)
+        start %= Count;
+        if (pages > Count)
+            pages = Count;
+        auto& range = covered[start];
+        if (range.picture != picture)
+            range = { picture, 0 };
+        if (pages <= range.pages)
+            return;
+        for (unsigned i = range.pages; i < pages; ++i)
             stamp[(start + i) % Count] = picture;
+        range.pages = pages;
     }
     bool MostlyReplaced(unsigned start, unsigned pages, uint64_t lastUse) const
     {

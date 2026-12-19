@@ -21,6 +21,16 @@ int main()
     assert(history.MostlyReplaced(0, 2, 3));
     assert(!history.MostlyReplaced(0, 2, 4));
     assert(!history.MostlyReplaced(0, 0, 0));
+    history.Write(510, 1, 5);
+    history.Write(2, 1, 5);
+    assert(!history.MostlyReplaced(510, 5, 4));
+    history.Write(510, 5, 5);
+    history.Write(510, 2, 5);
+    assert(history.MostlyReplaced(511, 3, 4));
+    history.Write(510, 1, 6);
+    assert(!history.MostlyReplaced(510, 5, 5));
+    history.Write(510, 512, 6);
+    assert(history.MostlyReplaced(0, 512, 5));
     Surface a{640, 448, 1, 2, 1, 1, {1, 0}}, b = a;
     assert(renderer::MatchingSurfaces(a, b));
     b.Format++;

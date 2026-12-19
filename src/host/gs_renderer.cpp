@@ -5579,6 +5579,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         };
         constexpr uint32_t shapesMark = 1;
         PhaseMark("draw prep");
+        const bool original = GetSettings().profile == Profile::Original;
         const bool depthFirst = g_native.h && !shadow && g_depthFirst.On();
         g_depthFirst.Close();
         size_t segEnd = 0;     // the primitives from i drawn into one frame buffer in a row end here
@@ -5627,7 +5628,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             const bool wideNow = needW >= 512 || (needW >= 256 && ((p0.test >> 16) & 1) && (((p0.test >> 17) & 3) > 1 || !((p0.zbuf >> 32) & 1)));
             // At 1x, classify the scene by its dimensions on both geometry
             // paths. A VU1 frame has no shape command to identify it by.
-            const bool fixedScene = GetSettings().profile == Profile::Original && needH > 288 &&
+            const bool fixedScene = original && needH > 288 &&
                 fbp != uint32_t(f.displayFb & 0x1FF) * 32;
             if (wideNow && (fixedScene || NativeNow()))
                 g_makeGrid = needH > 288 ? GridsNow().scene : GridsNow().wide;
@@ -5899,11 +5900,12 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // the last 6 vertices are the present quad's (a merged frame filled the buffer to the end and
             // the quad was written past it)
             // native shapes: runs of their own, each an indexed draw (no vertices here)
-            const bool shapes = p0.type == native::kPrimShape;
+            const auto operation = p0.Operation();
+            const bool shapes = operation == hal::GsPrim::Op::Shape;
             for (; j < f.prims.size() && used + 12 <= kMaxVertices; j++)
             {
                 const hal::GsPrim& p = f.prims[j];
-                if (p.Operation() != p0.Operation() || (darkens && p.composite != p0.composite))
+                if (p.Operation() != operation || (darkens && p.composite != p0.composite))
                     break;
                 if (p.frame != p0.frame || p.scissor != p0.scissor || ((p.prim >> 4) & 1) != textured || ((p.prim >> 6) & 1) != blend || (blend && p.alpha != p0.alpha) || (textured && (p.tex0 != p0.tex0 || p.tex != p0.tex || p.fbTex != p0.fbTex || p.memIdxFbp != p0.memIdxFbp ||
                                   p.memClutFbp != p0.memClutFbp || p.clamp != p0.clamp || p.tex1 != p0.tex1 || p.memIdx != p0.memIdx || p.memPal != p0.memPal)) ||
