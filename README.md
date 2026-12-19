@@ -208,7 +208,6 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 ## Known issues
 
 - **Deep Forest Raceway reversed:** the picture turns white for a moment (reported on AMD graphics).
-- **Spec II** stays a 32-bit game with the older renderer.
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
@@ -218,8 +217,10 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
   - You hear the engines of the eight loudest cars around you.
   - Saved replays keep the first eight cars; pit crews and B-spec show the first six.
   - Saving partway through a championship and continuing later hasn't been tested with more than six cars.
-- **Spec II:** only version 1.10 (Full) runs. Championships, endurance races and the online-only pages are not yet
-  tested.
+- **Spec II:** only version 1.10 (Full) runs, as a 32-bit game with the older renderer. Championships, endurance
+  races and the online-only pages are not yet tested.
+- **Triple screens and VR** haven't been tried on real triple-screen or headset hardware yet.
+- **Linux** has only run under Wine in WSL2 on a software Vulkan driver, not yet on a real Linux graphics driver.
 - **GT Mode:** long championships and endurance races haven't been played through yet.
 - **Wheels:** not every brand has been tried. If yours pulls the wrong way, turn on **Invert force feedback** in the
   Wheel tab; if a pedal, button or shifter is wrong, please send a report and say which devices you have.
