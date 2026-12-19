@@ -8,7 +8,7 @@ Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhance
 
 - [x] Turn the VU1 checker into a failing regression test with coverage and input checks.
 - [x] Compare aligned image sequences, including intermediate and reference GS buffers, with difference images and regression thresholds.
-- [ ] Run deterministic native versus fallback races, compare physics and images, and document how to repeat with PCSX2 references.
+- [x] Run deterministic native versus fallback races, compare physics and images, and document how to repeat with PCSX2 references.
 
 ## 1. Resource stability
 
@@ -40,3 +40,4 @@ Use ignored build directories for tests. The user's third_party/gt4-decomp check
 - Native checker tested with Clang C++20 on Linux (`-fdeclspec -msse4.1 -fno-strict-aliasing`). A local Nürburgring recording from the fallback path yielded 1,598 decoded calls in 25 kinds, 49,460 comparable vertices and zero mismatches. Missing, empty and truncated inputs fail with exit 2. Capture with `GT4_NATIVE=0` since successful native dispatch returns before recording. Use matching process bitness.
 - Baseline build exposed stale game objects after the 32 to 64 grid change. The sorter still used a count at offset 256 while the caller wrote offset 512. Rebuild the game with `tools/port_build.py --force` when switching header revisions. The local ignored build/native-study/rebuild.sh uses a private pinned clone and produces base.exe. Do not overwrite that reference with a modified build.
 - `python tests/renderer/test_compare.py` passes with Pillow and NumPy. Compare aligned images with `python tools/render_compare.py expected actual build/diff`. Use the same step filenames in each directory. It enforces exact equality unless both tolerances are deliberately selected. Export scene or alpha PNGs from a software PCSX2 state with `tools/pcsx2_gsmem.py` and use `--field 0` for a double-height port capture at the corresponding field.
+- `python tools/render_race.py build/pair --disc PATH` uses isolated saves, the automation gate, fixed clock and a skipped countdown to align cameras. A native/native control (add `--baseline EXE`) matched all RGB pixels on Tsukuba at steps 180, 181, 360. Display alpha can retain boot lettering in the masked channel, so report it separately and opt into gating with `--check-alpha`. CPU/native at the same steps had identical 360-frame physics via phys_trace and matching cameras. Mean absolute RGB errors were 0.748, 0.742, 0.663 levels. Exact RGB comparison correctly failed. No actual PS2/PCSX2 race capture is bundled or implied by this comparison.
