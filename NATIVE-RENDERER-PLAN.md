@@ -7,7 +7,7 @@ Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhance
 ## 2. Establish references first
 
 - [x] Turn the VU1 checker into a failing regression test with coverage and input checks.
-- [ ] Compare aligned image sequences, including intermediate and reference GS buffers, with difference images and regression thresholds.
+- [x] Compare aligned image sequences, including intermediate and reference GS buffers, with difference images and regression thresholds.
 - [ ] Run deterministic native versus fallback races, compare physics and images, and document how to repeat with PCSX2 references.
 
 ## 1. Resource stability
@@ -39,3 +39,4 @@ Use ignored build directories for tests. The user's third_party/gt4-decomp check
 
 - Native checker tested with Clang C++20 on Linux (`-fdeclspec -msse4.1 -fno-strict-aliasing`). A local Nürburgring recording from the fallback path yielded 1,598 decoded calls in 25 kinds, 49,460 comparable vertices and zero mismatches. Missing, empty and truncated inputs fail with exit 2. Capture with `GT4_NATIVE=0` since successful native dispatch returns before recording. Use matching process bitness.
 - Baseline build exposed stale game objects after the 32 to 64 grid change. The sorter still used a count at offset 256 while the caller wrote offset 512. Rebuild the game with `tools/port_build.py --force` when switching header revisions. The local ignored build/native-study/rebuild.sh uses a private pinned clone and produces base.exe. Do not overwrite that reference with a modified build.
+- `python tests/renderer/test_compare.py` passes with Pillow and NumPy. Compare aligned images with `python tools/render_compare.py expected actual build/diff`. Use the same step filenames in each directory. It enforces exact equality unless both tolerances are deliberately selected. Export scene or alpha PNGs from a software PCSX2 state with `tools/pcsx2_gsmem.py` and use `--field 0` for a double-height port capture at the corresponding field.
