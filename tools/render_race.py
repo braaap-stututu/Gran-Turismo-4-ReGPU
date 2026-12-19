@@ -17,6 +17,8 @@ def capture(args, name, exe, native):
     env = {"GT4_NATIVE": str(native), "GT4_DISCORD": "0", "GT4_SHARP_HUD": "0",
            "GT4_CAR_DETAIL": "0", "GT4_NATIVE_LOG": "1", "GT4_PHYS_TRACE": to_wine_path(trace),
            "GT4_PHYS_TRACE_FRAMES": str(args.steps[-1])}
+    if name == "candidate" and args.replay_at:
+        env["GT4_COMMAND_REPLAY"] = str(args.replay_at)
     instance = GT4Instance.launch(exe=exe, disc=args.disc, direct_race={"course": args.track, "skip_countdown": True}, autodrive=True,
                                   clock_seed=42, physics_hz=60, extra_env=env)
     try:
@@ -42,6 +44,10 @@ def capture(args, name, exe, native):
         if instance.log_path.exists():
             shutil.copyfile(instance.log_path, root / "gt4.log")
         instance.close()
+    if name == "candidate" and args.replay_at:
+        log = (root / "gt4.log").read_text(errors="replace")
+        if "command replay: PASS" not in log or "command replay: FAIL" in log:
+            raise ValueError(f"GPU replay missing or mismatched in {root}")
     frames = phys_trace.load(trace)
     if (len(frames) != args.steps[-1] or not all(cars for _, cars, _ in frames)
             or sum(16 + len(clock) + sum(map(len, cars)) for _, cars, clock in frames) != trace.stat().st_size
@@ -58,10 +64,13 @@ def main():
     parser.add_argument("--track", default="tsukuba")
     parser.add_argument("--steps", type=int, nargs="+", default=[180, 181, 360])
     parser.add_argument("--baseline", type=Path, help="compare two native builds instead of CPU and native")
+    parser.add_argument("--replay-at", type=int, help="require an exact GPU replay of the Nth eligible native picture")
     parser.add_argument("--check-alpha", action="store_true", help="also gate display alpha, which can retain boot art")
     parser.add_argument("--tolerance", type=int, default=0)
     parser.add_argument("--fraction", type=float, default=0)
     args = parser.parse_args()
+    if args.replay_at is not None and args.replay_at < 1:
+        parser.error("--replay-at must be positive")
     args.out.mkdir(parents=True)
     a = capture(args, "reference", args.baseline or args.exe, int(bool(args.baseline)))
     b = capture(args, "candidate", args.exe, 1)

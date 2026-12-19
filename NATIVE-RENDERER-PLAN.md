@@ -25,7 +25,7 @@ Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhance
 
 - [x] Make draw, shape, copy and combined pass metadata explicit and preserve order across merging and remapping.
 - [x] Track resource dependencies and validate transformations against them.
-- [ ] Capture and replay rendering commands independently of live gameplay, with a round-trip test.
+- [x] Capture and replay rendering commands independently of live gameplay, with a round-trip test.
 
 ## 5. Fidelity
 
@@ -47,3 +47,4 @@ Use ignored build directories for tests. The user's third_party/gt4-decomp check
 - The generated shader matched the original embedded bytes. The renderer keeps private D3D state in one translation unit, with separate sources for descriptors, geometry, texture uploads and packs, HUD upscaling, multiview and pass folding. Rebuilt and compared to aeaa370 native Tsukuba. RGB and camera matched at all three steps and physics matched across 360 frames. Display alpha varied as in the control.
 - Shape and local copy commands now have distinct kinds. Frame remapping, typed composites and tile pages passed host tests. The native reference comparison again matched all RGB checkpoints, cameras and 360 physics frames.
 - Pass tests run the optimizer on a local copy reading a nominally dead buffer and on glare whose input is overwritten before a fold. The safe cases still fold. Native baseline RGB and physics remained identical.
+- Pass --replay-at 100 to tools/render_race.py to require a GPU round trip, or set GT4_COMMAND_REPLAY=100. The Nth eligible native picture is captured in memory after pass folding and replayed into independent shadow surfaces before retiring the mesh pages. It takes no new GS frame or simulation input. Compares every byte of the most frequently shape-drawn target and its separate alpha plane. Excludes multiview, sync, held and interpolated frames. This is a bounded diagnostic, with a GPU wait, not a portable disk trace. Both a 6047-command/687-shape and 2623-command/1223-shape frame passed. The latter also passed baseline RGB, camera and physics comparisons.

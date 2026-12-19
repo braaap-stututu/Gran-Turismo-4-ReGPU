@@ -4817,6 +4817,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 #include "renderer/multiview.inl"
 
 #include "renderer/passes.inl"
+#include "renderer/command_replay.inl"
 
 void NoteCost(std::chrono::steady_clock::duration d);
 int InBetweenPlan(hal::GsFrame& f, std::chrono::steady_clock::time_point takenAt);
@@ -4970,7 +4971,14 @@ void GsRendererFrame()
         InBetweenPictures(f, false);
     const auto t0 = std::chrono::steady_clock::now();
     const int64_t paced0 = PresenterPacedNs();
-    g_r.snapshot = plan == 2 || hold;
+    std::unique_ptr<CommandReplay> replay;
+    if (have && !hold && !plan && CaptureCommands(f))
+    {
+        replay = std::make_unique<CommandReplay>();
+        replay->Capture(f);
+        g_commandReplay = replay.get();
+    }
+    g_r.snapshot = plan == 2 || hold || replay != nullptr;
     g_r.snapGen++;
     if (have) // (a picture with no new frame goes on showing what the last one showed)
         g_r.heldGen = hold ? g_r.snapGen : 0;
@@ -4989,6 +4997,11 @@ void GsRendererFrame()
     g_drawView = -1;
     g_triSkipSlot = false;
     g_r.snapshot = false;
+    if (replay)
+    {
+        replay->Replay();
+        g_commandReplay = nullptr;
+    }
     if (have)
         NoteCost(std::chrono::steady_clock::now() - t0 - std::chrono::nanoseconds(PresenterPacedNs() - paced0));
     static const bool timing = getenv("GT4_INB_TIMING") != nullptr;
@@ -6521,6 +6534,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     }
 
     PhaseMark("vertices");
+    if (g_commandReplay)
+        g_commandReplay->Record(list, shadow);
     // this view's copies of the buffers read back as the last picture (g_viewHist), as it left them;
     // a buffer not read that way for 10 s of pictures is let go
     if (have && !shadow && g_drawView >= 0)
