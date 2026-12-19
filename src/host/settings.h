@@ -163,6 +163,9 @@ struct Settings
     // showroom_rotate: the right stick turns the car on GT4's showroom turntable, which starts turning by
     // itself again two seconds after the stick is let go; clicking the stick zooms (src/hal/look_camera.cpp)
     bool showroomRotate = true;
+    // roofs_down: convertibles race with their roofs down, where GT4 has such a body (77 cars); false: as GT4, with two
+    // cars on the track at most
+    bool roofsDown = true;
     // The older upscaler, in no menu (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
     // redrawn this many times larger on the GPU when first drawn (gs_renderer.cpp, UpscaledFor), from
     // the textures the game reads off the disc: 1 off, 3 for 1080p, 4 for 1440p

@@ -98,6 +98,8 @@ const std::vector<Page>& Pages()
                   { "13", 13, "13" }, { "14", 14, "14" }, { "15", 15, "15" }, { "16", 16, "16" }, { "18", 18, "18" },
                   { "20", 20, "20" }, { "24", 24, "24" }, { "28", 28, "28" }, { "32", 32, "32" },
                   { "40", 40, "40" }, { "48", 48, "48" }, { "56", 56, "56" }, { "64", 64, "64" } } },
+              { "Convertibles", "Roofs down in races. Original does so with two cars at most.", "roofs_down", [] { return double(S().roofsDown); }, [](double v) { S().roofsDown = v != 0; },
+                { { "Original", 0, "false" }, { "Roof down", 1, "true" } } },
               { "Career laps", "More laps in GT Mode events and championships, from the next race.", "lap_multiplier", [] { return double(S().lapMultiplier); },
                 [](double v) { S().lapMultiplier = float(v); },
                 { { "1x (PS2)", 1, "1" }, { "1.25x", 1.25, "1.25" }, { "1.5x", 1.5, "1.5" }, { "2x", 2, "2" }, { "2.5x", 2.5, "2.5" }, { "3x", 3, "3" }, { "4x", 4, "4" },

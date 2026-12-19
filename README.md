@@ -399,6 +399,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `gt3_camera` | `true`, `false` (default) | GT4's own chase view follows the car as loosely as GT3's did |
 | `look_camera` | `true` (default), `false` | use the right stick to turn the race camera |
 | `showroom_rotate` | `true` (default), `false` | the right stick turns the car on show in the dealerships, the garage and Arcade's car selection; clicking it zooms |
+| `roofs_down` | `true` (default), `false` | convertibles race with their roofs down (the 77 cars GT4 has an open body for, its driver and dashboard included); `false`: as GT4, with two cars on the track at most |
 | `stick_deadzone_left`, `stick_deadzone_right` | `auto` (default), or 0 to 50 | a controller stick's deadzone, in % of its travel; `auto` is about 25 for Xbox-style controllers and 10 for PlayStation ones |
 
 Ultracam's keys (its pause-menu page writes them; values outside the ranges are clamped):

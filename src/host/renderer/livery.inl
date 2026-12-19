@@ -601,6 +601,34 @@ void InsideCar(const hal::GsFrame& f)
             c = *e ? e + 1 : e;
         }
     }
+    // GT4_BODY_DUMP=file (tests): the car's pieces as triangles in its own space (metres), once, 18 s in
+    static const char* dump = getenv("GT4_BODY_DUMP");
+    if (dump && hal::GameSeconds() > 18)
+    {
+        if (FILE* o = fopen(std::exchange(dump, nullptr), "w"))
+        {
+            for (const size_t k : g_insideRun)
+            {
+                const hal::GsPrim& p = f.prims[k];
+                const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
+                const float way = (turned[k] ? -1.0f : 1.0f) / g_insideUnit;
+                const TexLook look = LiveryTexLook(f, p);
+                fprintf(o, "s %zu %u %u %u %llx %d %d %016llx %.2f %.2f %.2f %.2f\n", k, sd.light, sd.pre, (p.prim >> 6) & 1, (unsigned long long)p.test, p.tex >= 0 ? f.textures[size_t(p.tex)]->w : 0, p.tex >= 0 ? f.textures[size_t(p.tex)]->h : 0, (unsigned long long)look.hash, look.rgb[0], look.rgb[1], look.rgb[2], look.solid);
+                for (uint32_t v = 0; v < sd.verts; v++)
+                {
+                    float q[3];
+                    ShapePoint(sd, v, q);
+                    int32_t t[2];
+                    memcpy(t, g_meshMirror + sd.mesh + v * native::kVertexBytes + 12, 8);
+                    fprintf(o, "v %.4f %.4f %.4f %.4f %.4f\n", q[0] * way, q[1] / g_insideUnit, q[2] * way, t[0] / 4096.0f, t[1] / 4096.0f);
+                }
+                const uint16_t* ix = reinterpret_cast<const uint16_t*>(g_meshMirror) + sd.index;
+                for (uint32_t n = 0; n + 2 < sd.indices; n += 3)
+                    fprintf(o, "f %u %u %u\n", ix[n], ix[n + 1], ix[n + 2]);
+            }
+            fclose(o);
+        }
+    }
     static const bool log = getenv("GT4_INSIDE_LOG") != nullptr;
     static ULONGLONG at = 0;
     if (log && !g_insideRun.empty() && GetTickCount64() - at > 4000)

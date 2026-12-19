@@ -31,7 +31,7 @@ struct SettingsProfile
             s.carDetail = 0;
             s.sharpHud = s.ultrawide = s.texturePacks = s.clarity = false;
             s.deflicker = true;
-            s.clearSound = s.triggerEffects = s.lookCamera = s.showroomRotate = s.chase.inCycle = false;
+            s.clearSound = s.triggerEffects = s.lookCamera = s.showroomRotate = s.roofsDown = s.chase.inCycle = false;
             if (s.profile == Profile::Original)
             {
                 s.nativeLines = false;

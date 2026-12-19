@@ -205,6 +205,7 @@ void LoadSettings(const std::filesystem::path& ini)
         else if (key == "trigger_effects") s.triggerEffects = ParseBool(value);
         else if (key == "look_camera") s.lookCamera = ParseBool(value);
         else if (key == "showroom_rotate") s.showroomRotate = ParseBool(value);
+        else if (key == "roofs_down") s.roofsDown = ParseBool(value);
         else if (key == "ui_upscale") s.uiUpscale = ParseUiUpscale(value);
         else if (key == "ui_font") s.uiFont = value;
         else if (key == "disc") s.disc = value;
@@ -519,3 +520,4 @@ extern "C" const ChaseCamSettings* gt4_chase_settings(void)
 {
     return &GetSettings().chase;
 }
+extern "C" int GT4_GAME_ABI gt4_roofs_down() { return GetSettings().roofsDown; }

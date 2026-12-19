@@ -40,6 +40,8 @@ look_camera = true
 # the right stick turns the car on show in the dealerships, the garage and Arcade's car selection (it turns by
 # itself again two seconds after you let go); clicking the stick zooms in and out
 showroom_rotate = true
+# convertibles race with their roofs down (those GT4 has such a body for); false: GT4 does so with two cars on the track at most
+roofs_down = true
 # the controller sticks' deadzones, in % of their travel (0 to 50); auto: the usual size for the controller
 # (about 25 for an Xbox-style one, 10 for a DualShock 4 or DualSense)
 stick_deadzone_left = auto
