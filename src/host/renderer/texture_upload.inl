@@ -41,10 +41,9 @@ UINT TextureFor(const hal::GsTexture& tx, ID3D12GraphicsCommandList* list)
     }
     const auto texT0 = std::chrono::steady_clock::now();
     struct TexTime { std::chrono::steady_clock::time_point t0; ~TexTime() { g_hitch.texMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } texTime{ texT0 };
-    Texture& t = g_r.textures[key];
+    Texture& t = ReserveTexture(key);
     g_hitch.textures++, g_hitch.uploadKb += tw * th * 4 / 1024;
     t.hash = hash;
-    t.lastUse = g_r.number;
     g_texAlphaMin = t.alphaMin = LeastAlpha(tx), g_texMips = t.mips = false, g_texCut = t.cutout = false;
     const auto ms = [](std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); };
     auto c0 = std::chrono::steady_clock::now();

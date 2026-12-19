@@ -55,6 +55,26 @@ What works:
 - Sound: menu effects and music, engines, tyres and race music, with the PS2's reverb.
 - Saves in the PS2's own memory card format.
 
+## Game presets
+
+Fresh installs use **Enhanced**. Choose **Original** or **Original HD** on the launcher's Graphics tab
+for GT4's 4:3 framing, 60 Hz physics, original car detail, HUD, cameras and sound filter. Both leave
+the right stick available for GT4's own controls. Changing individual choices shows **Custom**.
+
+| Preset | Picture | Driving and sound |
+|---|---|---|
+| Original | 1× GS sampling for the 640×448 scene, 4:3 | GT4 timing, cameras and sound filter |
+| Original HD | Window resolution, 4:3 | Same as Original |
+| Enhanced | Window aspect, high car detail, Sharp UI, Clarity and texture packs | 360 Hz, extra camera and right-stick controls, trigger effects and clear sound |
+
+Presets leave the disc, saves, bindings, wheel setup, display mode and race rules alone. Additional
+lighting, paint, HDR and anti-aliasing are opt-in. The Original presets target the PS2 look. The
+PC still presents a progressive image and small rasterization differences remain.
+
+Existing installations keep their settings. For a minimal new `gt4.ini`, use `settings_version = 4`
+and `profile = original_hd`, `original` or `enhanced`. Explicit keys take precedence regardless of
+their order. Use the launcher to replace the preset's values together in a fully populated file.
+
 ## What the port adds
 
 ### Picture
@@ -362,6 +382,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 
 | Key | Values | |
 |---|---|---|
+| `profile` | `enhanced` (default), `original`, `original_hd` | base settings before individual overrides |
 | `render_scale` | native, or 1 to 8 | internal resolution: native draws at the window's own resolution (the default); a number is times the PS2's 640x448 |
 | `car_detail` | `original`, `high` (default), `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
 | `physics_hz` | 60 to 960, a multiple of 60 (default 360) | car physics steps a second; above 60, races run uncapped |
@@ -374,6 +395,7 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `skip_mission_wait` | `true`, `false` (default) | runs through the waits in missions 25 to 34 |
 | `driving_aids` | `original` (default), `tcs`, `off` | ASM and TCS in GT Mode for every car, without changing the cars' settings |
 | `gt3_camera` | `true`, `false` (default) | GT4's own chase view follows the car as loosely as GT3's did |
+| `look_camera` | `true` (default), `false` | use the right stick to turn the race camera |
 | `showroom_rotate` | `true` (default), `false` | the right stick turns the car on show in the dealerships, the garage and Arcade's car selection; clicking it zooms |
 | `stick_deadzone_left`, `stick_deadzone_right` | `auto` (default), or 0 to 50 | a controller stick's deadzone, in % of its travel; `auto` is about 25 for Xbox-style controllers and 10 for PlayStation ones |
 

@@ -36,18 +36,27 @@ using namespace hal;
 struct Stat { uint32_t calls = 0, verts = 0, badPos = 0, badZ = 0, badFog = 0, badUv = 0, badCol = 0, tris = 0, badCull = 0, told = 0; double maxPos = 0, maxUv = 0, maxCol = 0; };
 int main(int argc, char** argv)
 {
+    if (argc < 2 || argc > 3)
+        return fprintf(stderr, "usage: native_check REC [itop]\n"), 2;
     FILE* f = fopen(argv[1], "rb");
+    if (!f)
+        return perror(argv[1]), 2;
     const char* want = argc > 2 ? argv[2] : nullptr;
     static uint8_t mem[0x4000], before[0x4000];
     uint32_t head[2];
     std::map<uint64_t, Stat> stats;
     std::map<uint64_t, uint32_t> skipped;
-    while (fread(head, 8, 1, f) == 1)
+    uint64_t records = 0, compared = 0, errors = 0, vertices = 0;
+    for (;;)
     {
         Vu1 v;
-        if (head[1] != sizeof v) return printf("record of another build\n"), 1;
-        fread(&v, sizeof v, 1, f);
-        fread(mem, sizeof mem, 1, f);
+        const size_t bytes = fread(head, 1, sizeof head, f);
+        if (!bytes && feof(f))
+            break;
+        records++;
+        if (bytes != sizeof head || head[1] != sizeof v || (head[0] & 7) || head[0] >= 0x4000 ||
+            fread(&v, sizeof v, 1, f) != 1 || fread(mem, sizeof mem, 1, f) != 1)
+            return fprintf(stderr, "invalid, incompatible or incomplete VU1 record %llu\n", (unsigned long long)records), 2;
         memcpy(before, mem, sizeof mem);
         v.mem = mem;
         native::ShapeCall c;
@@ -61,7 +70,7 @@ int main(int argc, char** argv)
         _mm_setcsr(csr);
         if (!ok) { skipped[id]++; continue; }
         Stat& s = stats[id];
-        s.calls++;
+        s.calls++, compared++;
         if (c.nothing)
         {
             for (auto& q : g_kicks) { uint32_t t[4]; memcpy(t, q.data(), 16); s.badPos += (t[1] >> 28) == 3 && (t[0] & 0x7FFF) != 0; }
@@ -97,6 +106,7 @@ int main(int argc, char** argv)
             in.push_back(W > 0.0f && std::fabs(X) < W && std::fabs(Y) < W && std::fabs(Z) < W);
             const bool sane = std::fabs(gx) < 4096 && std::fabs(gy) < 4096 && W > 0.0f;
             if (!sane) continue;
+            vertices++;
             const double dp = std::max(std::fabs(gx - xyz[0] / 16.0), std::fabs(gy - xyz[1] / 16.0));
             const double du = std::max({ std::fabs(double(S * q) - st[0]), std::fabs(double(T * q) - st[1]), std::fabs(double(q) - st[2]) });
             const double dc = std::max({ std::fabs(double(std::trunc(R)) - rgba[0]), std::fabs(double(std::trunc(G)) - rgba[1]), std::fabs(double(std::trunc(B)) - rgba[2]), std::fabs(double(std::trunc(A)) - rgba[3]) });
@@ -131,8 +141,18 @@ int main(int argc, char** argv)
             at += c.strip[n];
         }
     }
+    fclose(f);
     for (auto& [id, s] : stats)
+    {
+        errors += uint64_t(s.badPos) + s.badZ + s.badFog + s.badUv + s.badCol + s.badCull;
         printf("%03X itop %03X: %6u calls %7u verts: off in pos %u z %u fog %u uv %u colour %u | %u tris, cull off %u | max %.3f px %.5f uv %.0f col\n", unsigned(id >> 32), unsigned(id), s.calls, s.verts, s.badPos, s.badZ, s.badFog,
                s.badUv, s.badCol, s.tris, s.badCull, s.maxPos, s.maxUv, s.maxCol);
+    }
     for (auto& [id, n] : skipped) printf("%03X itop %03X: %u calls left to the old way\n", unsigned(id >> 32), unsigned(id), n);
+    printf("records %llu, decoded %llu (%zu kinds), compared vertices %llu, mismatches %llu\n",
+           (unsigned long long)records, (unsigned long long)compared, stats.size(),
+           (unsigned long long)vertices, (unsigned long long)errors);
+    if (!vertices)
+        return fprintf(stderr, "no comparable vertices (record with GT4_NATIVE=0)\n"), 2;
+    return errors ? 1 : 0;
 }

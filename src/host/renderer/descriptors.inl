@@ -1,3 +1,13 @@
+// Included inside the renderer after Renderer has been defined.
+// Mark an entry before any allocation can trigger eviction, including upgrades
+// of an existing texture. All cache insertion goes through this function.
+Texture& ReserveTexture(uint64_t key)
+{
+    Texture& t = g_r.textures[key];
+    t.lastUse = g_r.number;
+    return t;
+}
+
 // Retired textures' resources are released on a thread of their own: thousands of them at once
 // took the renderer ~450 ms, which held the game past its VBLANKs.
 void ReleaseLater(std::vector<ComPtr<ID3D12Resource>>&& dead)
@@ -34,22 +44,18 @@ void ReleaseLater(std::vector<ComPtr<ID3D12Resource>>&& dead)
 // textures' and targets' views: a long-cached CLUT then read some other texture).
 UINT AllocSrv()
 {
-    // (GT4_SRV_LIMIT=n, tests: a heap of n slots, so that it fills, and textures are retired, within a few minutes)
-    static const UINT limit = getenv("GT4_SRV_LIMIT") ? std::clamp(UINT(atoi(getenv("GT4_SRV_LIMIT"))), 256u, kSrvs) : kSrvs;
-    if (g_r.freeSrv.empty() && g_r.nextSrv < limit)
-        return g_r.nextSrv++;
-    if (g_r.freeSrv.empty())
+    // Keep a reserve in the same shader-visible heap. Rebinding a replacement heap
+    // mid-list would invalidate previously recorded descriptor tables.
+    static const UINT limit = getenv("GT4_SRV_LIMIT") ? std::clamp(atoi(getenv("GT4_SRV_LIMIT")), 256, int(kSrvCapacity)) : kSrvCapacity;
+    static const UINT budget = std::min(limit, getenv("GT4_SRV_TRIM") ? UINT(std::max(256, atoi(getenv("GT4_SRV_TRIM")))) : kSrvs);
+    static uint64_t swept = ~0ull;
+    if (g_r.freeSrv.empty() && g_r.nextSrv >= budget && swept != g_r.number)
     {
+        swept = g_r.number;
         std::vector<ComPtr<ID3D12Resource>> dead;
         for (auto it = g_r.textures.begin(); it != g_r.textures.end();)
-            if (it->second.lastUse + kFrames < g_r.number)
+            if (renderer::CanRetire(it->second.srv, it->second.lastUse, g_r.number, kFrames))
             {
-                if (!it->second.lastUse) // (never drawn with: one just being made, whoever made it still holding it)
-                {
-                    static int told = 0;
-                    if (told < 20)
-                        told++, Log("gs renderer: a texture retired before its first use (%llX): a bug", (unsigned long long)it->first);
-                }
                 g_r.freeSrv.push_back(it->second.srv);
                 dead.push_back(std::move(it->second.tex));
                 g_texBytes -= it->second.bytes;
@@ -58,9 +64,15 @@ UINT AllocSrv()
             else
                 ++it;
         ReleaseLater(std::move(dead));
-        Log("gs renderer: descriptor heap full, %zu textures retired, %zu kept", g_r.freeSrv.size(), g_r.textures.size());
-        if (g_r.freeSrv.empty())
-            Fatal("gs renderer: out of texture descriptors (%zu textures in use)", g_r.textures.size());
+        static unsigned told = 0;
+        if (told++ < 20)
+            Log("gs renderer: descriptor pressure at %u/%u, %zu textures retired, %zu kept", g_r.nextSrv, limit, g_r.freeSrv.size(), g_r.textures.size());
+    }
+    if (g_r.freeSrv.empty())
+    {
+        if (g_r.nextSrv >= limit)
+            Fatal("gs renderer: all %u descriptors busy (%zu textures). Reduce texture packs or UI upscale.", limit, g_r.textures.size());
+        return g_r.nextSrv++;
     }
     const UINT srv = g_r.freeSrv.back();
     g_r.freeSrv.pop_back();

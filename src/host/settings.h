@@ -85,8 +85,11 @@ struct VrSettings
     float hudFov = 50.0f;        // vr_hud_size
 };
 
+enum class Profile { Original, OriginalHD, Enhanced };
+
 struct Settings
 {
+    Profile profile = Profile::Enhanced;
     uint32_t width = 1920;   // windowed client size; fullscreen uses the display's size
     uint32_t height = 1080;
     bool fullscreen = false; // borderless window over the current monitor

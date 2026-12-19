@@ -51,10 +51,7 @@ UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12Gr
     if (!g_r.psoUpscale || !baseSrv || w > 8192 || h > 8192)
         return 0;
     static const bool tint = getenv("GT4_UI_UPSCALE_TINT") != nullptr;
-    Texture& t = g_r.textures[key]; // (an unordered_map: other elements stay where they are, iterators may not)
-    t.lastUse = g_r.number; // (now: AllocSrv below, with the heap full, retires every texture no picture in flight reads, and a
-                            // new one still at 0 was among them, its resource let go while this went on to use it: 0.8.0's
-                            // crashes at a race's end, with the UI upscale on)
+    Texture& t = ReserveTexture(key);
     // One of the same size that no picture in flight reads any more is drawn anew instead of a new one: HUD textures that
     // change all the time (Hong Kong's) made a new one at about 2 ms each, several a picture. GT4_UP_REUSE=0: never.
     static const bool reuse = !getenv("GT4_UP_REUSE") || atoi(getenv("GT4_UP_REUSE")) != 0;

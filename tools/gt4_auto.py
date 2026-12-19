@@ -762,7 +762,10 @@ class GT4Instance:
         extra_env: Optional[Dict[str, str]] = None,
         keep_dir: bool = False,
         startup_timeout: float = 45.0,
+        profile: Optional[str] = None,
     ) -> "GT4Instance":
+        if profile not in (None, "original", "original_hd", "enhanced"):
+            raise ValueError(f"unknown settings profile {profile!r}")
         exe_path = Path(exe).resolve() if exe else find_default_exe()
         disc_path = Path(disc).resolve() if disc else find_default_disc()
         work_dir = Path(tempfile.mkdtemp(prefix="gt4_auto_"))
@@ -774,21 +777,22 @@ class GT4Instance:
         # Build an isolated gt4.ini so user settings never interfere with automated runs.
         ini_path = work_dir / "gt4.ini"
         ini_lines = [
-            "settings_version = 3",
+            "settings_version = 4" if profile else "settings_version = 3",
             f"width = {int(width)}",
             f"height = {int(height)}",
             "fullscreen = false",
             "vsync = false",
             "max_fps = 0",
-            "frame_interpolation = false",
-            f"physics_hz = {int(physics_hz)}",
-            "aspect = 4:3",
-            f"render_scale = {render_scale:g}",
-            "clarity = false",
-            "discord = false",
+            "discord_status = false",
             "telemetry = false",
             f"disc = {to_wine_path(disc_path)}",
         ]
+        # To exercise a preset, let it choose physics and sampling as a fresh launch would.
+        if profile:
+            ini_lines.append(f"profile = {profile}")
+        else:
+            ini_lines.extend(["frame_interpolation = false", f"physics_hz = {int(physics_hz)}",
+                              "aspect = 4:3", f"render_scale = {render_scale:g}", "clarity = false"])
         ini_path.write_text("\n".join(ini_lines) + "\n", encoding="utf-8")
 
         port_file = work_dir / "port.txt"

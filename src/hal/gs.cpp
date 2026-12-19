@@ -1735,11 +1735,11 @@ void ReadbackRect(uint8_t* dst, uint32_t qwc, uint64_t bb, uint64_t pos, uint64_
         if (GetTickCount64() >= next)
             next += 5000, Log("rblog: %u readbacks in 5 s, %u new, %zu places", all, news, bps.size()), all = news = 0, bps.clear();
     }
-    // GT4_RB_FAMILY (default 1; 0: every new one waits): a new rectangle of a family read back every frame (32-bit, the same size and width as four or more
+    // GT4_RB_FAMILY (Enhanced only by default, 0 waits for each new rectangle): a new rectangle of a family read back every frame (32-bit, the same size and width as four or more
     // kept ones: Hong Kong's lights, one more coming into view about six times a second) does not wait for the renderer
     // (10-20 ms, the game held): it reads what local memory has, and the renderer's copy from its next frames on, as
     // the kept ones do. Its light's glare then starts those frames later. Others (the car thumbnails: 16-bit) still wait.
-    static const bool family = !(getenv("GT4_RB_FAMILY") && atoi(getenv("GT4_RB_FAMILY")) == 0);
+    static const bool family = getenv("GT4_RB_FAMILY") ? atoi(getenv("GT4_RB_FAMILY")) != 0 : GetSettings().profile == Profile::Enhanced;
     // (a car's picture is always a new one, the rectangle's place in memory or not)
     // (photo mode: a photo is 128 whole 640x480 pictures read from one place, summed: the copy from a few
     // frames back put other tiles of the photo, or the one before, into it: ghosts, two pictures in one)
@@ -1996,12 +1996,12 @@ void RunBack(const uint8_t* p, const uint8_t* end)
             BackPrim(g);
             break;
         }
-        case kBkShape: // a primitive whose v[2].rgba is its place in the frame's shapes
+        case kBkShape: // a primitive whose shapeIndex is its place in the frame's shapes
         {
             BackTimed timed(2);
             GsPrim q;
             CopyFixed<sizeof q>(&q, d);
-            q.v[2].rgba = uint32_t(g_building.shapes.size());
+            q.shapeIndex = uint32_t(g_building.shapes.size());
             memcpy(&g_building.shapes.emplace_back(), d + sizeof q, sizeof(native::ShapeDraw));
             BackPrim(q);
             break;
@@ -2296,16 +2296,7 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
         // every GsFrame::textures index moves, the GS-addressed reads' raw indices and CLUT too
         // (missing those painted the colour-LUT tile pass from another frame's textures: black)
         for (hal::GsPrim& q : g_building.prims)
-        {
-            if (q.tex >= 0)
-                q.tex += base;
-            if (q.memIdx >= 0)
-                q.memIdx += base;
-            if (q.memPal >= 0)
-                q.memPal += base;
-            if (q.type == native::kPrimShape)
-                q.v[2].rgba += uint32_t(g_done.shapes.size());
-        }
+            q.Remap(base, uint32_t(g_done.shapes.size()));
         g_done.shapes.insert(g_done.shapes.end(), g_building.shapes.begin(), g_building.shapes.end());
         g_building.shapes = std::move(g_done.shapes);
         g_done.textures.insert(g_done.textures.end(), std::make_move_iterator(g_building.textures.begin()),
@@ -2410,6 +2401,10 @@ bool GsWaitFrame(unsigned ms)
 
 void GsRecycle(GsFrame& done)
 {
+    // KeepFrame swaps in the previous frame. Its last draw and any in-between
+    // pictures have been submitted, even if a newer frame is already queued.
+    if (!done.shapes.empty())
+        native::RetireMeshes(done.shapes.back().ticket);
     g_rendering.store(0, std::memory_order_relaxed);
     if (done.prims.capacity() == 0)
         return;

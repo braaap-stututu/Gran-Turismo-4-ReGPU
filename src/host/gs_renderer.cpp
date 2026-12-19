@@ -52,6 +52,7 @@
 #include "presenter.h"
 #include "settings.h"
 #include "shader_compiler.h"
+#include "renderer/lifetime.h"
 #include "ui_font.h"
 
 using Microsoft::WRL::ComPtr;
@@ -64,7 +65,8 @@ constexpr UINT kRtvs = 1024, kDsvs = 256; // render target and Z buffer views (t
 constexpr UINT kTargetW = 1024, kTargetH = 1024; // GS pixels covered by a frame buffer target
 constexpr UINT kMaxVertices = 1 << 20;
 constexpr UINT kFrames = 5; // (pictures recorded and on the GPU at once: three were one triple screen set)
-constexpr UINT kSrvs = 4096; // shader-visible descriptors: targets and cached textures
+constexpr UINT kSrvs = 4096; // normal descriptor budget for targets and cached textures
+constexpr UINT kSrvCapacity = kSrvs * 2; // burst space for frames whose views cannot retire yet
 constexpr UINT kConsts = 52; // the shader's cbuffer C, in 32-bit values
 constexpr UINT kUpRtvs = 16;  // UpscaledFor's render target views
 
@@ -1247,8 +1249,8 @@ void PrecompilePsos();
 size_t PsoKeyCount();
 UINT ScaleY();
 struct Grid { float x = 0, y = 0; bool operator==(const Grid&) const = default; }; // samples a GS pixel
-constexpr int kCurvePass = -3; // and: a whole target through the colour curves (CurvePass)
-constexpr int kDeadPrim = -1; // GsPrim::type: left out (taking it out of the list moves everything after it: some 300 bytes each)
+constexpr int kCurvePass = hal::GsPrim::kCurvePass; // and: a whole target through the colour curves (CurvePass)
+constexpr int kDeadPrim = hal::GsPrim::kDeadPrim; // GsPrim::type: left out (taking it out of the list moves everything after it: some 300 bytes each)
 struct PixelSize { UINT w = 0, h = 0; };
 struct PictureGrids { uint64_t at = ~0ull; Grid whole, scene, wide; };
 void AbSinkHolds(const PictureGrids& g);
@@ -1506,7 +1508,7 @@ bool Init()
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.rtvHeap));
     hd = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kUpRtvs };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.upRtvHeap));
-    hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvs, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
+    hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCapacity, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.srvHeap));
     hd = { D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvs };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.dsvHeap));
@@ -1718,27 +1720,22 @@ bool PagesOn()
     static const bool on = !getenv("GT4_TARGET_PAGES") || atoi(getenv("GT4_TARGET_PAGES")) != 0;
     return on;
 }
-uint64_t g_pageAt[512]; // by GS page (8 KB): the last picture that drew into it
+renderer::PageHistory g_pageAt; // by GS page (8 KB): the last picture that drew into it
 // x (a Target or a Depth at page `first`) is used (written: drawn into) down to line h, `fbw` pages wide, in pixel format psm
 template <class X> void NotePages(X& x, uint32_t first, uint32_t fbw, uint32_t psm, UINT h, bool written = true)
 {
     const UINT rows = psm & 2 ? 64 : 32, n = std::max(1u, fbw) * ((h + rows - 1) / rows);
-    const uint32_t end = std::min(512u, first + n);
     if (x.pagesAt != g_r.number || x.pages < n)
         x.pages = x.pagesAt == g_r.number ? std::max(x.pages, n) : n, x.pagesAt = g_r.number;
-    if (written && end > first && (g_pageAt[first] != g_r.number || g_pageAt[end - 1] != g_r.number))
-        for (uint32_t i = first; i < end; i++)
-            g_pageAt[i] = g_r.number;
+    if (written)
+        g_pageAt.Write(first, n, g_r.number);
 }
 // (unused for a few pictures, too: in-between ones and other views draw what the first drew)
 template <class X> bool DrawnOver(const X& x, uint32_t first)
 {
     if (!PagesOn() || !x.pages || x.lastUse + 4 >= g_r.number)
         return false;
-    UINT over = 0, all = 0;
-    for (uint32_t i = first; i < std::min(512u, first + x.pages); i++)
-        all++, over += g_pageAt[i] > x.lastUse;
-    return all && over * 2 >= all;
+    return g_pageAt.MostlyReplaced(first, x.pages, x.lastUse);
 }
 
 // What the draws at an FBP asked of its target's grid (Target::tallAt and on), for the next target there
@@ -1818,7 +1815,7 @@ Target& RealTargetFor(uint32_t fbp, ID3D12GraphicsCommandList* list, UINT w = 0,
 void CopyWhole(ID3D12GraphicsCommandList* list, ID3D12Resource* to, ID3D12Resource* from)
 {
     const D3D12_RESOURCE_DESC a = from->GetDesc(), b = to->GetDesc();
-    if (a.Width != b.Width || a.Height != b.Height)
+    if (to == from || !renderer::MatchingSurfaces(a, b))
     {
         static int told = 0;
         if (told < 20)
@@ -3375,7 +3372,7 @@ Target& SelfCopy(Target& t, ID3D12GraphicsCommandList* list, const D3D12_BOX* bo
         }
         AbTransition(list, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
         AbTransition(list, c, D3D12_RESOURCE_STATE_COPY_DEST);
-        g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyResource(c.ab.Get(), t.ab.Get());
+        CopyWhole(list, c.ab.Get(), t.ab.Get());
         AbTransition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
     c.w = t.w, c.h = t.h;
@@ -3694,7 +3691,7 @@ void TrimTextures()
     static std::vector<std::pair<uint64_t, uint64_t>> order; // lastUse, key
     order.clear();
     for (const auto& [key, t] : g_r.textures)
-        if (t.lastUse + kFrames < g_r.number)
+        if (renderer::CanRetire(t.srv, t.lastUse, g_r.number, kFrames))
             order.push_back({ t.lastUse, key });
     std::sort(order.begin(), order.end());
     std::vector<ComPtr<ID3D12Resource>> dead;
@@ -4132,9 +4129,8 @@ void PrepareTextures(const hal::GsFrame& f, ID3D12GraphicsCommandList* list)
     });
     for (Job& j : jobs)
     {
-        Texture& t = g_r.textures[j.tx->hash];
+        Texture& t = ReserveTexture(j.tx->hash);
         t.hash = j.tx->hash;
-        t.lastUse = g_r.number;
         t.alphaMin = j.alphaMin, t.cutout = j.cutout;
         if (t.tex) // (there without mipmaps: pictures in flight read it and its view)
         {
@@ -4229,7 +4225,7 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             o.u *= su, o.v *= sv;
             o.z = U32ToFloat(b.z) * iz; // a sprite is flat, at its second corner's depth
             if (textured)
-                o.textured = 1.0f + float(p.regBits >> 16); // (a tile's page: BatchTiles)
+                o.textured = 1.0f + float(p.tilePage); // (a tile's page: BatchTiles)
             o.fog = fge ? float(b.fog) / 255.0f : -1.0f;
         }
         if (r.room > 0 && ab[0].u != ab[1].u && ab[0].v != ab[1].v)
@@ -4821,6 +4817,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
 #include "renderer/multiview.inl"
 
 #include "renderer/passes.inl"
+#include "renderer/command_replay.inl"
 
 void NoteCost(std::chrono::steady_clock::duration d);
 int InBetweenPlan(hal::GsFrame& f, std::chrono::steady_clock::time_point takenAt);
@@ -4974,7 +4971,14 @@ void GsRendererFrame()
         InBetweenPictures(f, false);
     const auto t0 = std::chrono::steady_clock::now();
     const int64_t paced0 = PresenterPacedNs();
-    g_r.snapshot = plan == 2 || hold;
+    std::unique_ptr<CommandReplay> replay;
+    if (have && !hold && !plan && CaptureCommands(f))
+    {
+        replay = std::make_unique<CommandReplay>();
+        replay->Capture(f);
+        g_commandReplay = replay.get();
+    }
+    g_r.snapshot = plan == 2 || hold || replay != nullptr;
     g_r.snapGen++;
     if (have) // (a picture with no new frame goes on showing what the last one showed)
         g_r.heldGen = hold ? g_r.snapGen : 0;
@@ -4993,6 +4997,11 @@ void GsRendererFrame()
     g_drawView = -1;
     g_triSkipSlot = false;
     g_r.snapshot = false;
+    if (replay)
+    {
+        replay->Replay();
+        g_commandReplay = nullptr;
+    }
     if (have)
         NoteCost(std::chrono::steady_clock::now() - t0 - std::chrono::nanoseconds(PresenterPacedNs() - paced0));
     static const bool timing = getenv("GT4_INB_TIMING") != nullptr;
@@ -5095,7 +5104,7 @@ SsLightPlan PlanSsLight(const hal::GsFrame& f)
                 continue;
             counts[used++] = { key, 0, 0 };
         }
-        counts[c].n += p.type == native::kPrimShape ? f.shapes[p.v[2].rgba].indices / 3 : 1, counts[c].last = k;
+        counts[c].n += p.type == native::kPrimShape ? f.shapes[p.shapeIndex].indices / 3 : 1, counts[c].last = k;
     }
     int best = -1;
     for (int c = 0; c < used; c++)
@@ -5238,8 +5247,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     PackUploads(list);
     PrepareTextures(f, list);
     PhaseMark("textures");
-    native::Allow(!ShapesInBetween()); // (the in-between pictures of menus still need triangles)
     UploadMeshes(list);
+    native::Allow(g_meshRing && !ShapesInBetween()); // keep VU1 active until the buffer exists
     uint8_t* shapeMem = nullptr; // the constants of the frame's shapes, kShapeBytes each, filled in as their runs are recorded
     D3D12_GPU_VIRTUAL_ADDRESS shapeGpu = 0;
     if (have && !f.shapes.empty())
@@ -5442,7 +5451,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 if (p.type == native::kPrimShape && g_meshMirror)
                 {
                     // a native shape: its vertices through its matrix, in view space as below (w is the distance)
-                    const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+                    const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
                     const float ox = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
                     float view[128][3];
                     bool front[128];
@@ -5536,7 +5545,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                     uint32_t cull = ~0u;
                                     for (size_t k = gr.from; k < gr.to; k++)
                                     {
-                                        const uint32_t at = f.prims[k].v[2].rgba;
+                                        const uint32_t at = f.prims[k].shapeIndex;
                                         const native::ShapeDraw& sd = f.shapes[at];
                                         if (sd.cull != cull)
                                             cull = sd.cull, list->SetPipelineState(PsoFor(0, gr.ztst, true, 0, NativeKey(cull)));
@@ -5570,6 +5579,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         };
         constexpr uint32_t shapesMark = 1;
         PhaseMark("draw prep");
+        const bool original = GetSettings().profile == Profile::Original;
         const bool depthFirst = g_native.h && !shadow && g_depthFirst.On();
         g_depthFirst.Close();
         size_t segEnd = 0;     // the primitives from i drawn into one frame buffer in a row end here
@@ -5584,6 +5594,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             }
             if (p0.IsLocalCopy())
             {
+                g_depthFirst.Close();
                 RunLocalCopy(p0, list);
                 segEnd = ++i; // (the next draws' extent from them)
                 continue;
@@ -5615,7 +5626,11 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 GpuMark(fbp);
             // (full width, or smaller and drawn against depths: the spray's, whose depths are a copy of the scene's)
             const bool wideNow = needW >= 512 || (needW >= 256 && ((p0.test >> 16) & 1) && (((p0.test >> 17) & 3) > 1 || !((p0.zbuf >> 32) & 1)));
-            if (wideNow && NativeNow())
+            // At 1x, classify the scene by its dimensions on both geometry
+            // paths. A VU1 frame has no shape command to identify it by.
+            const bool fixedScene = original && needH > 288 &&
+                fbp != uint32_t(f.displayFb & 0x1FF) * 32;
+            if (wideNow && (fixedScene || NativeNow()))
                 g_makeGrid = needH > 288 ? GridsNow().scene : GridsNow().wide;
             Target& t = TargetFor(fbp, list, needW, needH);
             g_makeGrid = {};
@@ -5634,7 +5649,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 if (needH > 288 && p0.type == native::kPrimShape && fbp != uint32_t(f.displayFb & 0x1FF) * 32)
                     t.tallAt = g_r.number;
                 if (wideNow)
-                    (needH > 288 && g_native.h ? t.tallAt : t.wideAt) = g_r.number;
+                    (fixedScene || (needH > 288 && g_native.h) ? t.tallAt : t.wideAt) = g_r.number;
                 if (((p0.prim >> 4) & 1) && p0.Mem() && (p0.memIdxFbp >= 0 || p0.memClutFbp >= 0))
                     t.wholeAt = g_r.number;
                 if (const Grid want = GridFor(t); Grid{ t.sx, t.sy } != want)
@@ -5642,10 +5657,10 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             }
             if (g_depthFirst.open) // (does this run end what the depths went first for?)
             {
-                const bool tex = (p0.prim >> 4) & 1, z = (p0.test >> 16) & 1, zw = z && !((p0.zbuf >> 32) & 1);
+                const bool z = (p0.test >> 16) & 1, zw = z && !((p0.zbuf >> 32) & 1);
                 const uint32_t zt = z ? uint32_t(p0.test >> 17) & 3 : 1, zb = uint32_t(p0.zbuf & 0x1FF);
                 const int w = int(g_depthFirst.fbp), zf = int(g_depthFirst.zbp * 32);
-                if ((tex && (p0.fbTex == w || p0.fbTex == zf || (p0.Mem() && (p0.memIdxFbp == w || p0.memClutFbp == w)))) || (fbp == uint32_t(w) && p0.memIdx < -1) ||
+                if (p0.ReadsTarget(w) || p0.ReadsTarget(zf) || (fbp == uint32_t(w) && p0.darken) ||
                     (zb == g_depthFirst.zbp && ((zw && zt <= 1) || (fbp != uint32_t(w) && z && (zw || zt > 1)))) || fbp == uint32_t(zf))
                     g_depthFirst.Close();
             }
@@ -5691,7 +5706,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // TEST.DATE reads the target's alpha bit 7 from a copy too (GT4's car thumbnails: the
             // pixels of alpha 0x80 and up set to 0x80; without the test the whole picture was)
             const bool date = (p0.test >> 14) & 1, selfTex = textured && p0.fbTex >= 0 && uint32_t(p0.fbTex) == fbp;
-            const bool darkens = p0.memIdx < -1; // (FoldDarken)
+            const bool darkens = p0.darken; // (FoldDarken)
             // BlendFromCs: the shader blends on its own (no copy of the target), keeping As and FIX above 0x80
             const bool fromCs = blend && !darkens && BlendFromCs(0x100 | unsigned(p0.alpha & 0xFF));
             const bool shaderBlend = blend && ((p0.type == 6 && (darkens || BlendFloors(0x100 | unsigned(p0.alpha & 0xFF)))) || fromCs);
@@ -5700,14 +5715,14 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // the box its primitives cover, made once the run is known: whole-target copies were most of
             // the showroom's GPU time. One reading it as a texture (selfTex) can read anywhere: all of it.
             static const bool fullCopies = getenv("GT4_SELFCOPY_FULL") != nullptr; // GT4_SELFCOPY_FULL=1: whole copies (to compare)
-            const bool ontoDisplay = darkens && p0.memIdxFbw; // (FoldScene: reads the scene where it draws, writes the display buffer)
+            const bool ontoDisplay = darkens && p0.composite.scene >= 0; // (FoldScene: reads the scene where it draws, writes the display buffer)
             const bool dcBox = (date || needDst) && !selfTex && !fullCopies && !ontoDisplay;
             // (no colour written, only depth by the alpha test: GT4 marks its sky's pixels far away so. The target
             // itself can be read then, with no render target bound: no copy)
             static const int inPlaceMode = getenv("GT4_SELF_INPLACE") ? atoi(getenv("GT4_SELF_INPLACE")) : 1; // (2: every other second)
             const bool inPlace = inPlaceMode != 0;
             const bool readsItself = inPlace && (inPlaceMode != 2 || (int(hal::GameSeconds()) & 1)) && selfTex && !date && !shaderBlend && uint32_t(p0.frame >> 32) == 0xFFFFFFFFu;
-            Target* dc = readsItself ? &t : selfTex || ((date || needDst) && fullCopies) ? &SelfCopy(t, list, nullptr, selfTex) : ontoDisplay ? &TargetFor((p0.memIdxFbw - 1) * 32, list) : nullptr;
+            Target* dc = readsItself ? &t : selfTex || ((date || needDst) && fullCopies) ? &SelfCopy(t, list, nullptr, selfTex) : ontoDisplay ? &TargetFor(uint32_t(p0.composite.scene), list) : nullptr;
             Target* fb = textured && p0.fbTex >= 0 ? (selfTex ? dc : &TargetFor(uint32_t(p0.fbTex), list)) : nullptr;
             // another view's last picture read as this one's: this view's own copy of it (ViewHistory)
             if (fb && !selfTex && g_drawView >= 0 && fb->writeNum != g_r.number && fb->writeView >= 0 && fb->writeView != g_drawView)
@@ -5879,17 +5894,18 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     Log("primlog: sprite run %u follows", 999 + n);
             }
             const uint32_t run = uint32_t(g_vertexRuns.size());
-            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : kLayerNear; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
+            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : GetSettings().profile == Profile::Enhanced ? kLayerNear : 0.0f; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
             const bool layer = p0.batch && p0.type >= 3 && p0.type <= 5 && ztst == 2 && !zwrite && zpsm == 1;
             g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned, hudRoom, layer ? layerNear : 0.0f });
             // the last 6 vertices are the present quad's (a merged frame filled the buffer to the end and
             // the quad was written past it)
             // native shapes: runs of their own, each an indexed draw (no vertices here)
-            const bool shapes = p0.type == native::kPrimShape;
+            const auto operation = p0.Operation();
+            const bool shapes = operation == hal::GsPrim::Op::Shape;
             for (; j < f.prims.size() && used + 12 <= kMaxVertices; j++)
             {
                 const hal::GsPrim& p = f.prims[j];
-                if ((p.type == native::kPrimShape) != shapes || p.type == kDeadPrim || p.type == kCurvePass)
+                if (p.Operation() != operation || (darkens && p.composite != p0.composite))
                     break;
                 if (p.frame != p0.frame || p.scissor != p0.scissor || ((p.prim >> 4) & 1) != textured || ((p.prim >> 6) & 1) != blend || (blend && p.alpha != p0.alpha) || (textured && (p.tex0 != p0.tex0 || p.tex != p0.tex || p.fbTex != p0.fbTex || p.memIdxFbp != p0.memIdxFbp ||
                                   p.memClutFbp != p0.memClutFbp || p.clamp != p0.clamp || p.tex1 != p0.tex1 || p.memIdx != p0.memIdx || p.memPal != p0.memPal)) ||
@@ -5920,7 +5936,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             {
                 unsigned least = 128;
                 for (size_t k = i; k < j; k++)
-                    least = std::min<unsigned>(least, f.shapes[f.prims[k].v[2].rgba].alphaMin);
+                    least = std::min<unsigned>(least, f.shapes[f.prims[k].shapeIndex].alphaMin);
                 if (textured && ((p0.tex0 >> 34) & 1))
                     least = p0.tex < 0 ? 0 : tfx == 0 ? texLeast * least / 128 : tfx == 1 ? texLeast : 0;
                 else if (textured && tfx > 1)
@@ -6338,8 +6354,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               // m0..m3: MemTexel
                                               mem ? 1.0f : 0.0f, mi ? 1.0f : curved ? 2.0f : 0.0f, mc ? 1.0f : 0.0f, float((p0.tex1 >> 19) & 3), // TEX1.L
                                               float(1u << std::min<uint32_t>(10, uint32_t((p0.tex0 >> 26) & 0xF))), float(1u << std::min<uint32_t>(10, uint32_t((p0.tex0 >> 30) & 0xF))),
-                                              float((p0.tex0 >> 14) & 0x3F), float(p0.memIdxFbw),
-                                              mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : darkens ? float(((-2 - p0.memIdx) >> 8) & 0xFF) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
+                                              float((p0.tex0 >> 14) & 0x3F), float(ontoDisplay ? p0.composite.scene / 32 + 1 : p0.memIdxFbw),
+                                              mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : darkens ? float(p0.composite.alpha) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(ontoDisplay ? p0.composite.rgb : p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
                                               float(s), float(sy), float(p0.clamp & 15), (f.smode2 & 3) == 3 ? (float((p0.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f,
                                               // m4: CLAMP's region (a car's picture: all of it)
                                               car ? 0.0f : float((p0.clamp >> 4) & 0x3FF), car ? (f.textures[p0.tex]->w == 64 ? 63.0f : 95.0f) : float((p0.clamp >> 14) & 0x3FF),
@@ -6353,7 +6369,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               fb ? float(fb->w) : uiScale, float(fb ? fb->h : car ? car->sy : hal::kHudArtScale), fb ? (fbAb ? 2.0f : 1.0f) : pack ? -1.0f : 0.0f,
                                               date ? (alphaSrv ? 3.0f : 1.0f) + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
-                                              GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (darkens ? ((-2 - p0.memIdx) & 0xFF) << 9 | 1 << 17 : int(((p0.alpha >> 32) & 0xFF) << 9))) : FloorBias(eq, p0.alpha) };
+                                              GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (darkens ? int(p0.composite.fix) << 9 | 1 << 17 : int(((p0.alpha >> 32) & 0xFF) << 9))) : FloorBias(eq, p0.alpha) };
                     if (paintCoat != 0.0f && colour)
                         consts[40] = paintCoat, consts[41] = ssl.f.depthK, consts[42] = paintCam[0], consts[43] = paintCam[2], consts[44] = paintCam[1],
                         consts[45] = paintCam[3], consts[46] = float(ssl.f.gsW), consts[47] = float(ssl.f.gsH),
@@ -6367,7 +6383,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         if (g_depthFirst.open && g_depthFirst.fbp == fbp && g_depthFirst.zbp == uint32_t(p0.zbuf & 0x1FF) && g_depthFirst.dsv.ptr == dsv.ptr && !memcmp(&g_depthFirst.rect, &rect, sizeof rect))
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (!g_depthFirst.merged)
                                     g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * kShapeBytes, sd.indices, sd.index);
@@ -6388,7 +6404,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             g_cnt.shapeRuns++, g_cnt.shapeDraws += j - i;
                             uint32_t c = ~0u;
                             for (size_t k = i; k < j; k++)
-                                g_cnt.shapeIdx += f.shapes[f.prims[k].v[2].rgba].indices, g_cnt.shapeGroups += f.shapes[f.prims[k].v[2].rgba].cull != c, c = f.shapes[f.prims[k].v[2].rgba].cull;
+                                g_cnt.shapeIdx += f.shapes[f.prims[k].shapeIndex].indices, g_cnt.shapeGroups += f.shapes[f.prims[k].shapeIndex].cull != c, c = f.shapes[f.prims[k].shapeIndex].cull;
                             if (last && lastPic == g_r.number && last->frame == p0.frame && last->test == p0.test && last->zbuf == p0.zbuf && ((last->prim ^ p0.prim) & 0x70) == 0 && (!blend || last->alpha == p0.alpha) &&
                                 last->fbTex < 0 && p0.fbTex < 0 && !p0.Mem() && !last->Mem())
                                 g_cnt.shapeTexOnly++;
@@ -6397,7 +6413,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         UINT64 need = 0;
                         if (mergedMem)
                             for (size_t k = i; k < j; k++)
-                                need += f.shapes[f.prims[k].v[2].rgba].indices;
+                                need += f.shapes[f.prims[k].shapeIndex].indices;
                         if (mergedMem && mergedUsed + need <= mergedCap)
                         {
                             const D3D12_INDEX_BUFFER_VIEW mibv{ mergedGpu, UINT(mergedCap * 4), DXGI_FORMAT_R32_UINT };
@@ -6410,7 +6426,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             };
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (sd.cull != cull)
                                     flush(), cull = sd.cull, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(cull) | kMergedBit | msBit | noTest | (sharp ? kSharpBit : 0)));
@@ -6425,7 +6441,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         {
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (sd.cull != cull)
                                     cull = sd.cull, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(cull) | msBit | noTest | (sharp ? kSharpBit : 0)));
@@ -6508,7 +6524,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 const VertexJob& jb = g_vertexJobs[x];
                 const hal::GsPrim& p = f.prims[jb.prim];
                 if (jb.at == kShapeJob)
-                    BakeShape(f, p, f.shapes[p.v[2].rgba], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.v[2].rgba) * kShapeBytes));
+                    BakeShape(f, p, f.shapes[p.shapeIndex], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.shapeIndex) * kShapeBytes));
                 else
                     PrimVertices(f, p, g_vertexRuns[jb.run], vb + jb.at);
             }
@@ -6524,6 +6540,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     }
 
     PhaseMark("vertices");
+    if (g_commandReplay)
+        g_commandReplay->Record(list, shadow);
     // this view's copies of the buffers read back as the last picture (g_viewHist), as it left them;
     // a buffer not read that way for 10 s of pictures is let go
     if (have && !shadow && g_drawView >= 0)

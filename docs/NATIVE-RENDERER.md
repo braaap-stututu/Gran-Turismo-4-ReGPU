@@ -11,8 +11,8 @@ the program did. What isn't known keeps the old way, in the same picture and in 
 | Where | What |
 |---|---|
 | VU1 thread, `MsCal` -> `native::TryShape` (`src/native/shape.cpp`) | `DecodeCall` (`shape_decode.h`) reads the program's number and VU1 data memory: strips, matrix, viewport, lighting block. The mesh (hash of its vertices) is found in a 64 MB ring or put there. A shape wholly out of sight is dropped. |
-| GS threads (`GifShape`, `KickShape`, `BackPrim`) | One `GsPrim` of type 7 among the frame's primitives, with the GS registers in force: order, textures, blending and tests stay as they were. Its constants go in `GsFrame::shapes`. |
-| Renderer (`src/host/gs_renderer.cpp`) | `UploadMeshes` copies new meshes to the GPU, `BakeShape` turns matrix, viewport, scissor offset and Z format into one clip-space matrix, a run of shapes is one indexed draw each with shader `vsn`. |
+| GS threads (`GifShape`, `KickShape`, `BackPrim`) | One `GsPrim::Op::Shape` in the ordered stream with the current GS registers. Local copies carry their own source and destination. Its constants go in `GsFrame::shapes`. |
+| Renderer (`src/host/gs_renderer.cpp`) | `UploadMeshes` copies new meshes to the GPU. `BakeShape` supplies the VU transform, viewport, limits, scissor offset and depth format separately. Each shape gets an indexed draw with shader `vsn`. |
 
 `src/native/shape_math.inl` is the arithmetic, compiled both into the vertex shader and into
 `tools/native_check.cpp`.
@@ -42,13 +42,90 @@ UI needs its triangles), and menus while frame interpolation is on (their in-bet
 Screen-space lighting takes its ground from shapes, and the ray-traced shadows whole cars (`g_meshMirror`): GT4's triangles were only
 those facing the camera.
 
-## Checks
+## Fidelity and resource ownership
 
-- `tools\native_check.cmd REC` compares a recording (`GT4_VU1_RECORD`) with the programs themselves. 20,000 calls of a
-  race, 45 kinds: every position (within the PS2's 1/16 pixel), depth, fog, coordinate, colour and culled triangle agrees.
-- `GT4_NATIVE=0` old way, `2` the two in turn each second: with the game paused and `GT4_SHOT` a second apart the pictures differ
-  in edge pixels (positions are no longer cut to 1/16 pixel) and slightly in colours across near triangles (shaded in perspective).
-- `GT4_NATIVE_LOG=1` counts shapes, culled ones and those left to the old way.
+Fresh installs use **Enhanced** with 360 Hz physics and the window's aspect ratio.
+Choose **Original HD** for GT4's 4:3 view and 60 Hz simulation at window resolution.
+**Original** also fixes scene sampling to 640×448.
+See the [preset table](../README.md) for individual overrides and older configuration files.
+Extra lighting, paint and shadows remain optional.
+
+The vertex shader applies the VU limits and viewport after computing the homogeneous position.
+It truncates projected X and Y to sixteenths of a pixel and uses integer depth. Colour and fog
+interpolate linearly on screen. Texture coordinates retain perspective correction. Alpha values
+above 0x80 survive until blending. When a clipped, fogged shape's bounds cross the eye plane,
+the Original presets let VU1 calculate fog at the new vertices. This decision happens before
+the shape changes GS state. These presets also avoid the darkening approximation, delayed
+lamp readbacks and extra depth bias used by Enhanced.
+
+CMake embeds `src/host/renderer/gs.hlsl`. The adjacent `.inl` files share private D3D12 state
+in the renderer translation unit. The pass optimizer checks reads and writes before folding
+draws, including copy sources. GS page tracking handles wrap and rejects incompatible surface copies.
+Mesh tickets protect pages referenced by queued shapes. A busy ring falls back to VU1.
+Textures under construction and descriptors in flight stay live during cache trimming.
+The normal trim budget is 4,096 views with room for bursts up to 8,192. Exhausting all safe
+slots stops with a diagnostic. Lower `GT4_SRV_TRIM`, `GT4_SRV_LIMIT` or `GT4_MESH_MB` for stress tests.
+
+## Reproducing the checks
+
+Use a fresh output directory and a build with automation enabled. The Python image tools
+require NumPy and Pillow. Supply the path to your own disc image and optionally `--exe PATH`.
+
+```sh
+bash tests/renderer/run.sh
+python tests/renderer/test_compare.py
+python tests/renderer/test_pcsx2.py
+dotnet run --project tests/launcher-profiles -r linux-x64
+python tests/renderer/profile_input.py --disc PATH
+python tools/render_race.py build/pair --disc PATH --profile original_hd --track hongkong \
+    --size 1280 720 --replay-at 90 --tolerance 2 --fraction .002
+```
+
+The paired run uses isolated saves, a fixed clock and the same race steps for translated VU1
+(`GT4_NATIVE=0`) and native geometry. It checks the physics trace and camera matrices, then writes
+RGB and alpha differences with metrics. The Original presets also check 60 Hz on every car.
+The example allows at most 0.2% of pixels per frame to differ by more than two levels in any
+RGB channel. Omit both thresholds for exact RGB. Add `--baseline EXE` to compare two native builds.
+Use `--check-alpha` to fail on display alpha too. Masked bytes can retain boot art even between
+two identical builds.
+
+`--replay-at 90` requires a successful GPU replay. Set `GT4_COMMAND_REPLAY=90` to run the same
+probe directly. It captures the 90th eligible single-view native picture after pass folding,
+replays the commands in memory into shadow surfaces without advancing gameplay and waits for
+the GPU. It checks every byte of the target with the most shape draws and its separate alpha plane.
+The probe uses live mesh and texture resources and does not produce a standalone trace.
+
+For vertex checks record with `GT4_NATIVE=0` and `GT4_VU1_RECORD`, then run
+`tools\native_check.cmd REC` with matching process bitness. `GT4_NATIVE_LOG=1` reports shape counts.
+For an independent reference, save the same scene and camera in software PCSX2. For the race
+target before the colour curve use the Original preset and `GT4_SHOT_FBP=6720` in the port.
+
+```sh
+python tools/pcsx2_gsmem.py STATE.p2s 6720 10 640 448 scene.png
+python tools/render_compare.py scene.png frame.png build/diff
+```
+
+For depth, take a state before the display pass overwrites the race Z buffer. Substitute its
+actual ZBP in 64-word blocks for `BP` below. For example, a ZBUF register with page 70 has BP 2240.
+
+```sh
+python tools/pcsx2_gsmem.py STATE.p2s BP 10 640 448 depth.npy --depth24
+```
+
+The extractor recognises the tested PCSX2 v2.7.191 layout (425-byte offset, verified with a
+known 2×2 pixel upload). Other layouts default to 429 bytes. Check with `--find-offset` against
+a state with a visible field buffer and supply `--offset BYTES` if needed. Zstandard-compressed
+states require Python 3.14 or newer or repacking the archive with Deflate. The [comparison
+results](../NATIVE-RENDERER-PLAN.md#pcsx2-comparison) separate field and centred samples.
+
+Replace `frame.png` with the matching port capture. Add `--field 0` to select even rows only
+when the port image is double height. For sequences, pass two directories with matching PNG
+names. Agreement between the two port paths alone cannot establish console accuracy.
+
+## Historical performance notes
+
+The measurements and defaults below describe the builds at the time of each experiment.
+For current defaults see the presets above.
 
 ## What held the game's thread up (both renderers)
 
@@ -95,7 +172,7 @@ A placed texture's size depends on its mipmaps: `PlacedTexture2D`'s size lookup 
 
 The fps line counts whole sets in triple and VR (checked against GT4_VIEWS_LOG).
 
-## Next
+## Follow-ups identified at the time
 
 1. Scale 4 is limited by the GPU (1.9 ms): opaque world 0.65 ms, car reflections 0.2, full-screen alpha fills 0.15, present 0.11.
 2. Triple, VR and scale 1: the recording thread and the DMA thread (a lock and a copy for each VIF code) share the limit.
