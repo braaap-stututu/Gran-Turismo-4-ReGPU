@@ -111,6 +111,8 @@ What works:
 - **GT3 camera:** GT4's own chase view follows the car as loosely as Gran Turismo 3's did, so the car turns in front of
   the camera in corners. By [Silent](https://github.com/CookiePLMonster). Off by default; switch it on in the launcher
   (Enhancements, Racing) or on the game's own Options screen (ReGPU, Cameras).
+- **Cockpit view:** every car can be driven from its own driver's seat, after the bonnet view in the change-view cycle;
+  made for VR and triple screens too. See [docs/COCKPIT.md](docs/COCKPIT.md).
 - **Your own race cameras:** views you place off the car in a `cameras.ini` (helicopter, wheel, bumper looking back,
   whatever you like), added to the change-view cycle after the chase views. See [Your own cameras](#your-own-cameras).
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off

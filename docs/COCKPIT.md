@@ -1,0 +1,36 @@
+# The cockpit view
+
+Change view (Select / Back / V) goes: chase, bonnet, **cockpit**, bumper. The eye is where the car's driver has theirs,
+in every car, left- or right-hand drive. `GT4_COCKPIT=0` (environment) leaves GT4's own three.
+
+## Where the eye is
+
+Nothing is placed by hand. GT4 knows, for each car, where its seat is (to sit the driver's figure in it:
+`CarGeometry`). The eye is 0.62 m over the hip point and 0.10 m behind it, looking level ahead. That camera goes into
+an empty place (21) of the car's own table of cameras as the view is chosen (`src/game/runtime/cockpit.c`), so GT4's
+camera code, the high frame rate's in-between pictures, triple screens, the look stick and VR take it as they do the
+bonnet view. It has no shake or lean of its own, which in VR would be felt.
+
+GT4 Spec II has such a view as well. Only its idea is used: none of its code, data or camera positions is here.
+
+## What is drawn differently (`InsideCar`, gs_renderer.cpp)
+
+The car the eye is in is known by its shapes' own matrices: the eye, taken back into the car's space, lies in it.
+
+- **The driver.** A closed car's driver is a flat dark figure, an open one's helmet a model of its own. What is small
+  and at the eye is left out. An open car's arms and hands on the wheel stay.
+- **The windows.** Their frames, the mirrors and some steering wheels are cut out of small pictures (64 to 256 points
+  across) whose points are either solid or clear, so from the seat they had steps as large as a finger. The picture is
+  read a little out of focus and cut where it is half solid: a smooth edge. Frames drawn with tinted glass are
+  blended, and are softened only.
+- **The cabin.** GT4 draws it black. Where it has no colour of its own it gets a little daylight by the way it faces, less
+  at night.
+
+`GT4_INSIDE_PLAIN=1` draws it as GT4 does; `GT4_INSIDE_LOG=1` logs the shapes; `GT4_MOUNT=21` starts a race in it.
+
+## Limits
+
+- GT4 has no real interiors: the dashboard is a plain surface without dials, and most mirrors do not show what is
+  behind. A few cars (the Mitsubishi i concept) have a very coarse steering wheel picture.
+- The mirrors' and wheel's pictures keep their own low resolution; only their outlines are smoothed.
+- VR was tried with made-up head poses, not with a headset on.

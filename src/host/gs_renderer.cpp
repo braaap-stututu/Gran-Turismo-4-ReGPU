@@ -638,7 +638,8 @@ NV vsn(uint vid : SV_VertexID) {
     // a car body's piece (flag 26, BakeShape): its point from the body's middle (sk[23], w the livery), half the box (sk[24])
     // (sk[24].w: metres to the unit: about 1 / 4096 for a race's whole-number vertices, 1 for the menus' models)
     // (w: 1 + what the shape is: 1 paint, 2 lights and trim, 3 glass, 4 GT4's reflection layer, 5 a badge)
-    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0 + float((flags >> 27) & 7u)) : float4(0.0, 0.0, 0.0, 0.0);
+    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0 + float((flags >> 27) & 7u)) : float4((pos - sk[23].xyz) * sk[24].w, 0.0);
+    o.v.mp.w += 16.0 * float((flags >> 30) & 1u); // (the car the eye is in)
     // (GT4's lighting: the ambient and each light's colour, the material's in them, times how much the surface faces
     // it. Over the first light's colour: how lit it is, whatever the paint's colour, 1 facing that light fully)
     const uint lk = (flags >> 8) & 255u;
@@ -718,6 +719,7 @@ PO ps(P i) {
     float af = c.a;
 #ifdef LIVERY
     float liveryAlpha = 1.0; // (and how solid)
+    float insideCut = -1.0; // (the car the eye is in: how solid the picture is about here, -1 as GT4 has it)
     float liveryTex = 1.0; // (the texture's brightness here, for the livery: its baked shadows and gaps; 1 untextured)
 #endif
     if (i.t.w > 0.5) {
@@ -746,6 +748,25 @@ PO ps(P i) {
         float4 t = Sampled(uv, gsq);
         if (mode.w > 0.5) t.a = mode.w - 1.0;
 #ifdef LIVERY
+        // The car the eye is in: its window frames, mirrors and wheel are cut out of small pictures whose points are solid
+        // or clear, nothing between: steps as large as a finger from the driver's seat. How solid it is about this point,
+        // seen a little out of focus, and cut where that is half: a smooth edge
+        const bool glass = i.mp.w > 15.5 && i.mp.w < 16.5 && i.k2.w > 0.5; // (a frame drawn with its tinted glass, blended: out of focus alone)
+        if (i.mp.w > 15.5 && (glass || (pad.x > 4.5 && pad.x < 6.5)) && m6.z > -0.5 && !IS_TARGET) {
+            const float aref = pad.y + (pad.x > 5.5 ? 1.0 : 0.0); // (at least this much: GT4's test is "more than")
+            const float2 at = uv * m1.xy - 0.5, base = floor(at), w = at - base;
+            float sum = 0.0, all = 0.0;
+            [loop] for (int ty = -2; ty <= 3; ty++)
+                [loop] for (int tx = -2; tx <= 3; tx++) {
+                    const float2 d = float2(tx, ty) - w;
+                    const float g = exp(-dot(d, d) / (2.0 * 1.25 * 1.25));
+                    const float ta = Texel(int2(base) + int2(tx, ty)).a;
+                    sum += g * (glass ? ta : step(aref, floor(ta * 128.0 + 0.5))), all += g;
+                }
+            if (glass) t.a = sum / all;
+            else insideCut = sum / all;
+            if (!glass && insideCut < 0.999) t.rgb *= saturate(t.a); // (what lies under the clear part is a marker colour)
+        }
         liveryAlpha = t.a;
         liveryTex = max(t.r, max(t.g, t.b)); // (its strongest colour: a red or blue logo is not a shadow, GT4's are dark in all three)
 #endif
@@ -772,8 +793,19 @@ PO ps(P i) {
     }
 #ifdef LIVERY
     // the livery's decals (livery.h): projected from the sides, top or ends of the car body's box onto its paint
-    if (i.mp.w > 0.5) {
-        uint cls = uint(i.mp.w + 0.5) - 1u;
+    const float body = i.mp.w > 15.5 ? i.mp.w - 16.0 : i.mp.w;
+    if (i.mp.w > 15.5 && body < 0.5) {
+        // the cabin: GT4 draws it black, to be seen through glass from outside. A little of the daylight in it, from
+        // above and ahead, so that a dashboard, a door and a pillar have a shape
+        const float3 to = normalize(i.k1.xyz - i.mp.xyz);
+        float3 n = normalize(i.k1.w > 0.5 && dot(i.mn.xyz, i.mn.xyz) > 0.01 ? i.mn.xyz : cross(ddx(i.mp.xyz), ddy(i.mp.xyz)) + 1e-12);
+        if (dot(n, to) < 0.0) n = -n;
+        const float day = 0.15 + 0.85 * i.k0.w;
+        const float lit = 0.020 + 0.055 * saturate(n.y) * saturate(0.4 - i.mp.z * i.k2.x * 0.6) + 0.018 * saturate(-n.z * i.k2.x) + 0.016 * abs(n.x);
+        c.rgb += max(lit * day - max(c.r, max(c.g, c.b)), 0.0) * saturate(c.a) * float3(0.97, 1.0, 1.04); // (what has a colour of its own keeps it)
+    }
+    if (body > 0.5) {
+        uint cls = uint(body + 0.5) - 1u;
         // (shine: the texture's alpha, how much of GT4's reflection runs over it; 2 a sticker's sheet, whose alpha is its shape)
         float shine = cls == 0u ? liveryAlpha : 0.0;
         if (cls == 5u) cls = liveryAlpha > 0.98 ? 0u : 2u; // (a body part drawn with the windows: paint where it is solid)
@@ -845,6 +877,9 @@ PO ps(P i) {
     else if (pad.x < 5.5) ok = a8 >= pad.y;
     else if (pad.x < 6.5) ok = a8 > pad.y;
     else                  ok = a8 != pad.y;
+#ifdef LIVERY
+    if (insideCut >= 0.0) ok = insideCut >= 0.5;
+#endif
 #ifndef NOTEST // (known to pass: without the discard the GPU drops hidden pixels, and writes depth, before shading)
     if (ok == (mode.z > 0.5)) discard;
 #endif
@@ -4502,7 +4537,8 @@ std::pair<ID3D12Resource*, UINT64> RingAlloc(UINT64 bytes, uint8_t*& at)
 // (LiveryBodies')
 std::vector<int32_t> g_liveryBody;  // by GsFrame::shapes' index: -1, or the body's number
 std::vector<float> g_liveryBoxes;   // 8 a body: its middle and livery, half its size (GT4's units)
-bool LiveryOn(size_t shape) { return shape < g_liveryBody.size() && g_liveryBody[shape] >= 0; } // (a car body's, with a livery on it)
+std::vector<uint8_t> g_insideSkip; // by GsFrame::shapes' index: 1: not drawn, 2: the car's own, solid (the shaders with LIVERY: smooth window frames, the cabin's light); empty: no view from inside
+bool LiveryOn(size_t shape) { return (shape < g_liveryBody.size() && g_liveryBody[shape] >= 0) || (shape < g_insideSkip.size() && g_insideSkip[shape] >= 2); } // (a car body's, with a livery on it)
 bool LiveryAny() { return !g_liveryBoxes.empty(); }
 struct DepthFirst
 {
@@ -6163,6 +6199,177 @@ static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<s
             told = GetTickCount64(), Log("livery place: %zu bodies, %d cars, %.2f steps old (%.2f), fit %.2f m, scale %.0f", bodies.size(), cars, double(age), double(lastAge), double(fit), double(lastScale));
     return best;
 }
+// The car the eye is inside of (the cockpit view, src/game/runtime/cockpit.c; VR's head too): its shapes
+std::vector<size_t> g_insideRun;
+float g_insideEye[3] = {};
+static bool EyeOf(const native::ShapeDraw& s, double eye[3]) // (in the shape's space: where its clip x, y and w are all 0)
+{
+    double a[3], b[3], d[3];
+    for (int i = 0; i < 3; i++)
+        a[i] = s.k[i][0], b[i] = s.k[i][1], d[i] = s.k[i][3];
+    const auto cross = [](const double* u, const double* v, double* o) { o[0] = u[1] * v[2] - u[2] * v[1], o[1] = u[2] * v[0] - u[0] * v[2], o[2] = u[0] * v[1] - u[1] * v[0]; };
+    double bd[3], da[3], ab[3];
+    cross(b, d, bd), cross(d, a, da), cross(a, b, ab);
+    const double det = a[0] * bd[0] + a[1] * bd[1] + a[2] * bd[2];
+    if (det == 0)
+        return false;
+    for (int i = 0; i < 3; i++)
+        eye[i] = -(s.k[3][0] * bd[i] + s.k[3][1] * da[i] + s.k[3][3] * ab[i]) / det;
+    return true;
+}
+float g_insideLight = 0; // how light it is outside: 1 a sunny day
+static uint8_t InsideOf(uint32_t shape) { return shape < g_insideSkip.size() ? g_insideSkip[shape] : 0; }
+void InsideCar(const hal::GsFrame& f)
+{
+    g_insideRun.clear(), g_insideSkip.clear();
+    if (!g_meshMirror)
+        return;
+    for (size_t k = 0; k < f.prims.size();)
+    {
+        if (f.prims[k].type != native::kPrimShape)
+        {
+            k++;
+            continue;
+        }
+        const native::ShapeDraw& first = f.shapes[f.prims[k].v[2].rgba];
+        size_t end = k + 1, n = 1;
+        std::vector<size_t> run{ k };
+        double eye[3];
+        const bool near_ = first.pre >= 1 && first.pre <= 3 && EyeOf(first, eye) && std::fabs(eye[0]) < 1.2 * 4096 && eye[1] > 0 && eye[1] < 2.5 * 4096 && std::fabs(eye[2]) < 3.0 * 4096;
+        for (; end < f.prims.size(); end++)
+            if (f.prims[end].type == native::kPrimShape)
+            {
+                if (memcmp(f.shapes[f.prims[end].v[2].rgba].k, first.k, 64) != 0)
+                    break;
+                n++;
+                if (near_)
+                    run.push_back(end);
+            }
+        if (near_ && n >= 12)
+        {
+            g_insideRun = run;
+            for (int c = 0; c < 3; c++)
+                g_insideEye[c] = float(eye[c] / 4096.0);
+            break;
+        }
+        k = end;
+    }
+    if (g_insideRun.empty())
+        return;
+    // (some cars' pieces are drawn between with the car turned half round: the same eye, x and z the other way)
+    std::vector<uint8_t> turned(f.prims.size(), 0);
+    g_insideRun.clear();
+    for (size_t k = 0; k < f.prims.size(); k++)
+        if (f.prims[k].type == native::kPrimShape)
+        {
+            const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
+            double eye[3];
+            if (sd.pre < 1 || sd.pre > 3 || sd.light == 7 || !EyeOf(sd, eye))
+                continue;
+            const double x = eye[0] / 4096.0, y = eye[1] / 4096.0 - g_insideEye[1], z = eye[2] / 4096.0;
+            const bool same = std::fabs(x - g_insideEye[0]) + std::fabs(z - g_insideEye[2]) < 0.02, turn = std::fabs(x + g_insideEye[0]) + std::fabs(z + g_insideEye[2]) < 0.02;
+            if (std::fabs(y) < 0.02 && (same || turn))
+                g_insideRun.push_back(k), turned[k] = !same;
+        }
+    // Whose eyes these are: a closed car's driver is a flat dark figure about the head, an open one's helmet a model of its
+    // own, both placed by themselves (not the car's matrix). What is small and right at the eye is that
+    g_insideSkip.assign(f.shapes.size(), 0);
+    for (size_t k = 0; k < f.prims.size(); k++)
+        if (f.prims[k].type == native::kPrimShape)
+        {
+            const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
+            double eye[3];
+            const double unit = sd.pre >= 1 && sd.pre <= 3 ? 4096.0 : 1.0;
+            if (!EyeOf(sd, eye) || std::fabs(eye[0]) + std::fabs(eye[1]) + std::fabs(eye[2]) > 1.2 * unit)
+                continue;
+            float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+            for (uint32_t v = 0; v < sd.verts; v++)
+            {
+                float q[3];
+                ShapePoint(sd, v, q);
+                for (int c = 0; c < 3; c++)
+                    lo[c] = std::min(lo[c], float(q[c] / unit)), hi[c] = std::max(hi[c], float(q[c] / unit));
+            }
+            double d2 = 0;
+            bool small_ = true;
+            for (int c = 0; c < 3; c++)
+            {
+                const double e = eye[c] / unit, off = std::max({ double(lo[c]) - e, e - double(hi[c]), 0.0 });
+                d2 += off * off, small_ = small_ && hi[c] - lo[c] < 1.1f;
+            }
+            if (small_ && d2 < 0.30 * 0.30)
+                g_insideSkip[f.prims[k].v[2].rgba] = 1;
+        }
+    static const bool plain = getenv("GT4_INSIDE_PLAIN") != nullptr; // (as GT4 draws it)
+    float least = 1e9f;
+    for (const size_t k : g_insideRun)
+    {
+        const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
+        if (!plain && (!((f.prims[k].prim >> 6) & 1) || (sd.light != 6 && sd.light != 7 && sd.light != 9 && sd.light != 14 && f.prims[k].tex >= 0))) // (the solid, and frames drawn with their glass)
+            g_insideSkip[f.prims[k].v[2].rgba] = turned[k] ? 3 : 2;
+        if (sd.light == 4 || sd.light == 3) // (its ambient and first light: 20 and 64 on a sunny day, 10 and 30 under street lamps; a few shapes' ambient is their own glow)
+        {
+            const auto lum = [&](int row) { return 0.299f * sd.k[row][0] + 0.587f * sd.k[row][1] + 0.114f * sd.k[row][2]; };
+            least = std::min(least, 2.0f * lum(10) + (sd.light == 3 ? 2.0f : 1.0f) * lum(11));
+        }
+    }
+    const float bright = least < 1e8f ? std::min(least / 100.0f, 1.0f) : 0.6f;
+    g_insideLight = bright * bright * bright;
+    if (static const char* skip = getenv("GT4_INSIDE_SKIP"); skip && !g_insideRun.empty())
+    {
+        for (const char* c = skip; *c;)
+        {
+            char* e;
+            const size_t a = strtoul(c, &e, 10), b = *e == '-' ? strtoul(e + 1, &e, 10) : a;
+            for (size_t n = a; n <= b && n < g_insideRun.size(); n++)
+                g_insideSkip[f.prims[g_insideRun[n]].v[2].rgba] = 1;
+            c = *e ? e + 1 : e;
+        }
+    }
+    static const bool log = getenv("GT4_INSIDE_LOG") != nullptr;
+    static ULONGLONG at = 0;
+    if (log && !g_insideRun.empty() && GetTickCount64() - at > 4000)
+    {
+        at = GetTickCount64();
+        for (size_t k = 0; k < f.prims.size(); k++)
+            if (f.prims[k].type == native::kPrimShape && std::find(g_insideRun.begin(), g_insideRun.end(), k) == g_insideRun.end())
+            {
+                const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
+                double eye[3];
+                const double unit = sd.pre >= 1 && sd.pre <= 3 ? 4096.0 : 1.0;
+                if (!EyeOf(sd, eye) || std::fabs(eye[0]) + std::fabs(eye[1]) + std::fabs(eye[2]) > 4.0 * unit)
+                    continue;
+                float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+                for (uint32_t v = 0; v < sd.verts && v < 128; v++)
+                {
+                    float q[3];
+                    ShapePoint(sd, v, q);
+                    for (int c = 0; c < 3; c++)
+                        lo[c] = std::min(lo[c], float(q[c] / unit)), hi[c] = std::max(hi[c], float(q[c] / unit));
+                }
+                Log("inside: near %zu light %u pre %u cull %u test %llx prim %x verts %u eye %.2f %.2f %.2f box %.2f %.2f %.2f .. %.2f %.2f %.2f tex %ux%u", k, sd.light, sd.pre, sd.cull, (unsigned long long)f.prims[k].test, f.prims[k].prim, sd.verts,
+                    eye[0] / unit, eye[1] / unit, eye[2] / unit, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], f.prims[k].tex >= 0 ? f.textures[size_t(f.prims[k].tex)]->w : 0, f.prims[k].tex >= 0 ? f.textures[size_t(f.prims[k].tex)]->h : 0);
+            }
+        Log("inside: eye %.3f %.3f %.3f, %zu shapes", double(g_insideEye[0]), double(g_insideEye[1]), double(g_insideEye[2]), g_insideRun.size());
+        for (const size_t& k : g_insideRun)
+        {
+            const hal::GsPrim& p = f.prims[k];
+            const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+            float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
+            for (uint32_t v = 0; v < sd.verts && v < 128; v++)
+            {
+                float q[3];
+                ShapePoint(sd, v, q);
+                for (int c = 0; c < 3; c++)
+                    lo[c] = std::min(lo[c], q[c] / 4096.0f), hi[c] = std::max(hi[c], q[c] / 4096.0f);
+            }
+            const TexLook look = LiveryTexLook(f, p);
+            Log("inside: shape %zu (%zu) light %u cull %u abe %u test %llx verts %u box %.2f %.2f %.2f .. %.2f %.2f %.2f tex %ux%u %016llx rgb %.2f %.2f %.2f solid %.2f black %.2f", k, size_t(&k - g_insideRun.data()), sd.light, sd.cull, (p.prim >> 6) & 1,
+                (unsigned long long)p.test, sd.verts, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], p.tex >= 0 ? f.textures[size_t(p.tex)]->w : 0, p.tex >= 0 ? f.textures[size_t(p.tex)]->h : 0,
+                (unsigned long long)look.hash, look.rgb[0], look.rgb[1], look.rgb[2], look.solid, look.black);
+        }
+    }
+}
 void LiveryBodies(const hal::GsFrame& f)
 {
     g_liveryBody.assign(f.shapes.size(), -1);
@@ -6837,8 +7044,9 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     k[5][0] = r.fbW > 0 ? tw / r.fbW : 1.0f, k[5][1] = r.fbW > 0 ? th / r.fbH : 1.0f, memcpy(&k[5][2], &s.mesh, 4);
     const uint32_t index = p.v[2].rgba;
     const int32_t body = index < g_liveryBody.size() ? g_liveryBody[index] : -1;
+    const bool inside = index < g_insideSkip.size() && g_insideSkip[index] >= 2;
     const uint32_t flags = s.pre | uint32_t(s.light) << 8 | uint32_t(s.clips) << 16 | ((p.prim >> 5) & 1) << 17 | uint32_t(s.verts & 127) << 18 | uint32_t(textured) << 25 |
-                           uint32_t(body >= 0) << 26 | uint32_t(body >= 0 ? g_liveryClass[index] & 7 : 0) << 27;
+                           uint32_t(body >= 0) << 26 | uint32_t(body >= 0 ? g_liveryClass[index] & 7 : 0) << 27 | uint32_t(inside) << 30;
     memcpy(&k[5][3], &flags, 4);
     const size_t lights = s.light >= 11 ? 16 : 9; // (the routines with eight lights)
     memcpy(k[7], s.k[7], lights * 16);
@@ -6870,6 +7078,14 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
         k[25][3] = normals, k[26][3] = len > 1e-3f;
         for (int i = 0; i < 3; i++)
             k[26][i] = len > 1e-3f ? l[i] / len : 0.0f;
+        memcpy(out, k, 27 * 16);
+    }
+    else if (inside) // (the cabin: its points and the eye in metres, how light it is)
+    {
+        const float unit = s.pre >= 1 && s.pre <= 3 ? 1.0f / 4096.0f : 1.0f;
+        for (int i = 0; i < 4; i++)
+            k[23][i] = i == 3 ? g_insideLight : 0.0f, k[24][i] = unit, k[25][i] = i == 3 ? float((s.light >= 1 && s.light <= 4) || (s.light >= 11 && s.light <= 13)) : i == 1 || g_insideSkip[index] == 2 ? g_insideEye[i] : -g_insideEye[i], k[26][i] = i == 3 && ((p.prim >> 6) & 1) ? 1.0f : 0.0f;
+        k[26][0] = g_insideSkip[index] == 2 ? 1.0f : -1.0f; // (which way is ahead: -z, or turned)
         memcpy(out, k, 27 * 16);
     }
     else
@@ -8803,7 +9019,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     uint32_t* mergedMem = nullptr;
     UINT64 mergedCap = 0, mergedUsed = 0;
     D3D12_GPU_VIRTUAL_ADDRESS mergedGpu = 0;
-    if (shapeMem && mergeMode && !livery::On() && (mergeMode != 2 || (int(hal::GameSeconds()) & 1)) && f.shapes.size() < 65536 && g_meshMirror)
+    if (shapeMem && mergeMode && !livery::On() && g_insideRun.empty() && (mergeMode != 2 || (int(hal::GameSeconds()) & 1)) && f.shapes.size() < 65536 && g_meshMirror)
     {
         for (const native::ShapeDraw& sd : f.shapes)
             mergedCap += sd.indices;
@@ -9118,6 +9334,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         };
         constexpr uint32_t shapesMark = 1;
         PhaseMark("draw prep");
+        InsideCar(f);
         LiveryBodies(f); // (the draws choose their shaders by it, BakeShape reads it)
         const bool depthFirst = g_native.h && !shadow && g_depthFirst.On();
         g_depthFirst.Close();
@@ -9918,6 +10135,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             {
                                 const uint32_t at = f.prims[k].v[2].rgba;
                                 const native::ShapeDraw& sd = f.shapes[at];
+                                if (InsideOf(at) == 1)
+                                    continue;
                                 if (!g_depthFirst.merged)
                                     g_depthFirst.Add(sd.cull, LiveryOn(at), shapeGpu + UINT64(at) * kShapeBytes, sd.indices, sd.index);
                                 else if (mergedUsed + sd.indices <= mergedCap) // (else left to the colour draw, which writes its own depths)
@@ -9961,6 +10180,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             {
                                 const uint32_t at = f.prims[k].v[2].rgba;
                                 const native::ShapeDraw& sd = f.shapes[at];
+                                if (InsideOf(at) == 1)
+                                    continue;
                                 if (const uint32_t kind = sd.cull | (LiveryOn(at) ? kLiveryBit : 0); kind != cull)
                                     flush(), cull = kind, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(sd.cull) | (kind & kLiveryBit) | kMergedBit | msBit | noTest | (sharp ? kSharpBit : 0)));
                                 appendMerged(at, sd);
@@ -9976,6 +10197,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             {
                                 const uint32_t at = f.prims[k].v[2].rgba;
                                 const native::ShapeDraw& sd = f.shapes[at];
+                                if (InsideOf(at) == 1)
+                                    continue;
                                 if (const uint32_t kind = sd.cull | (LiveryOn(at) ? kLiveryBit : 0); kind != cull)
                                     cull = kind, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(sd.cull) | (kind & kLiveryBit) | msBit | noTest | (sharp ? kSharpBit : 0)));
                                 list->SetGraphicsRootConstantBufferView(6, shapeGpu + UINT64(at) * kShapeBytes);
