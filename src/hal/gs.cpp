@@ -2410,6 +2410,10 @@ bool GsWaitFrame(unsigned ms)
 
 void GsRecycle(GsFrame& done)
 {
+    // KeepFrame swaps in the previous frame. Its last draw and any in-between
+    // pictures have been submitted, even if a newer frame is already queued.
+    if (!done.shapes.empty())
+        native::RetireMeshes(done.shapes.back().ticket);
     g_rendering.store(0, std::memory_order_relaxed);
     if (done.prims.capacity() == 0)
         return;

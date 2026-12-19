@@ -5297,6 +5297,9 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
     static D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COPY_DEST;
     if (!g_meshRing)
     {
+        static bool unavailable = getenv("GT4_TEST_NO_MESH") != nullptr;
+        if (unavailable)
+            return;
         D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
         D3D12_RESOURCE_DESC rd{};
         rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -5305,7 +5308,11 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
         rd.SampleDesc.Count = 1;
         rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         if (FAILED(g_r.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_meshRing))))
+        {
+            unavailable = true;
+            Log("native: GPU mesh allocation failed, using VU1 for geometry");
             return;
+        }
         state = D3D12_RESOURCE_STATE_COMMON;
     }
     native::TakeUploads(ups, data);
@@ -7326,8 +7333,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     PackUploads(list);
     PrepareTextures(f, list);
     PhaseMark("textures");
-    native::Allow(!ShapesInBetween()); // (the in-between pictures of menus still need triangles)
     UploadMeshes(list);
+    native::Allow(g_meshRing && !ShapesInBetween()); // keep VU1 active until the buffer exists
     uint8_t* shapeMem = nullptr; // the constants of the frame's shapes, kShapeBytes each, filled in as their runs are recorded
     D3D12_GPU_VIRTUAL_ADDRESS shapeGpu = 0;
     if (have && !f.shapes.empty())

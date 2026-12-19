@@ -1,4 +1,5 @@
 #include "native/shape.h"
+#include "native/mesh_window.h"
 
 #include <atomic>
 #include <algorithm>
@@ -19,12 +20,13 @@ namespace native
 {
 namespace
 {
-std::atomic<bool> g_allowed{ true };
+std::atomic<bool> g_allowed{ false };
 
 struct Mesh
 {
     uint64_t hash = 0;
-    uint32_t at = 0;      // in 16-byte units since the start (wraps round the ring)
+    uint64_t at = 0; // absolute byte position, including wraps
+    uint32_t offset = 0, bytes = 0;
     uint32_t indices = 0;
     float lo[3], hi[3];   // its box, as the vertex shader reads the positions
     uint8_t alpha[2] = {}; // the colour slot's least and greatest w, when it is a colour's
@@ -32,7 +34,7 @@ struct Mesh
 };
 constexpr uint32_t kSets = 1u << 14, kWays = 4;
 Mesh* g_mesh = new Mesh[size_t(kSets) * kWays];
-uint32_t g_head = 0; // 16-byte units handed out
+MeshWindow g_window(getenv("GT4_MESH_MB") ? uint32_t(std::clamp(atoi(getenv("GT4_MESH_MB")), 1, 64)) << 20 : kMeshRing);
 
 std::mutex g_upM;
 std::vector<MeshUpload> g_up;
@@ -59,7 +61,7 @@ struct Hash
 };
 
 // the mesh in the ring: found, or put there
-const Mesh& MeshFor(const uint8_t* mem, const ShapeCall& c)
+const Mesh* MeshFor(const uint8_t* mem, const ShapeCall& c)
 {
     const __m128i xyz = _mm_set_epi32(0, -1, -1, -1);
     const auto q = [&](uint32_t a) { return _mm_load_si128(reinterpret_cast<const __m128i*>(Q(mem, a))); };
@@ -76,17 +78,16 @@ const Mesh& MeshFor(const uint8_t* mem, const ShapeCall& c)
         h.Add(_mm_cvtsi32_si128(int(c.strip[n] | 0x100 | (c.pre ? 0x200 : 0) | (c.pre >= 4 ? 0x400 : 0))));
     const uint64_t hash = h.End();
     Mesh* set = g_mesh + size_t(uint32_t(hash >> 20) & (kSets - 1)) * kWays;
-    constexpr uint32_t kLive = (kMeshRing - kMeshGuard) / 16;
     Mesh* old = set;
     for (uint32_t w = 0; w < kWays; w++)
     {
         Mesh& m = set[w];
-        const bool live = m.used && g_head - m.at <= kLive;
+        const bool live = m.used && g_window.Live(m.at);
         if (live && m.hash == hash)
-            return m;
+            return &m;
         if (!live)
             m.used = false;
-        if (old->used && (!m.used || g_head - m.at > g_head - old->at))
+        if (old->used && (!m.used || m.at < old->at))
             old = &m;
     }
     Mesh& m = *old;
@@ -96,22 +97,16 @@ const Mesh& MeshFor(const uint8_t* mem, const ShapeCall& c)
     for (uint32_t n = 0; n < c.strips; n++)
         tris += c.strip[n] - 2u;
     const uint32_t bytes = (vb + tris * 6 + 15) & ~15u;
-    const uint32_t left = kMeshRing / 16 - g_head % (kMeshRing / 16);
-    if (left < bytes / 16)
-        g_head += left; // (not over the ring's end)
-    m.hash = hash, m.used = true, m.at = g_head, m.indices = tris * 3;
-    g_head += bytes / 16;
-
     std::lock_guard lock(g_upM);
-    if (g_upData.size() > (48u << 20)) // (nobody draws: minimised)
-    {
-        g_up.clear(), g_upData.clear();
-        for (uint32_t k = 0; k < kSets * kWays; k++)
-            g_mesh[k].used = &g_mesh[k] == &m;
-    }
+    // If drawing stalls, keep all promised uploads. The caller can still run
+    // this program on the CPU since no VU or GS state has been changed yet.
+    if (g_upData.size() + bytes > g_window.Capacity() * 3 / 4 || !g_window.Allocate(bytes, m.at))
+        return nullptr;
+    m.hash = hash, m.used = true, m.indices = tris * 3;
+    m.offset = uint32_t(m.at % g_window.Capacity()), m.bytes = bytes;
     const size_t from = g_upData.size();
     g_upData.resize(from + bytes);
-    const uint32_t at = m.at % (kMeshRing / 16) * 16;
+    const uint32_t at = m.offset;
     if (!g_up.empty() && g_up.back().at + g_up.back().bytes == at && g_up.back().from + g_up.back().bytes == from)
         g_up.back().bytes += bytes;
     else
@@ -146,7 +141,7 @@ const Mesh& MeshFor(const uint8_t* mem, const ShapeCall& c)
             const uint16_t v = uint16_t(a + i);
             x[0] = uint16_t(v - 2 + (i & 1)), x[1] = uint16_t(v - 1 - (i & 1)), x[2] = v;
         }
-    return m;
+    return &m;
 }
 
 // flat shading (PRIM.IIP 0) takes each triangle's last vertex's colour: the same when there is only one
@@ -264,6 +259,14 @@ bool TryShape(uint8_t* mem, hal::Vu1& vu, uint32_t entry)
             told++, Log("native: a packet left to the old way: tag %08X %08X %08X, %u vertices, program %03X", tag[0], tag[1], tag[2], c.verts, entry);
         return g_n.left++, false;
     }
+    const Mesh* mesh = c.nothing ? nullptr : MeshFor(mem, c);
+    if (!mesh && !c.nothing)
+    {
+        static unsigned pressure = 0;
+        if (pressure++ < 3)
+            Log("native: mesh ring busy, keeping queued draws and running this shape on VU1");
+        return g_n.left++, false;
+    }
     if (c.loads)
     {
         memcpy(&vu.vf[28], c.k[0], 64);
@@ -275,12 +278,13 @@ bool TryShape(uint8_t* mem, hal::Vu1& vu, uint32_t entry)
     if (c.nothing)
         return g_n.unseen++, true;
     ShapeDraw s;
-    const Mesh& m = MeshFor(mem, c);
+    const Mesh& m = *mesh;
     if (Box(c, m, s))
     {
         memcpy(s.k, c.k, 7 * 16), memcpy(s.k + 7, c.k + 8, sizeof s.k - 7 * 16);
         s.k[6][0] = c.mix; // (the limits: only w's is used)
-        s.mesh = m.at % (kMeshRing / 16) * 16, s.indices = m.indices;
+        s.mesh = m.offset, s.indices = m.indices;
+        s.ticket = g_window.Pin(m.offset, m.bytes);
         s.index = (s.mesh + (((c.pre >= 4 ? c.verts * 2 : c.verts) * kVertexBytes + 15) & ~15u)) / 2;
         s.pre = uint8_t(c.pre), s.light = uint8_t(c.light), s.cull = 0, s.clips = c.clips;
         // (the culling programs judge the facing before the viewport, whose y runs the other way; here the
@@ -298,13 +302,15 @@ bool TryShape(uint8_t* mem, hal::Vu1& vu, uint32_t entry)
         if (const double now = hal::GameSeconds(); now >= next)
         {
             next = now + 5;
-            static uint32_t head = 0;
-            Log("native: %u shapes, %u of them out of sight, %u starts left to the old way (and %u flat ones), %u KB of new meshes in 5 s", g_n.taken, g_n.unseen, g_n.left, g_n.flat, (g_head - head) / 64);
-            head = g_head, g_n = {};
+            static uint64_t head = 0;
+            Log("native: %u shapes, %u of them out of sight, %u starts left to the old way (and %u flat ones), %u KB of new meshes in 5 s", g_n.taken, g_n.unseen, g_n.left, g_n.flat, unsigned((g_window.Head() - head) / 1024));
+            head = g_window.Head(), g_n = {};
         }
     }
     return true;
 }
+
+void RetireMeshes(uint64_t ticket) { g_window.Retire(ticket); }
 
 void TakeUploads(std::vector<MeshUpload>& list, std::vector<uint8_t>& data)
 {

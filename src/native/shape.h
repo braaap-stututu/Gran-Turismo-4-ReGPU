@@ -13,11 +13,12 @@ namespace native
 {
 constexpr int kPrimShape = 7;            // GsPrim::type (7 is no GS primitive); v[0], v[1] its box, v[2].rgba GsFrame::shapes' index
 constexpr uint32_t kMeshRing = 64u << 20; // bytes of GPU memory for meshes
-constexpr uint32_t kMeshGuard = 16u << 20; // what may still be uploaded over without a mesh in use being hit
+void RetireMeshes(uint64_t ticket); // render thread, after final use of a frame
 
 struct alignas(16) ShapeDraw
 {
     float k[23][4];     // shape_math.inl's constants: 0..6, then the lighting block's 16 (9 but for the routines with eight lights)
+    uint64_t ticket = 0; // ordered VU submission, including repeated uses of cached geometry
     uint32_t mesh = 0;   // its vertices, bytes into the ring
     uint32_t index = 0;  // its indices, in 16-bit units into the ring
     uint32_t indices = 0;
@@ -28,7 +29,7 @@ struct alignas(16) ShapeDraw
     uint16_t verts = 0;
     uint8_t alphaMin = 0, pad = 0; // no vertex's alpha is under this (0x80 = 1.0)
 };
-static_assert(sizeof(ShapeDraw) == 416);
+static_assert(sizeof(ShapeDraw) == 432);
 
 constexpr uint32_t kVertexBytes = 40; // position xyz, texture xyz, colour xyzw as VU1 data memory holds them
 
