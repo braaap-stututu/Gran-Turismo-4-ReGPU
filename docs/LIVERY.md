@@ -21,7 +21,7 @@ How your car is recognised:
 3. **Click the car** where the decal should go: it goes there, on the side you clicked (left, right, top, front or
    back). Hold the button and move to drag it.
 4. **Mouse wheel**: size. **Shift + wheel**: turn it.
-5. The rows (Up/Down to choose, Left/Right to change, Enter for the buttons): on your car only or on all of this
+5. The rows, those of the tool in hand (Up/Down to choose, Left/Right to change, Enter for the buttons): on your car only or on all of this
    model, which decal, its picture, side,
    place, size, angle, opacity, and whether it is mirrored onto the other side. **Add a decal** makes another
    (a copy of the one picked), **Remove this decal** takes it off.
@@ -74,12 +74,24 @@ Each decal has a **Gloss** row (`gloss=` in the file), and the paint one (**Pain
 line): from "as the paint" (GT4's reflection runs over it as over the paint) down to matte (no reflection on it), with
 satin between.
 
+### Metallic paint
+
+The painting's **Finish** row goes from **solid** over **fine metallic** and **metallic** to **heavy flake**: each stroke
+is put on in the finish chosen, so one car can have a metallic stripe on solid paint. **Give all the paint this finish**
+changes what is painted already (on the kind of surface in **Paint on**). A decal has its own **Decal finish**
+(`metallic=` in the file).
+
+Metallic paint is bright where the surface looks at you or towards the light and darker at its edges, its flakes flash one
+by one, and GT4's reflection over it takes on its colour. From further off the flakes are drawn larger and fainter, as
+they cannot be smaller than a pixel.
+
 ### Painting
 
 The **Tool** row (the third) picks **Decals**, **Brush**, **Spray can** or **Eraser**. With a paint tool, hold the
 left mouse button on the car and move: the paint goes where the mouse is, on the side it is over.
 
 - **Colour**: sixteen to pick from (Left/Right).
+- **Finish**: solid to metallic (above).
 - **Brush size**: in centimetres, also with the mouse wheel.
 - **Flow**: how much each pass puts on (the spray can builds up as you go over it again).
 - **Paint both sides at once**: a stroke on one side is made on the other too.
@@ -89,7 +101,9 @@ Paint goes under the decals and under GT4's reflection, so the paint's shine run
 pictures beside the livery's file (`<car>_left.png`, `_right.png`, `_top.png`, `_front.png`, `_back.png`, 512 x 512
 each), which you can also edit in a paint program. The left, front and top pictures are those sides as seen from
 outside the car (on the top one the front is at the top); the right and back pictures are mirrored, as if seen
-through the car. Up to four cars can have paint.
+through the car. Up to four cars can have paint. How metallic each point is goes beside them
+(`<car>_left_metal.png` and so on: black solid, white heavy flake), where any of it is; without that picture,
+`metallic=0.6` on the `paint` line gives it to all of the paint.
 
 ## The file
 

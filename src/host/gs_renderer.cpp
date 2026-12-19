@@ -392,10 +392,12 @@ float4 Sampled(float2 uv, float q) {
 )" R"(
 struct V { float4 p : POSITION; float4 c : COLOR; float4 t : TEXCOORD; float f : FOG; };
 struct P { float4 p : SV_Position; float4 c : COLOR; float4 t : TEXCOORD; noperspective float f : FOG;
-#ifdef NATIVE
+#ifdef LIVERY
     float4 mp : TEXCOORD1; // a car body's point from its box's middle (metres), w 1: the livery's decals go on it (livery.h)
-    nointerpolation float4 mh : TEXCOORD2; // half the box's size (metres), w the livery's number
-    float ml : TEXCOORD3; // how lit it is against its first light's full (the livery's colours lit so), -1 not known
+    float4 mn : TEXCOORD2; // the surface's direction, model space; w how lit it is against its first light's full (the livery's colours lit so), -1 not known
+    nointerpolation float4 k0 : TEXCOORD3; // half the box's size (metres), w the livery's number
+    nointerpolation float4 k1 : TEXCOORD4; // sk[25] and sk[26]: the eye's place, the light's direction
+    nointerpolation float4 k2 : TEXCOORD5;
 #endif
 };
 P vs(V i) { P o; o.p = float4(i.p.x * scale.x - 1.0, 1.0 - i.p.y * scale.y, i.p.z, 1.0); o.c = i.c; o.t = i.t; o.f = i.f; return o; }
@@ -412,7 +414,9 @@ ByteAddressBuffer meshes : register(t8);
 ByteAddressBuffer shapeK : register(t9);
 static float4 sk[25];
 #else
-cbuffer S2 : register(b2) { float4 sk[25]; }; // (23, 24: a car body's box for the livery: livery.h)
+// (the livery's, handed on to its pixel shader as they are (a root parameter more cost every shape 3 %): 23, 24 a car body's box and livery (livery.h), 25 the eye's place from
+// the box's middle (metres), w 1: the vertices have normals; 26 towards the main light, w 1: known)
+cbuffer S2 : register(b2) { float4 sk[27]; };
 #endif
 #define SH_OUT(n) out float n
 #define SH_K(i, j) sk[(i) < 4 ? (i) : (i) - 1][j]
@@ -424,6 +428,9 @@ cbuffer S2 : register(b2) { float4 sk[25]; }; // (23, 24: a car body's box for t
 #include "shape_math_text.h"
 R"(
 struct NV { P v; float2 cd : SV_ClipDistance0; };
+#ifdef LIVERY
+// (LIVERY: a car body's shapes with a livery on it alone, kLiveryBit; carried by every shape of the picture it took a
+// fifth of the frame rate, whether a car had a livery or not)
 // The livery (livery.h): its table at the end of the mesh ring, then a 2048 x 2048 RGBA atlas
 static const uint kLivery = 64u << 20;
 float4 LiveryPaintTexel(uint at, int2 p) {
@@ -434,10 +441,54 @@ float4 LiveryTexel(int2 at) {
     const uint v = meshes.Load(kLivery + 4096u + (uint(at.y) * 2048u + uint(at.x)) * 4u);
     return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
 }
+// Metallic paint (how much of it: 0 solid, 1 heavy flake): aluminium flakes lying about flat in the colour. They throw the
+// light back the way they face: bright where the surface looks at you or halfway to the light, dark towards its edges,
+// and each flake, a little tilted, flashes by itself. Set by ps for the pixel: the surface's, the eye's and the light's
+// directions and the point (metres), all in the car's own space
+static float3 g_mN, g_mV, g_mL, g_mP;
+static float g_mPixel;
+float3 LiveryHash(int3 c) {
+    uint3 h = uint3(c) * uint3(73856093u, 19349663u, 83492791u);
+    uint n = h.x ^ h.y ^ h.z;
+    n = (n ^ (n >> 13)) * 1274126177u; const uint a = n ^ (n >> 16);
+    n = a * 2246822519u; const uint b = n ^ (n >> 15);
+    n = b * 3266489917u; const uint d = n ^ (n >> 14);
+    return float3(a & 65535u, b & 65535u, d & 65535u) / 65535.0;
+}
+float LiveryFlakes(float3 H, float size) {
+    const float3 at = g_mP / size;
+    const int3 cell = int3(floor(at));
+    const float3 r = LiveryHash(cell), r2 = LiveryHash(cell + 7919);
+    const float3 n = normalize(g_mN + (r - 0.5) * 1.1);
+    // (a flake in its cell, off its middle, round)
+    const float spot = 1.0 - smoothstep(0.3, 0.62, length(frac(at) - 0.5 - (r2 - 0.5) * 0.3));
+    return spot * (pow(saturate(dot(n, H)), 48.0) * 1.1 + pow(saturate(dot(n, g_mV)), 60.0) * 0.35);
+}
+float3 LiveryMetal(float3 rgb, float shade, float metal) {
+    if (metal < 0.004) return saturate(rgb * shade);
+    const float3 H = normalize(g_mL + g_mV + 1e-5);
+    const float nv = abs(dot(g_mN, g_mV)), nh = saturate(dot(g_mN, H)), nl = smoothstep(-0.1, 0.25, dot(g_mN, g_mL));
+    // (the sky from above, whichever way the light is)
+    const float sheen = 0.38 + 0.42 * nv * nv + 0.3 * saturate(g_mN.y) + nl * (0.55 * pow(nh, 6.0) + 0.75 * pow(nh, 28.0));
+    // (flakes no smaller than a pixel: further off, fewer and larger ones, fainter; two sizes blended as it changes)
+    const float level = log2(max(g_mPixel * 1.1 / 0.0012, 1.0)), l0 = floor(level);
+    const float sparkle = lerp(LiveryFlakes(H, 0.0012 * exp2(l0)), LiveryFlakes(H, 0.0012 * exp2(l0 + 1.0)), level - l0) * exp2(-0.3 * level) * (0.25 + 0.75 * nl);
+    const float3 flash = lerp(rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 0.05), 1.0, 0.25);
+    float3 m = rgb * shade * sheen + flash * shade * (sparkle * 1.25 * metal + 0.10 * nl * pow(nh, 40.0));
+    // (a light colour, silver above all, is seen by its shades: kept from going white)
+    m *= lerp(1.0, 0.66, dot(rgb, float3(0.299, 0.587, 0.114))), m /= 1.0 + 0.3 * m * m;
+    return saturate(lerp(rgb * shade, m, saturate(metal * 1.6)));
+}
+// (GT4's reflection over it: in the paint's colour, as its flakes throw it back)
+float3 LiverySheen(float3 rgb, float metal) { return lerp(1.0, rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 0.05) * 1.15, 0.6 * saturate(metal * 1.6)); }
+float LiveryMetalTexel(uint at, int2 p) {
+    const uint i = at + uint(p.y) * 512u + uint(p.x);
+    return float((meshes.Load(i & ~3u) >> ((i & 3u) * 8u)) & 255u) / 255.0;
+}
 // The livery's paint (the editor's brush and spray can): for each kind of surface (paint, lights and trim, glass) a
 // 512 x 512 picture for each face of the body's box, in slot s after the atlas; each face's where the surface faces it,
 // blended where two meet. Its colour goes on c, how much of it covers there on cover, its gloss on gloss
-void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shade, float paintGloss, float keep, inout float3 c, inout float cover, inout float gloss) {
+void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shade, float paintGloss, bool metallic, float keep, inout float3 c, inout float cover, inout float gloss, inout float3 sheen) {
     const uint base = kLivery + 4096u + 2048u * 2048u * 4u + (s * 15u + surf * 5u) * 512u * 512u * 4u;
     [unroll] for (uint face = 0; face < 5; face++) {
         const uint axis = face < 2u ? 0u : face == 2u ? 1u : 2u;
@@ -454,14 +505,21 @@ void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shad
         const float4 t = lerp(lerp(LiveryPaintTexel(at, i0), LiveryPaintTexel(at, int2(i1.x, i0.y)), w.x),
                               lerp(LiveryPaintTexel(at, int2(i0.x, i1.y)), LiveryPaintTexel(at, i1), w.x), w.y);
         const float a = t.a * smoothstep(0.3, 0.55, facing) * keep;
-        c = lerp(c, saturate(t.rgb * shade), a);
+        float metal = 0.0;
+        if (metallic && a > 0.0) { // (how metallic it is: a byte a point, after all the paint)
+            const uint mt = kLivery + 4096u + 2048u * 2048u * 4u + 60u * 512u * 512u * 4u + (s * 15u + surf * 5u + face) * 512u * 512u;
+            metal = lerp(lerp(LiveryMetalTexel(mt, i0), LiveryMetalTexel(mt, int2(i1.x, i0.y)), w.x),
+                         lerp(LiveryMetalTexel(mt, int2(i0.x, i1.y)), LiveryMetalTexel(mt, i1), w.x), w.y);
+        }
+        c = lerp(c, LiveryMetal(t.rgb, shade, metal), a);
+        sheen = lerp(sheen, LiverySheen(t.rgb, metal), a);
         cover = max(cover, a), gloss = lerp(gloss, paintGloss, a);
     }
 }
 // The livery on a car body's shape of kind cls (0 paint, 1 lights and trim, 2 glass, 3 GT4's reflection layer: the
 // paint's livery, for its gloss alone): its paint, then its decals over it
-void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex, float shine, inout float3 c, out float cover, out float gloss) {
-    cover = 0.0, gloss = 1.0;
+void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex, float shine, inout float3 c, out float cover, out float gloss, out float3 sheen) {
+    cover = 0.0, gloss = 1.0, sheen = 1.0;
     const uint n = min(meshes.Load(kLivery), 51u);
     const float livery = floor(mh.w + 0.001), paintLum = mh.w - livery; // (the body's livery; its paint's own brightness, 0 unknown)
     const uint surf = cls == 3u ? 0u : cls; // (4: a badge)
@@ -503,7 +561,7 @@ void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex
         if (abs(e3.z - livery) > 0.5) continue; // (another car's livery)
         if (uint(e0.x) == 5u) { // its paint (the decals after it go over it; on badges the paint's, when it is to go over them: e1.y)
             if (surf != 4u || e1.y > 0.5)
-                LiveryPaint(mp, mh, nrm, surf == 4u ? 0u : surf, uint(e2.x), shade, e1.x, keep, c, cover, gloss);
+                LiveryPaint(mp, mh, nrm, surf == 4u ? 0u : surf, uint(e2.x), shade, e1.x, e1.z > 0.5, keep, c, cover, gloss, sheen);
             continue;
         }
         // (e4.x: 1 on glass too, 2 on lights and trim too, 4 on badges too)
@@ -534,8 +592,8 @@ void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex
         const int2 i1 = min(i0 + 1, int2(e2.xy + e2.zw - 1.0));
         const float4 t = lerp(lerp(LiveryTexel(i0), LiveryTexel(int2(i1.x, i0.y)), w.x), lerp(LiveryTexel(int2(i0.x, i1.y)), LiveryTexel(i1), w.x), w.y);
         const float a = t.a * e0.w * smoothstep(0.35, 0.5, facing) * keep;
-        c = lerp(c, saturate(t.rgb * shade), a);
-        cover = max(cover, a), gloss = lerp(gloss, e4.y, a);
+        c = lerp(c, LiveryMetal(t.rgb, shade, e4.z), a);
+        cover = max(cover, a), gloss = lerp(gloss, e4.y, a), sheen = lerp(sheen, LiverySheen(t.rgb, e4.z), a);
         // the decal being edited: its frame drawn (editor, livery.cpp)
         if (e3.w > 0.5) {
             const float2 edge = min(f, 1.0 - f) * 2.0 * e1.zw; // metres from the frame
@@ -543,6 +601,7 @@ void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex
         }
     }
 }
+#endif
 NV vsn(uint vid : SV_VertexID) {
 #ifdef MERGED
     const uint slot = vid >> 16, id = vid & 0xFFFFu;
@@ -575,17 +634,20 @@ NV vsn(uint vid : SV_VertexID) {
     o.v.t = float4(S * sk[5].x, T * sk[5].y, W, float((flags >> 25) & 1u));
     o.v.f = !((flags >> 17) & 1u) ? -1.0 : W <= 0.0 ? 1.0 : saturate(floor(min(W, sk[4].z) / W * sk[4].x + sk[4].y) / 255.0);
     o.cd = (flags >> 16) & 1u ? float2(W - zv, W + zv) : float2(1.0, 1.0);
+#ifdef LIVERY
     // a car body's piece (flag 26, BakeShape): its point from the body's middle (sk[23], w the livery), half the box (sk[24])
     // (sk[24].w: metres to the unit: about 1 / 4096 for a race's whole-number vertices, 1 for the menus' models)
     // (w: 1 + what the shape is: 1 paint, 2 lights and trim, 3 glass, 4 GT4's reflection layer, 5 a badge)
     o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0 + float((flags >> 27) & 7u)) : float4(0.0, 0.0, 0.0, 0.0);
-    o.v.mh = float4(sk[24].xyz * sk[24].w, sk[23].w);
     // (GT4's lighting: the ambient and each light's colour, the material's in them, times how much the surface faces
     // it. Over the first light's colour: how lit it is, whatever the paint's colour, 1 facing that light fully)
     const uint lk = (flags >> 8) & 255u;
     const float keyLum = dot(sk[11].xyz, float3(0.299, 0.587, 0.114));
-    o.v.ml = ((lk >= SH_LIGHT_SPEC4 && lk <= SH_LIGHT_DIFFUSE) || (lk >= SH_LIGHT_FULL4 && lk <= SH_LIGHT_FULL16)) && keyLum > 1.0
+    o.v.k0 = float4(sk[24].xyz * sk[24].w, sk[23].w), o.v.k1 = sk[25], o.v.k2 = sk[26];
+    o.v.mn.xyz = sk[25].w > 0.5 ? (pre == SH_PRE_INT_NORMAL ? float3(asint(c.xyz)) / 127.0 : asfloat(c.xyz)) : float3(0.0, 0.0, 0.0);
+    o.v.mn.w = ((lk >= SH_LIGHT_SPEC4 && lk <= SH_LIGHT_DIFFUSE) || (lk >= SH_LIGHT_FULL4 && lk <= SH_LIGHT_FULL16)) && keyLum > 1.0
            ? dot(float3(R, G, B), float3(0.299, 0.587, 0.114)) / keyLum : -1.0;
+#endif
     return o;
 }
 #endif
@@ -654,7 +716,7 @@ PO ps(P i) {
     c.rgb = stepped;
     float ga = c.a * 128.0; // alpha in GS units (0x80 = 1.0), for the alpha test
     float af = c.a;
-#ifdef NATIVE
+#ifdef LIVERY
     float liveryAlpha = 1.0; // (and how solid)
     float liveryTex = 1.0; // (the texture's brightness here, for the livery: its baked shadows and gaps; 1 untextured)
 #endif
@@ -683,7 +745,7 @@ PO ps(P i) {
         }
         float4 t = Sampled(uv, gsq);
         if (mode.w > 0.5) t.a = mode.w - 1.0;
-#ifdef NATIVE
+#ifdef LIVERY
         liveryAlpha = t.a;
         liveryTex = max(t.r, max(t.g, t.b)); // (its strongest colour: a red or blue logo is not a shadow, GT4's are dark in all three)
 #endif
@@ -708,7 +770,7 @@ PO ps(P i) {
         af = mode.y > 0.5 ? a : c.a;
         c = float4(saturate(rgb), mode.y > 0.5 ? saturate(a) : c.a);
     }
-#ifdef NATIVE
+#ifdef LIVERY
     // the livery's decals (livery.h): projected from the sides, top or ends of the car body's box onto its paint
     if (i.mp.w > 0.5) {
         uint cls = uint(i.mp.w + 0.5) - 1u;
@@ -717,13 +779,21 @@ PO ps(P i) {
         if (cls == 5u) cls = liveryAlpha > 0.98 ? 0u : 2u; // (a body part drawn with the windows: paint where it is solid)
         else if (cls == 6u) cls = 0u, shine = 2.0;         // (a sticker on the paint: the livery goes over it)
         else if (cls == 7u) cls = 0u;                      // (paint whose black is something else's: it stays)
-        float3 lc = c.rgb;
+        float3 lc = c.rgb, sheen;
         float cover, gloss;
-        LiveryApply(i.mp.xyz, i.mh, cls, i.c.rgb, i.ml, liveryTex, shine, lc, cover, gloss);
+        // (metallic paint: the directions; without the mesh's normal, the triangle's own)
+        const float3 dx = ddx(i.mp.xyz), dy = ddy(i.mp.xyz);
+        g_mP = i.mp.xyz, g_mPixel = max(length(dx), length(dy));
+        g_mV = normalize(i.k1.xyz - i.mp.xyz);
+        const bool normals = i.k1.w > 0.5 && dot(i.mn.xyz, i.mn.xyz) > 0.01;
+        g_mN = normalize(normals ? i.mn.xyz : cross(dx, dy) + 1e-12);
+        if (!normals && dot(g_mN, g_mV) < 0.0) g_mN = -g_mN;
+        g_mL = i.k2.w > 0.5 ? i.k2.xyz : float3(0.0, 1.0, 0.0);
+        LiveryApply(i.mp.xyz, i.k0, cls, i.c.rgb, i.mn.w, liveryTex, shine, lc, cover, gloss, sheen);
         if (cls == 3u)
             // GT4's reflection layer: less of it over matte vinyl and paint, and not in the colour of the paint under them
             // (GT4 tints some cars' reflections: teal ones turned orange paint yellow)
-            c.rgb = lerp(c.rgb, dot(c.rgb, float3(0.299, 0.587, 0.114)), cover) * gloss;
+            c.rgb = lerp(c.rgb, dot(c.rgb, float3(0.299, 0.587, 0.114)) * sheen, cover) * gloss;
         else {
             c.rgb = lc;
             if (cls == 2u) c.a = max(c.a, cover); // (a sticker on glass is not see-through)
@@ -1213,6 +1283,8 @@ ComPtr<ID3DBlob> g_nativeVs;
 constexpr uint32_t kSharpBit = 1u << 28;
 constexpr uint32_t kMergedBit = 1u << 29; // and: the merged shapes' vertex shader (GT4_SHAPE_MERGE)
 constexpr uint32_t kMsaaBit = 1u << 30;   // and: into an MSAA target (MsaaSamples)  // and: sharp_textures' sampling (g_plainPs from 128 up)
+constexpr uint32_t kLiveryBit = 1u << 31; // and: a car body's shape with a livery on it (the shaders with LIVERY)
+ComPtr<ID3DBlob> g_liveryVs, g_liveryPs[256]; // (made when first wanted, but the full pair, made at boot)
 constexpr uint32_t kNoTestBit = 1u << 27; // a PSO key's: the alpha test left out of the shader (it passes)
 
 // What the draw loop last set on the command list: a run sets only what differs (the same target, textures and
@@ -2201,9 +2273,10 @@ bool Init()
     std::thread(BootArtLoad).detach(); // (the panel's art, read off the disc now: not mid-game)
     LoadShaderCache();
     constexpr int kRescaleVs = 11;
-    static const char* const kEntries[15][2] = { { "vs", "vs_5_0" }, { "ps", "ps_5_0" }, { "blitvs", "vs_5_0" }, { "blitps", "ps_5_0" }, { "depthvs", "vs_5_0" }, { "depthps", "ps_5_0" }, { "pickps", "ps_5_0" },
-                                                { "zcopyps", "ps_5_0" }, { "upscaleps", "ps_5_0" }, { "vsn:NATIVE", "vs_5_0" }, { "ps:NATIVE", "ps_5_0" }, { "rescalevs", "vs_5_0" }, { "rescaleps", "ps_5_0" }, { "depthscaleps", "ps_5_0" }, { "curvesps", "ps_5_0" } };
-    constexpr int kCodes = 15;
+    static const char* const kEntries[17][2] = { { "vs", "vs_5_0" }, { "ps", "ps_5_0" }, { "blitvs", "vs_5_0" }, { "blitps", "ps_5_0" }, { "depthvs", "vs_5_0" }, { "depthps", "ps_5_0" }, { "pickps", "ps_5_0" },
+                                                { "zcopyps", "ps_5_0" }, { "upscaleps", "ps_5_0" }, { "vsn:NATIVE", "vs_5_0" }, { "ps:NATIVE", "ps_5_0" }, { "rescalevs", "vs_5_0" }, { "rescaleps", "ps_5_0" }, { "depthscaleps", "ps_5_0" }, { "curvesps", "ps_5_0" },
+                                                { "vsn:NATIVE,LIVERY", "vs_5_0" }, { "ps:NATIVE,LIVERY", "ps_5_0" } };
+    constexpr int kCodes = 17;
     ComPtr<ID3DBlob> codes[kCodes];
     BootScreen boot;
     boot.total = uint32_t(kCodes + PsoKeyCount());
@@ -2262,7 +2335,7 @@ bool Init()
     pd.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     pd.SampleDesc.Count = 1;
     g_r.vsCode = vs;
-    g_nativeVs = codes[9], g_plainPs[32] = codes[10];
+    g_nativeVs = codes[9], g_plainPs[32] = codes[10], g_liveryVs = codes[15], g_liveryPs[32] = codes[16];
     g_r.psCode = ps;
     g_r.pd = pd;
     g_r.pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
@@ -3271,11 +3344,15 @@ ComPtr<ID3D12PipelineState> MakePso(uint32_t key, bool& loaded)
     {
         if (!g_nativeVs)
             return nullptr;
-        pd.VS = { g_nativeVs->GetBufferPointer(), g_nativeVs->GetBufferSize() };
+        const bool livery = key & kLiveryBit;
+        if (livery && !g_liveryVs)
+            return nullptr;
+        ID3DBlob* const vs = livery ? g_liveryVs.Get() : g_nativeVs.Get();
+        pd.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
         if (key >> 29 & 1) // (kMergedBit)
         {
             static const ComPtr<ID3DBlob> merged = Compile("vsn:NATIVE,MERGED", "vs_5_0");
-            if (!merged)
+            if (!merged || livery) // (none are merged while a livery is on)
                 return nullptr;
             pd.VS = { merged->GetBufferPointer(), merged->GetBufferSize() };
         }
@@ -3287,10 +3364,26 @@ ComPtr<ID3D12PipelineState> MakePso(uint32_t key, bool& loaded)
         pd.PS = {};
     else if (const uint32_t v = (key >> kPlainShift & 31) | (nat ? 32u : 0u) | (key >> 27 & 1 ? 64u : 0u) | (key >> 28 & 1 ? 128u : 0u)) // (PsoFast)
     {
+        if (key & kLiveryBit)
+        {
+            bool have;
+            {
+                std::lock_guard lock(g_sc.m);
+                have = g_liveryPs[v] != nullptr;
+            }
+            if (const uint32_t kind = v & 31; !have && (kind == 1 || kind == 3 || kind == 5 || kind == 7)) // (else the full shader does)
+            {
+                const std::string entry = std::string("ps:PLAIN") + (v & 2 ? ",FILTERED" : "") + (v & 4 ? ",REPEATED" : "") + ",NATIVE,LIVERY" + (v & 128 ? ",SHARP" : "") + (v & 64 ? ",NOTEST" : "");
+                ComPtr<ID3DBlob> code = Compile(entry.c_str(), "ps_5_0");
+                std::lock_guard lock(g_sc.m);
+                g_liveryPs[v] = code;
+            }
+        }
         std::lock_guard lock(g_sc.m);
-        if (!g_plainPs[v])
+        const ComPtr<ID3DBlob>& ps = key & kLiveryBit ? g_liveryPs[v] : g_plainPs[v];
+        if (!ps)
             return nullptr;
-        pd.PS = { g_plainPs[v]->GetBufferPointer(), g_plainPs[v]->GetBufferSize() };
+        pd.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
     }
     wchar_t name[10] = L"p";
     for (int d = 0; d < 8; d++)
@@ -3419,7 +3512,7 @@ ID3D12PipelineState* PsoFor(unsigned blend, unsigned ztst, bool zwrite, unsigned
     // the drawing thread's last pipelines: they are never let go, so no lock or tree is needed
     struct Seen { uint32_t key = ~0u; ID3D12PipelineState* pso = nullptr; };
     thread_local Seen seen[64];
-    Seen& slot = seen[(key ^ key >> 6 ^ key >> 12 ^ key >> 23) & 63];
+    Seen& slot = seen[(key ^ key >> 6 ^ key >> 12 ^ key >> 23 ^ key >> 28) & 63];
     if (slot.key == key)
         return slot.pso;
     {
@@ -3505,7 +3598,7 @@ ID3D12PipelineState* PsoFast(unsigned blend, unsigned ztst, bool zwrite, unsigne
     struct Seen { uint32_t key = ~0u; ID3D12PipelineState* pso = nullptr; };
     thread_local Seen seen[128];
     thread_local std::set<uint32_t> asked;
-    Seen& slot = seen[(key ^ key >> 7 ^ key >> 13 ^ key >> 23) & 127];
+    Seen& slot = seen[(key ^ key >> 7 ^ key >> 13 ^ key >> 23 ^ key >> 28) & 127];
     if (slot.key == key)
         return slot.pso;
     {
@@ -3693,17 +3786,19 @@ void DrawLiveryOverlay(ID3D12GraphicsCommandList* list)
     const int n = livery::EditorRows(rows, 32, selected, version);
     if (!n)
         return;
+    uint32_t px, py, pw, ph;
+    GetSettings().PictureRect(uint32_t(bd.Width), bd.Height, px, py, pw, ph);
+    const UINT margin = UINT(40 * scale);
     if (!o.have || scale != o.scale || version != g_liveryPageVersion)
     {
         uint32_t w, h;
         LiveryPageCompose(scale, rows, n, selected, w, h, o.px);
+        if (h + margin > ph && ph > margin) // (taller than the picture: smaller)
+            LiveryPageCompose(scale * 0.98f * float(ph - margin) / float(h), rows, n, selected, w, h, o.px);
         if (!UploadOverlay(list, o, w, h))
             return;
         o.scale = scale, o.have = true, g_liveryPageVersion = version;
     }
-    uint32_t px, py, pw, ph;
-    GetSettings().PictureRect(uint32_t(bd.Width), bd.Height, px, py, pw, ph);
-    const UINT margin = UINT(40 * scale);
     if (o.w + margin > pw || o.h + margin > ph)
         return;
     if (!o.told)
@@ -4404,6 +4499,11 @@ std::pair<ID3D12Resource*, UINT64> RingAlloc(UINT64 bytes, uint8_t*& at)
 // up to the first thing that reads the picture or writes depths any other way (Close). GT4_DEPTH_FIRST=0: not, 1 (default):
 // always, 2: every other second, 3: whichever is faster (AutoOn; it picks as measured by hand, off on tsukuba_wet and
 // nurburgring, on on newyork and grandcanyon, but the gains after it, +1.4% on tsukuba_wet, are within noise).
+// (LiveryBodies')
+std::vector<int32_t> g_liveryBody;  // by GsFrame::shapes' index: -1, or the body's number
+std::vector<float> g_liveryBoxes;   // 8 a body: its middle and livery, half its size (GT4's units)
+bool LiveryOn(size_t shape) { return shape < g_liveryBody.size() && g_liveryBody[shape] >= 0; } // (a car body's, with a livery on it)
+bool LiveryAny() { return !g_liveryBoxes.empty(); }
 struct DepthFirst
 {
     struct Args { D3D12_GPU_VIRTUAL_ADDRESS consts; D3D12_DRAW_INDEXED_ARGUMENTS draw; uint32_t pad; };
@@ -4414,7 +4514,7 @@ struct DepthFirst
     D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
     D3D12_RECT rect{};
     uint8_t* at = nullptr;
-    uint32_t n[3] = {};
+    uint32_t n[6] = {}, groups = 3; // (by culling; from 3 up the shapes with a livery)
     ComPtr<ID3D12CommandSignature> sig;
     uint64_t draws = 0, opened = 0;
     // (GT4_SHAPE_MERGE: its draws from the picture's merged index list, with the colour draws' vertex shader: the same
@@ -4482,15 +4582,18 @@ struct DepthFirst
     // (the run's targets, viewport and rectangle are set)
     void Open(ID3D12GraphicsCommandList* list, uint32_t target, uint32_t z, D3D12_CPU_DESCRIPTOR_HANDLE d, const D3D12_RECT& r)
     {
-        ID3D12PipelineState* pso[3];
-        for (uint32_t cull = 0; cull < 3; cull++)
-            if (!(pso[cull] = PsoFor(0, 2, true, 0, 1u << 24 | cull << 25 | kNoTestBit | (merged ? kMergedBit : 0) | (msaa ? kMsaaBit : 0))))
+        // (a kind of culling each, then the same for the shapes with a livery, by their own vertex shader: the same depths to
+        // the bit as their colour draws')
+        ID3D12PipelineState* pso[6];
+        const uint32_t kinds = LiveryAny() ? 6 : 3;
+        for (uint32_t cull = 0; cull < kinds; cull++)
+            if (!(pso[cull] = PsoFor(0, 2, true, 0, 1u << 24 | (cull % 3) << 25 | (cull >= 3 ? kLiveryBit : 0) | kNoTestBit | (merged ? kMergedBit : 0) | (msaa ? kMsaaBit : 0))))
                 return;
-        const auto [buf, off] = RingAlloc(256 + 3 * kMost * sizeof(Args), at);
-        memset(at, 0, 16), n[0] = n[1] = n[2] = 0;
+        const auto [buf, off] = RingAlloc(256 + kinds * kMost * sizeof(Args), at);
+        memset(at, 0, 32), memset(n, 0, sizeof n), groups = kinds;
         if (merged)
             list->IASetIndexBuffer(&mergedIb);
-        for (UINT cull = 0; cull < 3; cull++)
+        for (UINT cull = 0; cull < kinds; cull++)
         {
             g_bound.Pso(list, pso[cull]);
             list->ExecuteIndirect(sig.Get(), kMost, buf, off + 256 + UINT64(cull) * kMost * sizeof(Args), buf, off + cull * 4);
@@ -4499,9 +4602,12 @@ struct DepthFirst
             list->IASetIndexBuffer(&ringIb);
         open = true, fbp = target, zbp = z, dsv = d, rect = r, opened++;
     }
-    void Add(uint32_t cull, D3D12_GPU_VIRTUAL_ADDRESS consts, UINT indices, UINT index)
+    void Add(uint32_t cull, bool livery, D3D12_GPU_VIRTUAL_ADDRESS consts, UINT indices, UINT index)
     {
-        if (cull > 2 || n[cull] >= kMost)
+        if (cull > 2)
+            return;
+        cull += livery ? 3 : 0;
+        if (cull >= groups || n[cull] >= kMost)
             return;
         const Args a{ consts, { indices, 1, index, 0, 0 }, 0 };
         memcpy(at + 256 + (cull * kMost + n[cull]) * sizeof(Args), &a, sizeof a);
@@ -5642,12 +5748,17 @@ void UploadMeshes(ID3D12GraphicsCommandList* list)
     // the paint faces painted on since the last picture (1 MB each)
     for (uint64_t dirty = livery::TakePaintDirty(); dirty; dirty &= dirty - 1)
     {
-        const size_t start = livery::kPaintOffset + size_t(std::countr_zero(dirty)) * livery::kPaintFaceBytes;
-        uint8_t* at;
-        const auto [from, off] = RingAlloc(livery::kPaintFaceBytes, at);
-        livery::Copy(at, start, livery::kPaintFaceBytes);
-        to(D3D12_RESOURCE_STATE_COPY_DEST);
-        g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, livery::kPaintFaceBytes);
+        const size_t face = size_t(std::countr_zero(dirty));
+        // (its colours, and how metallic it is)
+        for (const auto& [start, bytes] : { std::pair{ livery::kPaintOffset + face * livery::kPaintFaceBytes, size_t(livery::kPaintFaceBytes) },
+                                            std::pair{ livery::kMetalOffset + face * livery::kMetalFaceBytes, size_t(livery::kMetalFaceBytes) } })
+        {
+            uint8_t* at;
+            const auto [from, off] = RingAlloc(bytes, at);
+            livery::Copy(at, start, bytes);
+            to(D3D12_RESOURCE_STATE_COPY_DEST);
+            g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, bytes);
+        }
     }
     to(kRead);
 }
@@ -5694,7 +5805,6 @@ constexpr size_t kShapeBytes = 512; // a shape's constants in the picture's uplo
 // run of shapes with one matrix, lit, with GT4's reflection layer among them, car-shaped; its wheels and the course
 // have matrices of their own. A body gets the livery made for its size (one car model). GT4_LIVERY_CAR=n: only the
 // n-th body of a picture (0: the first drawn).
-std::vector<int32_t> g_liveryBody;  // by GsFrame::shapes' index: -1, or the body's number
 std::vector<uint8_t> g_liveryClass; // by GsFrame::shapes' index: what the shape is (LiveryClass)
 // The player's headlights' light in the colour painted on them (livery::HeadlightTint): the flare sprites (by prim) and GT4's
 // lamp glows (tint shapes, by GsFrame::shapes' index) at the front of the player's car, and the colour
@@ -5797,7 +5907,6 @@ static uint8_t LiveryClass(const hal::GsFrame&, const hal::GsPrim& p, const nati
     return sd.light == 6 || sd.light == 9 ? 3 : (p.prim >> 6) & 1 ? 2 : 1;
 }
 std::vector<float> g_liveryPaint;   // by GsFrame::shapes' index: its paint's brightness, 0: the body's (g_liveryBoxes')
-std::vector<float> g_liveryBoxes;   // 8 a body: its middle and livery, half its size (GT4's units)
 // a model-space point of a shape's vertex n
 static void ShapePoint(const native::ShapeDraw& sd, uint32_t n, float q[3])
 {
@@ -6424,6 +6533,22 @@ void LiveryBodies(const hal::GsFrame& f)
                 else if (!s.candidate && whole(s) && lightOf(i) != 0 && s.look.rgb[0] >= 0 && s.look.busy < 0.05f && s.gloss > 0.4f && s.height > (s.look.vivid > 0.9f ? 0.1f : 0.5f) && std::min(s.lo[2], s.hi[2]) > 0.8f &&
                          deep(vivid(s.look)) && s.look.vivid > 0.3f && alike(vivid(s.look), *main, 0.06f))
                     s.candidate = s.second = s.mirror = true;
+        // (how far apart two colours' hues are, whatever their brightness)
+        const auto apart = [](const TexLook& a, const TexLook& c) {
+            const float sa = a.rgb[0] + a.rgb[1] + a.rgb[2] + 0.03f, sc = c.rgb[0] + c.rgb[1] + c.rgb[2] + 0.03f;
+            return std::max({ std::fabs(a.rgb[0] / sa - c.rgb[0] / sc), std::fabs(a.rgb[1] / sa - c.rgb[1] / sc), std::fabs(a.rgb[2] / sa - c.rgb[2] / sc) });
+        };
+        // a small piece in another shade of the paint's colour (a bumper's band, with lettering on it or not). Not a lamp: warm,
+        // at an end of the car
+        const auto shade = [&](const Seen& s) {
+            if (!main || !whole(s) || s.look.rgb[0] < 0 || s.look.busy > 0.15f || s.look.vivid < 0.5f || s.gloss < 0.8f || !deep(s.look) || !deep(*main) || apart(s.look, *main) > 0.2f)
+                return false;
+            return s.look.rgb[0] < 1.15f * std::max(s.look.rgb[1], s.look.rgb[2]) || std::min(s.lo[2], s.hi[2]) > 0.8f;
+        };
+        if (main)
+            for (size_t i = 0; i < seen.size(); i++)
+                if (Seen& s = seen[i]; s.cls == 1 && lightOf(i) == paintLight && shade(s))
+                    s.candidate = s.mirror = true;
         const auto panel = [&](const Seen& s) {
             if (!main || alike(s.look, *main))
                 return true;
@@ -6441,7 +6566,7 @@ void LiveryBodies(const hal::GsFrame& f)
         for (const Seen& s : seen)
             if (s.cls == 1 && s.height > 0.85f && s.area > 0.3f && s.shared * 2 < s.verts && s.look.rgb[0] >= 0 && peak(s.look) > 0.1f && (!top || s.area > top->area))
                 top = &s;
-        const auto cloth = [&](const TexLook& l) { return top && main && alike(l, top->look, 0.05f) && !alike(l, *main, 0.05f); };
+        const auto cloth = [&](const TexLook& l) { return top && main && apart(l, top->look) < 0.03f && apart(l, top->look) < 0.6f * apart(l, *main); };
         std::unordered_map<uint64_t, float> glassArea;
         for (size_t i = 0; i < seen.size(); i++)
             if (seen[i].cls == 2 && lightOf(i) == paintLight)
@@ -6453,7 +6578,7 @@ void LiveryBodies(const hal::GsFrame& f)
             TexLook solid;
             for (int k = 0; k < 3; k++)
                 solid.rgb[k] = l.solidRgb[k];
-            if (cloth(solid))
+            if (cloth(l.vivid > 0.1f ? vivid(l) : solid))
                 return false;
             // (a roof or a pillar of another colour: smooth, at a window's black edge, and longer than any lamp)
             if (s.size > 0.8f && l.black >= 0.05f && l.solid >= 0.08f && l.solidBusy < 0.06f && (deep(solid) || peak(solid) > 0.6f * peak(*main)) &&
@@ -6563,6 +6688,11 @@ void LiveryBodies(const hal::GsFrame& f)
         for (size_t i = 0; i < seen.size(); i++)
             if (sticker(i))
                 stuck[i] = 1, stickers += seen[i].area;
+        // a racing car's (one with stickers) small panels in a team's other colour. A lamp is at an end, and not across its middle
+        const auto team = [&](const Seen& s) {
+            return main && stickers >= 0.3f && s.look.rgb[0] >= 0 && s.look.busy < 0.16f && s.look.vivid > 0.45f && s.gloss > 0.8f && s.size > 0.3f &&
+                   (std::min(s.lo[2], s.hi[2]) > 0.8f || (s.lo[2] < 0.8f && s.mid < 0.2f && s.size > 0.8f));
+        };
         for (size_t i = 0; i < b.run.size(); i++)
         {
             Seen& s = seen[i];
@@ -6579,6 +6709,8 @@ void LiveryBodies(const hal::GsFrame& f)
                     s.cls = 0, own = peak(s.look);
                 else if (frame(s))
                     s.cls = 7, own = peak(vivid(s.look));
+                else if (lightOf(i) == paintLight && team(s))
+                    s.cls = 0, own = peak(s.look);
             }
             // a badge: a small piece of trim (under 25 cm), not of a lamp's warm colour (an indicator's amber, a tail lamp's
             // red): left as it is unless asked for
@@ -6693,7 +6825,7 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
     const float xx = s.k[4][0] * sx, xw = (s.k[5][0] - ox + 0.5f - cut) * sx - 1.0f;
     const float yy = -s.k[4][1] * sy, yw = 1.0f - (s.k[5][1] - oy + 0.5f - cut + dy) * sy;
     const float zz = s.k[4][2] * iz, zw = s.k[5][2] * iz;
-    alignas(16) float k[25][4];
+    alignas(16) float k[27][4];
     for (int i = 0; i < 4; i++)
     {
         const float* m = s.k[i];
@@ -6722,7 +6854,23 @@ void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeD
         memcpy(k[23], &g_liveryBoxes[size_t(body) * 8], 32);
         if (index < g_liveryPaint.size() && g_liveryPaint[index] > 0)
             k[23][3] = std::floor(k[23][3] + 0.001f) + g_liveryPaint[index];
-        memcpy(out, k, 25 * 16);
+        // where the eye is: the point whose clip x, y and w are all 0, in metres from the box's middle
+        const float* box = k[23];
+        double a[3], b[3], d[3], eye[3];
+        for (int i = 0; i < 3; i++)
+            a[i] = k[i][0], b[i] = k[i][1], d[i] = k[i][3];
+        const auto cross = [](const double* u, const double* v, double* o) { o[0] = u[1] * v[2] - u[2] * v[1], o[1] = u[2] * v[0] - u[0] * v[2], o[2] = u[0] * v[1] - u[1] * v[0]; };
+        double bd[3], da[3], ab[3];
+        cross(b, d, bd), cross(d, a, da), cross(a, b, ab);
+        const double det = a[0] * bd[0] + a[1] * bd[1] + a[2] * bd[2];
+        for (int i = 0; i < 3; i++)
+            eye[i] = det != 0 ? -(k[3][0] * bd[i] + k[3][1] * da[i] + k[3][3] * ab[i]) / det : 0, k[25][i] = float((eye[i] - box[i]) * k[24][3]);
+        const bool normals = (s.light >= 1 && s.light <= 4) || (s.light >= 11 && s.light <= 13);
+        const float l[3] = { k[7][0], k[8][0], k[9][0] }, len = normals ? std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]) : 0.0f;
+        k[25][3] = normals, k[26][3] = len > 1e-3f;
+        for (int i = 0; i < 3; i++)
+            k[26][i] = len > 1e-3f ? l[i] / len : 0.0f;
+        memcpy(out, k, 27 * 16);
     }
     else
         memcpy(out, k, (7 + lights) * 16);
@@ -8655,7 +8803,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     uint32_t* mergedMem = nullptr;
     UINT64 mergedCap = 0, mergedUsed = 0;
     D3D12_GPU_VIRTUAL_ADDRESS mergedGpu = 0;
-    if (shapeMem && mergeMode && (mergeMode != 2 || (int(hal::GameSeconds()) & 1)) && f.shapes.size() < 65536 && g_meshMirror)
+    if (shapeMem && mergeMode && !livery::On() && (mergeMode != 2 || (int(hal::GameSeconds()) & 1)) && f.shapes.size() < 65536 && g_meshMirror)
     {
         for (const native::ShapeDraw& sd : f.shapes)
             mergedCap += sd.indices;
@@ -8970,6 +9118,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         };
         constexpr uint32_t shapesMark = 1;
         PhaseMark("draw prep");
+        LiveryBodies(f); // (the draws choose their shaders by it, BakeShape reads it)
         const bool depthFirst = g_native.h && !shadow && g_depthFirst.On();
         g_depthFirst.Close();
         size_t segEnd = 0;     // the primitives from i drawn into one frame buffer in a row end here
@@ -9770,9 +9919,9 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                 const uint32_t at = f.prims[k].v[2].rgba;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (!g_depthFirst.merged)
-                                    g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * kShapeBytes, sd.indices, sd.index);
+                                    g_depthFirst.Add(sd.cull, LiveryOn(at), shapeGpu + UINT64(at) * kShapeBytes, sd.indices, sd.index);
                                 else if (mergedUsed + sd.indices <= mergedCap) // (else left to the colour draw, which writes its own depths)
-                                    g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * kShapeBytes, sd.indices, UINT(appendMerged(at, sd)));
+                                    g_depthFirst.Add(sd.cull, LiveryOn(at), shapeGpu + UINT64(at) * kShapeBytes, sd.indices, UINT(appendMerged(at, sd)));
                             }
                     }
                     if (shapes)
@@ -9812,8 +9961,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             {
                                 const uint32_t at = f.prims[k].v[2].rgba;
                                 const native::ShapeDraw& sd = f.shapes[at];
-                                if (sd.cull != cull)
-                                    flush(), cull = sd.cull, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(cull) | kMergedBit | msBit | noTest | (sharp ? kSharpBit : 0)));
+                                if (const uint32_t kind = sd.cull | (LiveryOn(at) ? kLiveryBit : 0); kind != cull)
+                                    flush(), cull = kind, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(sd.cull) | (kind & kLiveryBit) | kMergedBit | msBit | noTest | (sharp ? kSharpBit : 0)));
                                 appendMerged(at, sd);
                             }
                             flush();
@@ -9827,8 +9976,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             {
                                 const uint32_t at = f.prims[k].v[2].rgba;
                                 const native::ShapeDraw& sd = f.shapes[at];
-                                if (sd.cull != cull)
-                                    cull = sd.cull, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(cull) | msBit | noTest | (sharp ? kSharpBit : 0)));
+                                if (const uint32_t kind = sd.cull | (LiveryOn(at) ? kLiveryBit : 0); kind != cull)
+                                    cull = kind, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(sd.cull) | (kind & kLiveryBit) | msBit | noTest | (sharp ? kSharpBit : 0)));
                                 list->SetGraphicsRootConstantBufferView(6, shapeGpu + UINT64(at) * kShapeBytes);
                                 Noted(list, __LINE__)->DrawIndexedInstanced(sd.indices, 1, sd.index, 0, 0);
                             }
@@ -9938,7 +10087,6 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         if (sslStats && ssl.at != SIZE_MAX && sslPics % 300 == 0)
             Log("rt: view %d rtOn %d (camera %d), plan world %u", g_drawView, int(rtOn), int(SsLightCameraGet(g_drawView, rtCam)), ssl.fbp);
         PhaseMark("draws");
-        LiveryBodies(f); // (BakeShape reads it)
         // the vertices, before the draws run (a few thousand on this thread)
         const auto build = [&](size_t lo, size_t hi) {
             for (size_t x = lo; x < hi; x++)

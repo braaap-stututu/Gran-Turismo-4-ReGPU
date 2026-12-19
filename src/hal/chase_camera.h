@@ -26,7 +26,7 @@ void ChasePageInput(uint16_t held, uint8_t lx, uint8_t ly);
 struct ChasePageRow
 {
     char label[40];
-    char value[24];
+    char value[48];
     float fill;    // the slider's fill, 0..1; -1 for none (a switch or a button)
     bool button;
     bool check;    // a tick box: checked

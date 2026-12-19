@@ -915,7 +915,7 @@ void TriplePageCompose(float scale, const ChasePageRow* rows, int n, int selecte
 void LiveryPageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
 {
     const PageText pt{ "LIVERY", "LIVE", "Saved as you go, in the livery folder beside the game",
-                       "Click the car: the decal goes there   Wheel size   Shift+wheel turn",
+                       n > 2 && strcmp(rows[2].value, "Decals") ? "Hold the mouse button on the car and move   Wheel brush size" : "Click the car: the decal goes there   Wheel size   Shift+wheel turn",
                        "Up/Down choose   Left/Right change   Enter pick   F4 close", true, false };
     SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
 }
