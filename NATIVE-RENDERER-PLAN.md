@@ -29,11 +29,11 @@ Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhance
 
 ## 5. Fidelity
 
-- [ ] Compare and address native interpolation, depth, clipping, reflection, fog and compositing discrepancies. Keep optional lighting separate.
-- [ ] Provide a faithful fresh configuration and explicit enhancement choices, retaining saved preferences and checking gameplay timing and controls.
-- [ ] Run final build, regression suite and hardware checks available here. Document outstanding external validation separately.
+- [x] Compare and address native interpolation, depth, clipping, reflection, fog and compositing discrepancies. Keep optional lighting separate.
+- [x] Provide a faithful fresh configuration and explicit enhancement choices, retaining saved preferences and checking gameplay timing and controls.
+- [x] Run final build, regression suite and hardware checks available here. Document outstanding external validation separately.
 
-## Handoff
+## Build and verification notes
 
 Use ignored build directories for tests. The user's third_party/gt4-decomp checkout is on a different revision. Use the pinned sources in a private build directory for the game library. Keep the installed game and existing saves untouched.
 
@@ -48,3 +48,31 @@ Use ignored build directories for tests. The user's third_party/gt4-decomp check
 - Shape and local copy commands now have distinct kinds. Frame remapping, typed composites and tile pages passed host tests. The native reference comparison again matched all RGB checkpoints, cameras and 360 physics frames.
 - Pass tests run the optimizer on a local copy reading a nominally dead buffer and on glare whose input is overwritten before a fold. The safe cases still fold. Native baseline RGB and physics remained identical.
 - Pass --replay-at 100 to tools/render_race.py to require a GPU round trip, or set GT4_COMMAND_REPLAY=100. The Nth eligible native picture is captured in memory after pass folding and replayed into independent shadow surfaces before retiring the mesh pages. It takes no new GS frame or simulation input. Compares every byte of the most frequently shape-drawn target and its separate alpha plane. Excludes multiview, sync, held and interpolated frames. This is a bounded diagnostic, with a GPU wait, not a portable disk trace. Both a 6047-command/687-shape and 2623-command/1223-shape frame passed. The latter also passed baseline RGB, camera and physics comparisons.
+
+## Fidelity results
+
+- The three VU recordings covered 211,457 comparable vertices with zero mismatches at the checker's thresholds. Night driving included sphere and box reflection programs. The shared lighting math still follows VU1. Optional screen-space lighting, paint and ray-traced shadows remain off.
+- In the same Tsukuba comparison as the baseline above, screen-linear shading reduced mean RGB errors to 0.472, 0.465 and 0.389. Applying the VU viewport, GS coordinate truncation and integer depth reduced them to 0.0117, 0.0097 and 0.0073. Fog on geometry crossing the eye plane remained conspicuous in Hong Kong. Letting VU1 clip those fogged shapes reduced the worst sampled mean there from 0.116 to about 0.002 at 640×480. Original and Original HD disable the depth bias, approximate darkening fold and delayed lamp readbacks by default.
+- Fresh settings use Original HD for PS2 framing and behaviour at PC resolution. Original adds 1× scene sampling. Enhanced provides the previous PC defaults. Version 3 files retain existing choices and implicit defaults. Launcher round trips, legacy migration and in-game partial save tests passed. In six live runs with synthetic stick input, right-stick deflection changed the camera only on Enhanced. These control tests held physics at 60 Hz.
+- Rebuilt the game host and Linux launcher. Renderer C++ tests, Python comparison tests, launcher profile tests, launcher smoke tests, JavaScript syntax and automation unit suites passed. The launcher build still reports two existing CS0649 warnings in Window.cs.
+
+### Paired GPU runs
+
+Each row compares translated VU1 to native geometry on Linux through Proton and VKD3D at race steps 180, 181 and 360. Reported values are the worst sampled frame per metric. The limit was 0.2% of pixels with any channel more than two levels apart. Desktop constraints reduced the requested 1920×1080 windows to 1920×1058. Metrics use captured display buffers, independent of the window dimensions.
+
+| Track | Preset | Window | Mean absolute RGB error (0–255) | Pixels over tolerance | Peak channel error |
+|---|---|---|---:|---:|---:|
+| Tsukuba | Original HD | 1920×1058 | 0.004139 | 0.0530% | 70 |
+| Hong Kong | Original HD | 1920×1058 | 0.003462 | 0.0691% | 31 |
+| Hong Kong | Original | 1280×720 | 0.002125 | 0.0244% | 55 |
+| Nürburgring | Original HD | 1280×720 | 0.000253 | 0.0063% | 18 |
+| Tsukuba | Original | 1920×1058 | 0.000458 | 0.0070% | 26 |
+| Wet Tsukuba | Original HD | 1280×720 | 0.005315 | 0.0809% | 43 |
+
+After eliminating repeated GS page writes, repeated Hong Kong HD and Tsukuba Original at 1280×720. After the partial-save fix, repeated wet Tsukuba HD. All three passed. Across the nine pairs, the physics comparison agreed for 3,240 frames (ignoring probable guest pointers), every car ran at 60 Hz and camera matrices agreed at all 27 checkpoints. Every native run passed the exact colour and alpha replay on the selected scene target. Display alpha varied between some independent runs as described above. The timing check also rejected deliberately altered final-car samples with 360 Hz, inconsistent rate or invalid dt.
+
+### Performance and limits
+
+A 42-second uncapped Tsukuba run with legacy settings, 1× scale and six physics ticks per step averaged 735.6 pictures/s on the branch versus 742.3 on aeaa370 across eight five-second samples. GPU time averaged 0.936 versus 0.922 ms per picture. Both reported zero missed VBlanks. Shorter tests varied by several percent. Treat this as a small observed cost, with no established speed gain.
+
+No aligned PS2 or software PCSX2 race reference was available. Both port paths share GS emulation and presentation, so these checks cannot certify console parity. Physical controller, VR, triple-screen and native Windows coverage remain external. See the [renderer guide](docs/NATIVE-RENDERER.md) for reproduction and reference export.
