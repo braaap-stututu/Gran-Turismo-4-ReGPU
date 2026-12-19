@@ -1,12 +1,23 @@
 """Capture step-aligned race frames and verify simulation agreement between two renderers."""
 import argparse
 import json
+import math
 from pathlib import Path
 import shutil
 
 from gt4_auto import GT4Instance, to_wine_path
 import phys_trace
 from render_compare import compare
+
+
+def check_original_timing(frames):
+    # Renderer agreement alone cannot detect a change to both presets' defaults.
+    for frame, cars, _ in frames:
+        for index, car in enumerate(cars):
+            dt = phys_trace.f32(car, 0x54C)
+            rate = phys_trace.f32(car, 0x550)
+            if not (math.isclose(dt, 1 / 60, rel_tol=1e-6) and math.isclose(rate, 60, rel_tol=1e-6)):
+                raise ValueError(f"expected 60 Hz at frame {frame}, car {index}, got dt={dt}, rate={rate}")
 
 
 def capture(args, name, exe, native):
@@ -56,6 +67,8 @@ def capture(args, name, exe, native):
             or sum(16 + len(clock) + sum(map(len, cars)) for _, cars, clock in frames) != trace.stat().st_size
             or any(len(car) != 0x10A0 for _, cars, _ in frames for car in cars)):
         raise ValueError(f"incomplete trace in {root}")
+    if args.profile:
+        check_original_timing(frames)
     return trace
 
 
