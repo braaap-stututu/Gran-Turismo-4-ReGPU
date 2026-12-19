@@ -308,7 +308,7 @@ float4 Sampled(float2 uv, float q) {
 }
 
 struct V { float4 p : POSITION; float4 c : COLOR; float4 t : TEXCOORD; float f : FOG; };
-struct P { float4 p : SV_Position; float4 c : COLOR; float4 t : TEXCOORD; noperspective float f : FOG; };
+struct P { float4 p : SV_Position; noperspective float4 c : COLOR; float4 t : TEXCOORD; noperspective float f : FOG; };
 P vs(V i) { P o; o.p = float4(i.p.x * scale.x - 1.0, 1.0 - i.p.y * scale.y, i.p.z, 1.0); o.c = i.c; o.t = i.t; o.f = i.f; return o; }
 struct PO { float4 c : SV_Target0; float a : SV_Target1; };
 
@@ -361,7 +361,7 @@ NV vsn(uint vid : SV_VertexID) {
     const float zv = dot(sk[6], float4(pos, 1.0)); // the VU clips at its own near and far planes
     NV o;
     o.v.p = float4(X, Y, Z, W);
-    o.v.c = float4(saturate(floor(float3(R, G, B)) / 255.0), min(floor(A) / 128.0, 1.0));
+    o.v.c = float4(saturate(floor(float3(R, G, B)) / 255.0), clamp(trunc(A), 0.0, 255.0) / 128.0);
     o.v.t = float4(S * sk[5].x, T * sk[5].y, W, float((flags >> 25) & 1u));
     o.v.f = !((flags >> 17) & 1u) ? -1.0 : W <= 0.0 ? 1.0 : saturate(floor(min(W, sk[4].z) / W * sk[4].x + sk[4].y) / 255.0);
     o.cd = (flags >> 16) & 1u ? float2(W - zv, W + zv) : float2(1.0, 1.0);
