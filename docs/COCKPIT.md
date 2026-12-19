@@ -32,7 +32,7 @@ shuts. All count from the car's own seat, so one setting fits every car; "This c
 | `cockpit_tilt` | -20 to 20 | degrees, up + |
 | `cockpit_fov` | -30 to 30 | degrees wider |
 | `cockpit_screens` | `seat`, `wheel`, `windscreen` | triple screens, below |
-| `cockpit_dash` | `full`, `dials`, `off` | the wheel and dials, below |
+| `cockpit_dash` | `full`, `dials`, `wheel`, `off` | the wheel and dials, below |
 | `cockpit_car_<name>` | | one car's own, the five numbers in that order |
 
 In VR the tilt and the field of view are the headset's. On triple screens the field of view is the screens' where their page
@@ -62,8 +62,45 @@ they have. `renderer/dash.inl` puts the parts among the picture's shapes as nati
 matrix, so triple screens, VR and MSAA need nothing more; their depths are put before the car's own shell, which would hide
 them. With them the cabin gets a little light, a fifth of what `GT4_CABIN_LIGHT=1` gives.
 
-"Wheel and dials" on the seat's page (`cockpit_dash`): both, the dials alone (with a real wheel before the screen), or none:
-then the cabin is black, as GT4 draws it.
+"Wheel and dials" on the seat's page (`cockpit_dash`): both, the dials alone (with a real wheel before the screen), the wheel
+alone, or none: then the cabin is black, as GT4 draws it.
+
+## Your own wheel
+
+For VR, where the wheel in your hands and its buttons are out of sight: a picture or a 3D model of it, in the cockpit where
+the real one is. Put it in the folder `steering_wheels` beside `gt4pc.exe` (the page makes the folder and can open it):
+
+| | |
+|---|---|
+| `.png`, `.jpg` | the wheel straight from the front, its hub in the picture's middle; a `.png` with the background cut out looks best |
+| `.glb` | a binary glTF 2.0 model |
+| `.obj` | with its `.mtl` and pictures beside it |
+
+Then, in the cockpit view, pause, Tab / View (Select), "Steering wheel ...". The page:
+
+| Row | `gt4.ini` | |
+|---|---|---|
+| Wheel | `cockpit_wheel` | a file of the folder, or `built-in` |
+| Size | `cockpit_wheel_size` | metres across; 0: the model's or the car's own |
+| Forward / back, height, left / right, tilt | `cockpit_wheel_forward`, `_height`, `_right`, `_tilt` | metres, degrees |
+| Stands | `cockpit_wheel_place` | `car`: where each car has its wheel. `fixed` ("Same always"): the same place before your eyes in every car, as the real one is: 52 cm away and 27 cm down to begin with |
+| Turns with | `cockpit_wheel_turns` | `wheel`: one to one with your wheel (its rotation as set on the Wheel page must be right); without one, or with `car`, as the car steers |
+| In open cars | `cockpit_wheel_open_cars` | `true`: yours there too, in place of the car's wheel and its driver, whose hands would be on it |
+
+**In VR:** pick "Same always", recentre the headset sitting as you drive, then move the wheel until your hand finds the real
+rim where you see it.
+
+A model is turned to face you by itself when it stands or lies (a wheel is flat: the way it is thinnest is the way it faces)
+and turns about its own origin when that is near its middle. For one that comes out wrong, a text file of the same name
+ending in `.ini` beside it (`mywheel.glb`, `mywheel.ini`):
+
+```
+diameter = 30
+turn = 90 0 0
+```
+
+`diameter` in centimetres, `turn` in degrees about x, y and z. Models over 150,000 triangles are thinned out; pictures go up
+to 2048 points a side. A file that cannot be used says so on the page, and why in `gt4.log`. `src/host/cockpit_wheel.cpp`.
 
 ## Convertibles
 

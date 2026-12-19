@@ -6956,7 +6956,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             if (ok && tr > tl && tu > td && o.w < ew && o.h < eh)
                             {
                                 const float nx = (2 * (-ex / vs.hudDistance) - (tr + tl)) / (tr - tl), ny = -(tu + td) / (tu - td);
-                                const float cxp = (nx + 1) * 0.5f * float(ew) - (seat ? 0.15f * float(ew) : 0.0f), cyp = (1 - ny) * 0.5f * float(eh);
+                                const float cxp = (nx + 1) * 0.5f * float(ew) - (seat ? 0.15f * float(ew) : 0.0f), cyp = (1 - ny) * 0.5f * float(eh) - (seat && SeatWheelPage() ? 0.20f * float(eh) : 0.0f); // (the wheel's rows: clear of the wheel)
                                 const UINT px = UINT(std::clamp(cxp - float(o.w) * 0.5f, 0.0f, float(ew - o.w)));
                                 const UINT py = UINT(std::clamp(cyp - float(o.h) * 0.5f, 0.0f, float(eh - o.h)));
                                 CopyOverlay(list, o, im.tex.Get(), ew * unsigned(e) + px, py);

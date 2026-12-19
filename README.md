@@ -141,7 +141,8 @@ their order. Use the launcher to replace the preset's values together in a fully
   the camera in corners. By [Silent](https://github.com/CookiePLMonster). Off by default; switch it on in the launcher
   (Enhancements, Racing) or on the game's own Options screen (ReGPU, Cameras).
 - **Cockpit view:** every car can be driven from its own driver's seat, after the bonnet view in the change-view cycle;
-  made for VR and triple screens too. Closed cars, which GT4 leaves empty, get a steering wheel and live dials. The seat can be moved on its page in the pause menu (Tab / View). See [docs/COCKPIT.md](docs/COCKPIT.md).
+  made for VR and triple screens too. Closed cars, which GT4 leaves empty, get a steering wheel and live dials. The wheel can be a picture or
+  3D model of your own, turning one to one with the real one (for VR: you see where its buttons are). The seat can be moved on its page in the pause menu (Tab / View). See [docs/COCKPIT.md](docs/COCKPIT.md).
 - **Your own race cameras:** views you place off the car in a `cameras.ini` (helicopter, wheel, bumper looking back,
   whatever you like), added to the change-view cycle after the chase views. See [Your own cameras](#your-own-cameras).
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off

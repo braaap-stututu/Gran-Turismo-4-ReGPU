@@ -91,8 +91,11 @@ cockpit_tilt = 0
 cockpit_fov = 0
 # triple screens with their real sizes: where in the car they stand: seat (the car's own seat), wheel or windscreen
 cockpit_screens = seat
-# the steering wheel and dials GT4's closed cars do not have: full, dials (no wheel: for a real one before the screen) or off
+# the steering wheel and dials GT4's closed cars do not have: full, dials (no wheel: for a real one before the screen), wheel or off
 cockpit_dash = full
+# your own steering wheel in the cockpit: a .png, .jpg, .glb or .obj in the folder steering_wheels, or built-in (its page has
+# the rest: pause in the cockpit view, Tab / View, Steering wheel; docs/COCKPIT.md)
+cockpit_wheel = built-in
 # a steering wheel, any make, seen by the game as a Logitech Driving Force Pro (the launcher's Wheel tab)
 wheel = auto
 # the rotation the wheel's own driver is set to (degrees)

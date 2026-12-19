@@ -445,6 +445,28 @@ static void FindWindscreen(const hal::GsFrame& f, const std::vector<uint8_t>& tu
     }
     SeatWindscreen(level, foot);
 }
+// Where a shape with a matrix of its own has its 0, in the space of the car the eye is in (metres)
+static bool PlaceInCar(const hal::GsFrame& f, uint32_t shape, double at[3])
+{
+    const auto &m = f.shapes[f.prims[g_insideRun[0]].shapeIndex].k, &q = f.shapes[shape].k;
+    double r[3][3], b[3]; // the car's space to the picture's x, y and w
+    const int lane[3] = { 0, 1, 3 };
+    for (int c = 0; c < 3; c++)
+    {
+        for (int i = 0; i < 3; i++)
+            r[c][i] = double(m[i][lane[c]]) * g_insideUnit;
+        b[c] = double(q[3][lane[c]]) - m[3][lane[c]];
+    }
+    const double det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
+    if (det == 0)
+        return false;
+    for (int i = 0; i < 3; i++)
+    {
+        const int j = (i + 1) % 3, n = (i + 2) % 3;
+        at[i] = (b[0] * (r[1][j] * r[2][n] - r[1][n] * r[2][j]) + b[1] * (r[2][j] * r[0][n] - r[2][n] * r[0][j]) + b[2] * (r[0][j] * r[1][n] - r[0][n] * r[1][j])) / det;
+    }
+    return true;
+}
 void InsideCar(const hal::GsFrame& f)
 {
     g_insideRun.clear(), g_insideSkip.clear();
@@ -540,32 +562,47 @@ void InsideCar(const hal::GsFrame& f)
             lights.push_back(2.0f * lum(10) + (sd.light == 3 ? 2.0f : 1.0f) * lum(11));
         }
     }
+    // (an open car's own steering wheel, where the player's is drawn: it turns by a matrix of its own, or is a piece of the
+    // car's about that place)
+    if (dash::Replacing())
+        for (const hal::GsPrim& p : f.prims)
+            if (Gt4Shape(f, p) && InsideOf(p.shapeIndex) != 1)
+            {
+                const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
+                const float metre = std::sqrt(sd.k[0][3] * sd.k[0][3] + sd.k[1][3] * sd.k[1][3] + sd.k[2][3] * sd.k[2][3]);
+                float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+                for (uint32_t v = 0; v < sd.verts; v++)
+                {
+                    float s[3];
+                    ShapePoint(sd, v, s);
+                    for (int c = 0; c < 3; c++)
+                        lo[c] = std::min(lo[c], s[c] * metre), hi[c] = std::max(hi[c], s[c] * metre);
+                }
+                if (std::max({ hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] }) > 0.55f)
+                    continue;
+                const bool cars = InsideOf(p.shapeIndex) >= 2;
+                const float side = InsideOf(p.shapeIndex) == 3 ? -1.0f : 1.0f;
+                double at[3];
+                float mid[3] = { side * (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, side * (lo[2] + hi[2]) / 2 };
+                if (!cars)
+                {
+                    if (!PlaceInCar(f, p.shapeIndex, at))
+                        continue;
+                    for (int c = 0; c < 3; c++)
+                        mid[c] = float(at[c]);
+                }
+                if (dash::Replaced(mid))
+                    g_insideSkip[p.shapeIndex] = 1;
+            }
     if (SeatLooksBack()) // (the seat and the cabin's back would be all there is to see: as GT4 does it in the bumper view, without the car)
     {
         for (const size_t k : g_insideRun)
             g_insideSkip[f.prims[k].shapeIndex] = 1;
         // (its wheels and what is under it have matrices of their own: the pieces whose middle lies in the car)
-        const auto& m = f.shapes[f.prims[g_insideRun[0]].shapeIndex].k;
-        double r[3][3], o[3]; // the car's space to the picture's x, y and w
-        const int lane[3] = { 0, 1, 3 };
-        for (int c = 0; c < 3; c++)
-        {
-            for (int i = 0; i < 3; i++)
-                r[c][i] = double(m[i][lane[c]]) * g_insideUnit;
-            o[c] = m[3][lane[c]];
-        }
-        const double det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
         for (const hal::GsPrim& p : f.prims)
-            if (det != 0 && Gt4Shape(f, p) && !g_insideSkip[p.shapeIndex])
+            if (double at[3]; Gt4Shape(f, p) && !g_insideSkip[p.shapeIndex] && PlaceInCar(f, p.shapeIndex, at))
             {
                 const auto& q = f.shapes[p.shapeIndex].k;
-                const double b[3] = { q[3][0] - o[0], q[3][1] - o[1], q[3][3] - o[2] };
-                double at[3];
-                for (int i = 0; i < 3; i++)
-                {
-                    const int j = (i + 1) % 3, n = (i + 2) % 3;
-                    at[i] = (b[0] * (r[1][j] * r[2][n] - r[1][n] * r[2][j]) + b[1] * (r[2][j] * r[0][n] - r[2][n] * r[0][j]) + b[2] * (r[0][j] * r[1][n] - r[0][n] * r[1][j])) / det;
-                }
                 if (!(std::fabs(at[0]) < 1.1 && at[1] > -0.2 && at[1] < 1.5 && std::fabs(at[2]) < 2.4))
                     continue;
                 // (and no larger than such a piece: the sky's middle is here too)

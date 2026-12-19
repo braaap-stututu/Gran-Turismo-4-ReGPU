@@ -34,14 +34,8 @@ void CockpitDash(hal::GsFrame& f)
     if (!(metre > 0) || car.k[4][2] == 0)
         return;
     const float za = float((zmax * 0.94 - car.k[5][2]) / car.k[4][2]), zb = float(zmax * 0.05 * 0.15 * metre / car.k[4][2]); // (up to 0.99 at 15 cm)
-    int pictures[dash::kPictures];
-    for (int n = 0; n < dash::kPictures; n++)
-    {
-        const auto t = dash::Picture(n);
-        pictures[n] = t ? int(f.textures.size()) : -1;
-        if (t)
-            f.textures.push_back(t);
-    }
+    static std::vector<int> pictures; // each part's in the frame's textures
+    pictures.assign(64, -1);
     static std::vector<hal::GsPrim> prims;
     prims.clear();
     const float side = turned ? -1.0f : 1.0f;
@@ -88,15 +82,27 @@ void CockpitDash(hal::GsFrame& f)
         q.tex = q.fbTex = q.memIdx = q.memPal = q.memIdxFbp = q.memClutFbp = q.pack = -1;
         if (p.picture >= 0)
         {
-            if (pictures[p.picture] < 0)
+            if (size_t(p.picture) >= pictures.size())
                 continue;
-            q.prim |= 0x10, q.tex = pictures[p.picture];
+            int& at = pictures[size_t(p.picture)];
+            if (at < 0)
+            {
+                const auto t = dash::Picture(p.picture);
+                if (!t)
+                    continue;
+                at = int(f.textures.size()), f.textures.push_back(t);
+            }
+            q.prim |= 0x10, q.tex = at;
             const hal::GsTexture& t = *f.textures[size_t(q.tex)];
             // (32-bit, the colours multiplied, its alpha used; smooth, not repeated)
             q.tex0 = (q.tex0 & 0x3FFFull) | 16ull << 14 | uint64_t(std::bit_width(t.w - 1)) << 26 | uint64_t(std::bit_width(t.h - 1)) << 30 | 1ull << 34;
-            q.tex1 = 1ull << 5 | 1ull << 6, q.clamp = 5;
+            q.tex1 = 1ull << 5 | 1ull << 6, q.clamp = p.repeat ? 0 : 5;
         }
         q.test = 5ull << 16; // (depth: as near or nearer)
+        if (p.blend)
+            q.prim |= 0x40, q.alpha = 0x44, q.test |= 1 | 5 << 1 | 6 << 4; // (over what is there by its alpha; nothing at all where it is clear)
+        else if (p.cut)
+            q.test |= 1 | 5 << 1 | 64 << 4;
         q.v[0].x = q.v[0].y = 0, q.v[1].x = float(((q.scissor >> 16) & 0x7FF) + 1), q.v[1].y = float(((q.scissor >> 48) & 0x7FF) + 1);
         s.box[0] = s.box[1] = 0, s.box[2] = s.box[3] = 4096;
         f.shapes.push_back(s), prims.push_back(q);

@@ -12,7 +12,10 @@
 #include <mutex>
 #include <utility>
 
+#include "cockpit_wheel.h"
+#include "hal/cockpit_seat.h"
 #include "log.h"
+#include "wheel.h"
 
 namespace
 {
@@ -49,12 +52,16 @@ int g_gear = 0;
 std::atomic<ULONGLONG> g_ownAt{ 0 }, g_valuesAt{ 0 }, g_carAt{ 0 };
 std::atomic<int> g_mode{ dash::kFull };
 std::atomic<bool> g_shown{ false };
+std::atomic<ULONGLONG> g_insteadAt{ 0 }; // a wheel of ours drawn in an open car, in place of its own and its driver
 
 // --- the meshes. A part's own space: x right, y up, z towards the driver
 enum { kRim, kSpokes, kHub, kColumn, kFace, kHood, kNeedle, kCap, kGear, kMeshes = kGear + 16 };
 struct Range { uint32_t mesh, index, verts, indices; } g_range[kMeshes];
 std::vector<uint8_t> g_bytes;
 uint32_t g_made = 0;
+size_t g_builtIn = 0; // the bytes of g_bytes that are ours; after them the player's wheel's
+std::shared_ptr<const ownwheel::Model> g_own;
+std::vector<Range> g_ownRange;
 
 struct Vertex { V3 p; float u, v; V3 n; };
 struct Mesh
@@ -195,8 +202,41 @@ void MakeMeshes()
         m.Quad(-0.5f * kCellW / kCellH, -0.5f, 0.5f * kCellW / kCellH, 0.5f, float(k) / kCells, 1, float(k + 1) / kCells, 0);
         Keep(kGear + k, m);
     }
-    if (g_bytes.size() > dash::kBytes)
-        g_bytes.clear(), Log("cockpit dashboard: its meshes do not fit");
+    g_builtIn = g_bytes.size();
+    g_made++;
+}
+
+// The player's own wheel's after them
+void TakeOwn()
+{
+    const auto m = ownwheel::Chosen();
+    if (m == g_own)
+        return;
+    g_own = m, g_ownRange.clear();
+    g_bytes.resize(g_builtIn);
+    if (m)
+        for (const ownwheel::Piece& p : m->pieces)
+        {
+            Range r{ uint32_t(g_bytes.size()), 0, uint32_t(p.vertices.size()), uint32_t(p.indices.size()) };
+            if (g_bytes.size() + p.vertices.size() * 40 + p.indices.size() * 2 + 16 > dash::kBytes)
+            {
+                Log("steering wheel: %s: too large, some of it left out", m->file.c_str());
+                break;
+            }
+            for (const ownwheel::Vertex& v : p.vertices)
+            {
+                const float uv[3] = { v.uv[0], v.uv[1], 1 }, normal[4] = { v.n[0], v.n[1], v.n[2], 0 };
+                const int32_t full[4] = { 128, 128, 128, 128 };
+                uint8_t b[40];
+                memcpy(b, v.p, 12), memcpy(b + 12, uv, 12), memcpy(b + 24, p.flat ? static_cast<const void*>(full) : normal, 16);
+                g_bytes.insert(g_bytes.end(), b, b + 40);
+            }
+            r.index = uint32_t(g_bytes.size());
+            const uint8_t* at = reinterpret_cast<const uint8_t*>(p.indices.data());
+            g_bytes.insert(g_bytes.end(), at, at + p.indices.size() * 2);
+            g_bytes.resize((g_bytes.size() + 15) & ~size_t(15));
+            g_ownRange.push_back(r);
+        }
     g_made++;
 }
 
@@ -262,7 +302,8 @@ struct Canvas
         return t;
     }
 };
-std::shared_ptr<const hal::GsTexture> g_picture[dash::kPictures];
+constexpr int kOurPictures = 2;
+std::shared_ptr<const hal::GsTexture> g_picture[kOurPictures];
 Scale g_pictured;
 
 constexpr float kWhite[3] = { 0.93f, 0.94f, 0.92f }, kRed[3] = { 0.90f, 0.11f, 0.06f }, kGrey[3] = { 0.55f, 0.57f, 0.58f };
@@ -326,14 +367,14 @@ void MakePictures(const Scale& s)
 
 namespace dash
 {
-const char* const kModes[3] = { "off", "dials", "full" };
+const char* const kModes[4] = { "off", "dials", "full", "wheel" };
 int Mode() { return g_mode.load(); }
-void SetMode(int mode) { g_mode = std::clamp(mode, 0, 2); }
+void SetMode(int mode) { g_mode = std::clamp(mode, 0, 3); }
 bool SettingsKey(const std::string& key, const std::string& value)
 {
     if (key != "cockpit_dash")
         return false;
-    g_mode = value == "dials" ? kDials : value == "off" || value == "false" || value == "0" || value == "no" ? kOff : kFull;
+    g_mode = value == "dials" ? kDials : value == "wheel" ? kWheelOnly : value == "off" || value == "false" || value == "0" || value == "no" ? kOff : kFull;
     return true;
 }
 
@@ -350,7 +391,16 @@ bool OwnFigure() { return GetTickCount64() - g_ownAt.load() < 1000; }
 std::shared_ptr<const hal::GsTexture> Picture(int n)
 {
     std::lock_guard lock(g_lock);
-    return n >= 0 && n < kPictures ? g_picture[n] : nullptr;
+    if (n < kOurPictures)
+        return n >= 0 ? g_picture[n] : nullptr;
+    return g_own && size_t(n - kOurPictures) < g_own->pictures.size() ? g_own->pictures[size_t(n - kOurPictures)] : nullptr;
+}
+bool Replacing() { return GetTickCount64() - g_insteadAt.load() < 500; }
+bool Replaced(const float at[3])
+{
+    std::lock_guard lock(g_lock);
+    const V3 d = V3{ at[0], at[1], at[2] } - g_car.wheel;
+    return Dot(d, d) < 0.09f * 0.09f;
 }
 
 void Parts(std::vector<Part>& out, const float eyeNow[3], float light, bool& turned)
@@ -362,22 +412,28 @@ void Parts(std::vector<Part>& out, const float eyeNow[3], float light, bool& tur
     if (static ULONGLONG at = 0; trace && now - at > 2000)
         at = now, Log("cockpit dashboard: on %d, values %lld ms ago, own figure %lld ms ago, car %lld ms ago, known %d, revs %d speed %d, light %.2f, eye %.3f %.3f %.3f, rpm %.0f speed %.1f gear %d steer %.2f", g_mode.load(), now - g_valuesAt.load(),
                       now - g_ownAt.load(), now - g_carAt.load(), int(g_car.known), g_scale.revs, g_scale.speed, light, eyeNow[0], eyeNow[1], eyeNow[2], g_rpm, g_speed, g_gear, g_steer);
-    if (g_mode.load() == kOff || !g_valuesAt.load() || now - g_ownAt.load() < 1000 || now - g_carAt.load() < 300)
+    const int mode = g_mode.load();
+    if (mode == kOff || !g_valuesAt.load() || now - g_carAt.load() < 300)
         return;
+    const ownwheel::Settings set = ownwheel::Get();
+    const bool open = OwnFigure(); // (GT4 has its wheel and dashboard)
+    float moved[3];
+    SeatMoved(moved);
     std::lock_guard lock(g_lock);
-    if (!g_car.known || g_scale.revs < 1000 || g_scale.speed < 20)
+    if (!g_made)
+        MakeMeshes();
+    TakeOwn();
+    const bool dials = mode != kWheelOnly && !open && g_car.known && g_scale.revs >= 1000 && g_scale.speed >= 20;
+    bool steering = mode != kDials && (g_car.known || set.fixed) && (!open || (set.open && (g_own || set.fixed)));
+    if (!dials && !steering)
         return;
     const V3 own = g_car.eye;
     const auto off = [&](float s) { return std::fabs(eyeNow[0] * s - own.x) + std::fabs(eyeNow[2] * s - own.z); };
     turned = off(-1) < off(1);
     const float side = turned ? -1.0f : 1.0f;
     const V3 eye{ side * eyeNow[0], eyeNow[1], side * eyeNow[2] };
-    if (!g_made)
-        MakeMeshes();
-    if (!g_picture[0] || !(g_pictured == g_scale))
-        MakePictures(g_scale);
 
-    // the wheel: where GT4 has it; its rim's top no higher than 8 degrees under the driver's eyes
+    // the car's wheel: where GT4 has it; its rim's top no higher than 8 degrees under the driver's eyes
     const float r = std::clamp(g_car.radius, 0.12f, 0.24f);
     V3 n = g_car.normal.z < 0 ? g_car.normal * -1 : g_car.normal;
     if (!(n.z > 0.2f))
@@ -387,14 +443,13 @@ void Parts(std::vector<Part>& out, const float eyeNow[3], float light, bool& tur
     V3 wheel = g_car.wheel;
     const V3 rimTop = wheel + up * (r * 1.08f);
     wheel.y -= std::max(0.0f, rimTop.y - (own.y - 0.14f * (own.z - rimTop.z)));
-    if (eye.z - rimTop.z < 0.20f) // (a seat moved up to the windscreen: past the wheel)
+    const bool past = eye.z - rimTop.z < 0.20f; // (a seat moved up to the windscreen)
+    if (past && !set.fixed)
         return;
 
-    g_shown = true;
     const float b = 0.10f + 0.90f * std::clamp(light, 0.0f, 1.0f);
-    const auto part = [&](int mesh, V3 ax, V3 ay, V3 az, V3 at, float size) -> Part& {
+    const auto add = [&](const Range& g, V3 ax, V3 ay, V3 az, V3 at, float size) -> Part& {
         Part p;
-        const Range& g = g_range[mesh];
         p.mesh = g.mesh, p.index = g.index, p.verts = g.verts, p.indices = g.indices;
         const float rows[3][4] = { { ax.x, ay.x, az.x, at.x }, { ax.y, ay.y, az.y, at.y }, { ax.z, ay.z, az.z, at.z } };
         for (int i = 0; i < 3; i++)
@@ -403,6 +458,7 @@ void Parts(std::vector<Part>& out, const float eyeNow[3], float light, bool& tur
         out.push_back(p);
         return out.back();
     };
+    const auto part = [&](int mesh, V3 ax, V3 ay, V3 az, V3 at, float size) -> Part& { return add(g_range[mesh], ax, ay, az, at, size); };
     const auto lit = [&](Part& p, float dark, float key, float fill, float shine, float blue = 1.04f) {
         for (int k = 0; k < 3; k++)
         {
@@ -410,37 +466,79 @@ void Parts(std::vector<Part>& out, const float eyeNow[3], float light, bool& tur
             p.dark[k] = dark * s, p.key[k] = key * s, p.fill[k] = fill * s, p.shine[k] = shine * s;
         }
     };
-    // the dials behind it, seen through the wheel's upper half and facing the driver
-    const V3 hole = wheel + up * (r * 0.585f);
-    const float away = std::max(own.z - hole.z, 0.15f), s = (away + 0.15f) / away;
-    const V3 face = own + (hole - own) * s, fz = Unit(own - face), fx = Unit(Cross({ 0, 1, 0 }, fz)), fy = Cross(fz, fx);
-    const float high = std::min(0.70f * r * s, 0.19f);
     const float glow = 0.62f + 0.30f * std::clamp(light, 0.0f, 1.0f);
-    lit(part(kHood, fx, fy, fz, face, high), 3, 20, 6, 10);
-    Part& f = part(kFace, fx, fy, fz, face, high);
-    f.picture = 0, f.own = glow;
-    const auto hand = [&](float to, float share) {
-        const float a = (std::clamp(share, -0.01f, 1.03f) * 2 - 1) * kSweep * kPi / 180, c = std::cos(a), d = std::sin(a), size = kDialR * high;
-        const V3 at = face + fx * (to * kDialX * high) + fz * (0.030f * high);
-        part(kNeedle, fx * c - fy * d, fx * d + fy * c, fz, at, size).own = glow * 1.15f;
-        lit(part(kCap, fx, fy, fz, at, size), 5, 26, 8, 20);
-    };
-    hand(-1, g_rpm / float(g_scale.RevTop()));
-    hand(1, std::fabs(g_speed) / float(g_scale.SpeedTop()));
-    if (g_gear >= 0 && g_gear < 10)
+    if (dials && !past)
     {
-        Part& g = part(kGear + g_gear, fx, fy, fz, face + fy * (0.31f * high) + fz * (0.004f * high), 0.24f * high);
-        g.picture = 1, g.own = glow;
+        if (!g_picture[0] || !(g_pictured == g_scale))
+            MakePictures(g_scale);
+        // behind the wheel, seen through its upper half and facing the driver
+        const V3 hole = wheel + up * (r * 0.585f);
+        const float away = std::max(own.z - hole.z, 0.15f), s = (away + 0.15f) / away;
+        const V3 face = own + (hole - own) * s, fz = Unit(own - face), fx = Unit(Cross({ 0, 1, 0 }, fz)), fy = Cross(fz, fx);
+        const float high = std::min(0.70f * r * s, 0.19f);
+        lit(part(kHood, fx, fy, fz, face, high), 3, 20, 6, 10);
+        Part& f = part(kFace, fx, fy, fz, face, high);
+        f.picture = 0, f.own = glow;
+        const auto hand = [&](float to, float share) {
+            const float a = (std::clamp(share, -0.01f, 1.03f) * 2 - 1) * kSweep * kPi / 180, c = std::cos(a), d = std::sin(a), size = kDialR * high;
+            const V3 at = face + fx * (to * kDialX * high) + fz * (0.030f * high);
+            part(kNeedle, fx * c - fy * d, fx * d + fy * c, fz, at, size).own = glow * 1.15f;
+            lit(part(kCap, fx, fy, fz, at, size), 5, 26, 8, 20);
+        };
+        hand(-1, g_rpm / float(g_scale.RevTop()));
+        hand(1, std::fabs(g_speed) / float(g_scale.SpeedTop()));
+        if (g_gear >= 0 && g_gear < 10)
+        {
+            Part& g = part(kGear + g_gear, fx, fy, fz, face + fy * (0.31f * high) + fz * (0.004f * high), 0.24f * high);
+            g.picture = 1, g.own = glow;
+        }
     }
-    if (g_mode.load() != kFull)
+    g_shown = !open;
+    if (!steering)
         return;
-    // the wheel, turned with the steering (to the right: clockwise as the driver sees it)
-    const float turn = -g_steer * 2.1f, c = std::cos(turn), d = std::sin(turn);
-    const V3 wx = x * c + up * d, wy = up * c - x * d;
-    lit(part(kColumn, x, up, n, wheel, r), 3, 16, 5, 6);
-    lit(part(kSpokes, wx, wy, n, wheel, r), 4, 26, 9, 46);
-    lit(part(kHub, wx, wy, n, wheel, r), 3, 19, 6, 16);
-    lit(part(kRim, wx, wy, n, wheel, r), 2, 20, 6, 26, 1.0f);
+    if (open)
+        g_insteadAt = now;
+
+    // the wheel's place: the car's, or the same before the driver's eyes in every car, where the player's own is
+    V3 at = wheel, wn = n;
+    if (set.fixed)
+        at = own + V3{ moved[0], moved[1], -moved[2] } + V3{ 0, -ownwheel::kBelow, -ownwheel::kAhead }, wn = { 0, 0.342f, 0.940f };
+    at = at + V3{ set.right, set.up, -set.ahead };
+    if (const float a = -set.tilt * kPi / 180; a != 0) // (its top towards the driver)
+        wn = Unit({ 0, wn.y * std::cos(a) + wn.z * std::sin(a), wn.z * std::cos(a) - wn.y * std::sin(a) });
+    const V3 wu = Unit(Cross(wn, x));
+    // turned to the right: clockwise as the driver sees it
+    float turn = -g_steer * 2.1f;
+    if (WheelInput in; !set.withCar && WheelRead(in))
+        turn = -float(in.steer) / 32767.0f * 450.0f * kPi / 180; // (900 degrees from end to end: wheel.h)
+    const float c = std::cos(turn), d = std::sin(turn);
+    const V3 wx = x * c + wu * d, wy = wu * c - x * d;
+    const float outer = r * 1.085f; // (the built-in one's rim and all)
+    const float radius = set.size > 0 ? set.size / 2 : g_own && g_own->size > 0 ? g_own->size / 2 : outer;
+    if (g_own)
+    {
+        for (size_t k = 0; k < g_ownRange.size(); k++)
+        {
+            const ownwheel::Piece& from = g_own->pieces[k];
+            Part& p = add(g_ownRange[k], wx, wy, wn, at, radius);
+            p.picture = from.picture >= 0 ? kOurPictures + from.picture : -1, p.blend = from.blend, p.cut = from.cut, p.repeat = from.repeat;
+            if (from.flat)
+            {
+                p.own = 0.22f + 0.21f * std::clamp(light, 0.0f, 1.0f); // (GT4's colour curve makes it as bright as the picture, by day)
+                continue;
+            }
+            // (with a picture 128 is as bright as it is, without one 255)
+            const float most = (from.picture >= 0 ? 0.55f : 1.0f) * b;
+            for (int k2 = 0; k2 < 3; k2++)
+                p.dark[k2] = 46 * most * from.color[k2], p.key[k2] = 130 * most * from.color[k2], p.fill[k2] = 62 * most * from.color[k2], p.shine[k2] = 16 * most;
+        }
+        return;
+    }
+    const float rim = radius / 1.085f;
+    lit(part(kColumn, x, wu, wn, at, rim), 3, 16, 5, 6);
+    lit(part(kSpokes, wx, wy, wn, at, rim), 4, 26, 9, 46);
+    lit(part(kHub, wx, wy, wn, at, rim), 3, 19, 6, 16);
+    lit(part(kRim, wx, wy, wn, at, rim), 2, 20, 6, 26, 1.0f);
 }
 }
 
@@ -458,6 +556,8 @@ extern "C" void GT4_GAME_ABI gt4_dash_car(const float* wheel, const float* norma
 }
 // its driver's whole figure is being drawn (an open car: GT4 has its wheel and dashboard)
 extern "C" void GT4_GAME_ABI gt4_dash_own() { g_ownAt = GetTickCount64(); }
+// whether he is to be left out: a wheel of ours is there in place of the one he holds
+extern "C" int GT4_GAME_ABI gt4_dash_instead() { return GetTickCount64() - g_insteadAt.load() < 500; }
 // each step of the race (src/game/runtime/telemetry.c)
 extern "C" void GT4_GAME_ABI gt4_dash_values(const float* v)
 {

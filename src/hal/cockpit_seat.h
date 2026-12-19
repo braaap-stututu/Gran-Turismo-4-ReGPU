@@ -19,6 +19,8 @@ bool SeatViewShown();
 // The page: opened from the race pause menu (Select / Tab) while the cockpit is the view
 bool SeatPageOpen();
 bool SeatLooksBack(); // the cockpit view turned round (L1)
+bool SeatWheelPage(); // and it shows the steering wheel's rows (host/cockpit_wheel.h)
+void SeatMoved(float moved[3]); // right, up, ahead: how the pictures' eye is from the car's own seat, metres
 void SeatPageShow();
 void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly); // as ChasePageInput
 int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);

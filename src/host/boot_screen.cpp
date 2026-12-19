@@ -10,6 +10,7 @@
 // u32 their offsets @18 @1C }, a texture 0x28 bytes from its TEX0, a transfer { u32 data offset,
 // u16 dbp, u16 dbw, u16 w, u16 h } of PSMCT32 words into GS memory.
 #include "boot_screen.h"
+#include "hal/cockpit_seat.h"
 
 #include <windows.h>
 
@@ -902,6 +903,14 @@ void ChasePageCompose(float scale, const ChasePageRow* rows, int n, int selected
 
 void SeatPageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
 {
+    if (SeatWheelPage())
+    {
+        const PageText wheel{ "STEERING WHEEL", "LIVE", "Your own: a picture or a 3D model from the steering_wheels folder",
+                              "Up/Down choose   Left/Right change   Enter / Cross pick   F / Square undo row   Esc / Circle back",
+                              "VR: \"Same always\", then move it onto your real wheel", true, false };
+        SettingsPageCompose(scale, wheel, rows, n, selected, w, h, rgba);
+        return;
+    }
     const PageText pt{ "COCKPIT SEAT", "LIVE", "Counted from each car's own driver's seat",
                        "Up/Down choose   Left/Right change   F / Square undo row   Esc / Circle back",
                        "\"This car\" goes on top of \"All cars\". Saved when you close this", true, false };

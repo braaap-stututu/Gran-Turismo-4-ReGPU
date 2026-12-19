@@ -22,13 +22,17 @@ extern "C" void func_004A79B0(float);
 extern "C" void func_004A79D8(float);
 extern "C" void func_004A7B60(char *,int);
 extern "C" int gt4_seat_back(void); /* port: src/hal/cockpit_seat.cpp */
+extern "C" int gt4_dash_instead(void);
 extern "C" void gt4_dash_own(void); /* port: src/host/cockpit_dash.cpp */
 extern "C" int gt4_cockpit_headless(void); /* port: the head left out of the cockpit view */
 extern "C" void func_003B12E8(char *self,char *matrices) {
  int headless;
  float a[16],b[16];
  if (*(int *)(self+0x6bc)==0) return;
- if (gt4_cockpit_headless()&&gt4_seat_back()) return; /* port: looking back from the cockpit: without the car */
+ if (gt4_cockpit_headless()) {
+  if (*(short *)(self+0x762)>0) gt4_dash_own(); /* port: a figure with a body (a closed car's is one flat piece): an open car's */
+  if (gt4_seat_back()||gt4_dash_instead()) return; /* port: looking back from the cockpit: without the car; or the player's own wheel: no hands on the car's */
+ }
  if (*(void **)self==0) return;
  char *sub=self+0x10;
  int state=*(int *)(sub+0x690);
@@ -46,7 +50,6 @@ extern "C" void func_003B12E8(char *self,char *matrices) {
  }
  func_004567E0(0);ModelSet2__begin(*(void **)self,0);
  headless=gt4_cockpit_headless();
- if(headless&&*(short *)(self+0x762)>0) gt4_dash_own(); /* port: a figure with a body (a closed car's is one flat piece): an open car's */
  /* port: func_003B1070 draws each bone's own pieces ({first, count} at +0x710): the 15th's is the head or
     helmet (the 18th's and 19th's the hands) */
  short *head=(short *)(self+0x710+14*4+2),pieces=*head;
