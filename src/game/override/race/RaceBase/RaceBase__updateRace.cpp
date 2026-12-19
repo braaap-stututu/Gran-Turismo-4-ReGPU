@@ -20,6 +20,7 @@ extern "C" int gt4port_hfr_between; /* startup func_001016E8: a later picture of
 extern "C" void gt4_pad_race_step(int mode); /* port: hal/iop_pad.cpp (the PC driving keys) */
 extern "C" void gt4_phys_trace(const void *conductor,unsigned frame); /* port: hal/phys_trace.cpp (GT4_PHYS_TRACE) */
 extern "C" void gt4_telemetry_step(char *conductor,unsigned step,int runMode); /* port: runtime/telemetry.c (SimHub) */
+extern "C" void gt4_livery_step(char *conductor); /* port: the same (the player's car's livery) */
 extern "C" void gt4_presence_step(char *conductor,char *race,unsigned step,int runMode); /* port: the same (Discord's status) */
 extern "C" void gt4_pad_feel_step(void *conductor); /* port: runtime/pad_feel.c (a DualSense's triggers) */
 extern "C" void gt4_phys_time(int end); /* port: the same (the step's cost) */
@@ -57,6 +58,7 @@ extern "C" void RaceBase__updateRace(char *s) {
   }
   gt4_phys_trace(F(s,void *,0x70),gt4port_hfr_serial);
   gt4_telemetry_step(F(s,char *,0x70),gt4port_hfr_serial,F(s,int,0xcc8));
+  gt4_livery_step(F(s,char *,0x70)); /* port: replays too */
   gt4_presence_step(F(s,char *,0x70),F(s,char *,0x6C),gt4port_hfr_serial,F(s,int,0xcc8));
   if((unsigned)F(s,int,0xcc8)<2) gt4_pad_feel_step(F(s,void *,0x70)); /* port: driven, not a replay */
   VF *ef=(VF *)(F(s,char *,0x64)+0x158); ef->fn(s+ef->delta,dt);

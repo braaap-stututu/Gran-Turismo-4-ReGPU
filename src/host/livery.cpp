@@ -43,6 +43,7 @@ struct Livery
     std::string name;
     float dims[3] = {};   // the body's box (GT4's units); 0: any car
     bool mine = true;     // on the player's car alone (with a size)
+    bool said = false;    // (its file says whose: without that, or a size, it goes on every car)
     bool painted = false; // the editor's paint (its pictures beside the file)
     float paintGloss = 1; // the paint's gloss (as a decal's)
     bool paintBadges = false; // the paint goes over the badges too
@@ -324,7 +325,7 @@ void LoadAll()
                 {
                     char who[16] = {};
                     sscanf(line + at, "%15s", who);
-                    l.mine = strcmp(who, "all") != 0;
+                    l.mine = strcmp(who, "all") != 0, l.said = true;
                 }
                 else if (w == "decal")
                 {
@@ -558,7 +559,7 @@ int MatchLocked(const float dims[3], bool sizedOnly, int who = 2)
         const Livery& l = g_liveries[i];
         if (!l.Sized())
         {
-            if (any < 0)
+            if (any < 0 && !(l.mine && l.said && !(who == 1 || (own && g_ridingCar.empty()))))
                 any = int(i);
             continue;
         }
@@ -1131,6 +1132,34 @@ void SetPlayerCar(const char* name)
 
 bool WantsCarName() { return !Off(); }
 
+namespace
+{
+std::mutex g_placeLock;
+std::vector<Places> g_places; // newest first
+}
+void SetPlaces(const float (*at)[3], int count, int player)
+{
+    std::lock_guard lock(g_placeLock);
+    if (!g_places.empty() && (g_places[0].count != count || g_places[0].player != player))
+        g_places.clear(); // (another race)
+    Places p;
+    p.count = std::clamp(count, 0, kMaxCars), p.player = player;
+    memcpy(p.at, at, size_t(p.count) * sizeof p.at[0]);
+    if (g_places.size() >= kPlaces)
+        g_places.pop_back();
+    g_places.insert(g_places.begin(), p);
+}
+void ForgetPlaces()
+{
+    std::lock_guard lock(g_placeLock);
+    g_places.clear();
+}
+void RacePlaces(std::vector<Places>& out)
+{
+    std::lock_guard lock(g_placeLock);
+    out = g_places;
+}
+
 void NotePage(const char* page)
 {
     if (!page)
@@ -1138,29 +1167,16 @@ void NotePage(const char* page)
     const std::string p = page;
     if (p.find("Dialog") != std::string::npos || p.find("Popup") != std::string::npos || p == "LoadRoot" || p == "MovieRoot")
         return;
-    std::lock_guard lock(g_m);
-    g_page = p;
+    {
+        std::lock_guard lock(g_m);
+        g_page = p;
+    }
+    ForgetPlaces(); // (a screen outside the race)
 }
 
-namespace
-{
-std::mutex g_placeLock;
-float g_place[3] = {};
-ULONGLONG g_placeAt = 0;
-}
-void SetPlayerPlace(const float pos[3])
-{
-    std::lock_guard lock(g_placeLock);
-    memcpy(g_place, pos, sizeof g_place), g_placeAt = GetTickCount64();
-}
-bool PlayerPlace(float pos[3])
-{
-    std::lock_guard lock(g_placeLock);
-    memcpy(pos, g_place, sizeof g_place);
-    return g_placeAt && GetTickCount64() - g_placeAt < 1000;
-}
 } // namespace livery
 
 // --- from the game's code (src/game/runtime/telemetry.c)
 extern "C" int GT4_GAME_ABI gt4_livery_wanted(void) { return livery::WantsCarName() ? 1 : 0; }
 extern "C" void GT4_GAME_ABI gt4_livery_riding_car(const char* name) { livery::SetRidingCar(name); }
+extern "C" void GT4_GAME_ABI gt4_livery_places(const float (*places)[3], int count, int player) { livery::SetPlaces(places, count, player); }

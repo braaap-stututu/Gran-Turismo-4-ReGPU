@@ -37,6 +37,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 struct ChasePageRow;
 
@@ -98,8 +99,13 @@ void SetRidingCar(const char* name);
 bool WantsCarName();
 // The game's menu page as it changes (events.cpp)
 void NotePage(const char* page);
-// The player's car's place in GT4's world (metres, y up: telemetry.cpp's hook, each step of a race), and the last
-// one given in the last second (false: none)
-void SetPlayerPlace(const float pos[3]);
-bool PlayerPlace(float pos[3]);
+// Where the race's cars are in GT4's world (metres, y up: src/game/runtime/telemetry.c), each step of a race or a replay,
+// and which is the player's. The last of them, newest first (a picture is some steps old by the time it is drawn); none
+// outside a race: they stay while it is paused, and go when a menu page opens
+constexpr int kMaxCars = 32;
+constexpr size_t kPlaces = 20;
+struct Places { float at[kMaxCars][3]; int count = 0, player = 0; };
+void SetPlaces(const float (*at)[3], int count, int player);
+void ForgetPlaces();
+void RacePlaces(std::vector<Places>& out);
 }

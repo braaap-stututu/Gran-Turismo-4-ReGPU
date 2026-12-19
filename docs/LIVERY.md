@@ -5,8 +5,9 @@ your own car only (or, if you tick it so, on every car of that model). Other car
 
 How your car is recognised:
 
-- **In a race**: the game reports your car's place on the course each step (as for SimHub's telemetry); the
-  renderer works out where each car it draws is and takes the one there, in any camera view, the race start's
+- **In a race** (its replay too, and when the B-spec driver has the wheel): the game reports where every car is on the
+  course each step; the renderer works out where each car it draws is, finds the step that fits them all, and takes the
+  one at your car's place then: at any speed, in any camera view, on triple screens, while paused, the race start's
   fly-bys and a wet road's reflection included. Its livery is found by your car's name, as the race gives it.
 - **In the menus** (Home, the garage, tuning, GT Auto, photo travel and the other screens of your own cars): the
   game's garage says which car you are driving; its livery goes on a car of about its size there. Not on a
@@ -40,8 +41,13 @@ Decals and paint go on the car's paint only, unless you ask for more:
 **Badges** (the maker's emblem, model names, small chrome or black pieces) are left alone too: a decal's **On badges
 too** row (`badges`) and the painting's **Paint over badges** row (`paint 1.00 badges` in the file) put them on them.
 
-**GT4's own shading stays**: nothing goes on black (the inside of a wheel arch, the dark behind a grille), and on the
-paint the panel gaps, seams and slots drawn darker into its texture show through as they did.
+**GT4's own shading stays**: nothing goes on the black GT4 draws as shadow (the inside of a wheel arch, the dark behind a
+grille), and on the paint the panel gaps, seams and slots drawn darker into its texture show through as they did. Black
+that is paint (stripes, lettering, a black roof or bonnet, a two-tone car's lower half) is painted over: GT4's reflection
+runs over it (its texture's alpha), and its drawn-in shadows are matte.
+
+**A car's own stickers** (a racing car's numbers and sponsors) are painted over with the panel they are on. Those on a
+window count as glass. A road car's few count as badges.
 
 How the parts are told apart: GT4 draws its reflection layer over all of a panel, and over floors and cabins only
 where they meet one. The car's main paint is the colour, and the way of being lit, of most of that whole surface. Other
@@ -49,8 +55,9 @@ parts are paint too when they are large, whatever is on them (stripes, a racing 
 smooth (a roof, the other half of a two-tone car). Each part is judged by the piece of its texture it shows. Grey parts
 much darker than the paint (plastic) and busy grey ones on a coloured car (chrome) are lights and trim. Glass is what the
 game draws see-through, but for the body parts it draws with the windows: pillars, window surrounds and some roofs, told
-by their smooth solid part, are paint. Known limits: black stripes and lettering stay (they look the same as GT4's
-drawn-in shadows), as do some logos, sun strips and roofs with pictures on them. A badge is a piece of trim under 25 cm across that is not
+by their smooth solid part, are paint. Stickers are see-through sheets that meet neither a window nor the reflection layer.
+Known limits: matte parts stay (soft tops, vinyl and other matte roofs, plastic bumpers and sills), as do most sun strips
+and a few pieces on single cars; one sticker sheet across both a panel and a window is painted on both. A badge is a piece of trim under 25 cm across that is not
 of a lamp's warm colour. `GT4_LIVERY_CLASSES=1` tints each kind (paint green, lights and trim red, glass blue, badges
 magenta, the reflection yellow), to check it on a car.
 
@@ -97,7 +104,7 @@ through the car. Up to four cars can have paint.
   editor writes it: the race's car, or in the menus the one you are driving).
 - `body`: the size of the car's body in metres, as the editor measured it. A livery `for all` goes on every car whose
   body is within 8 % of this (a car's size changes a little with its level of detail). Leave the line out and the
-  livery goes on every car that has none of its own.
+  livery goes on every car that has none of its own (unless it says `for mine`).
 - `for mine` (the default) or `for all`.
 - `decal picture side u v size angle opacity [mirror]`: `u`, `v` the picture's middle on that face, -1 to 1
   (sides: along the car from back to front, and up; top: across from left to right, and along; front and back:
@@ -119,5 +126,6 @@ Details: `src/host/livery.h`. `GT4_LIVERY=0` turns liveries off.
 - A livery `for all` can go on another model of nearly the same size.
 - For a moment at a race's start, before the game reports your car's place, a livery goes on every car of its size.
 - Two cars of the same model in your garage share a livery in the menus (in a race, only the one you drive has it).
-- Tried: races (chase view, start fly-bys, wet roads) and the Home screen. Not tried yet: a GT Mode race, the
-  pre-race and results screens, replays, the single car view, triple screens, VR, split screen.
+- Tried: races (chase and bumper views, start fly-bys, wet roads, paused), a GT Mode race from its event page to the
+  results and the replay, triple screens, VR (without a headset) and the Home screen. Not tried: two players (no second
+  controller is connected), painting with a real mouse on every car.
