@@ -5625,7 +5625,11 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 GpuMark(fbp);
             // (full width, or smaller and drawn against depths: the spray's, whose depths are a copy of the scene's)
             const bool wideNow = needW >= 512 || (needW >= 256 && ((p0.test >> 16) & 1) && (((p0.test >> 17) & 3) > 1 || !((p0.zbuf >> 32) & 1)));
-            if (wideNow && NativeNow())
+            // At 1x, classify the scene by its dimensions on both geometry
+            // paths. A VU1 frame has no shape command to identify it by.
+            const bool fixedScene = GetSettings().profile == Profile::Original && needH > 288 &&
+                fbp != uint32_t(f.displayFb & 0x1FF) * 32;
+            if (wideNow && (fixedScene || NativeNow()))
                 g_makeGrid = needH > 288 ? GridsNow().scene : GridsNow().wide;
             Target& t = TargetFor(fbp, list, needW, needH);
             g_makeGrid = {};
@@ -5644,7 +5648,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 if (needH > 288 && p0.type == native::kPrimShape && fbp != uint32_t(f.displayFb & 0x1FF) * 32)
                     t.tallAt = g_r.number;
                 if (wideNow)
-                    (needH > 288 && g_native.h ? t.tallAt : t.wideAt) = g_r.number;
+                    (fixedScene || (needH > 288 && g_native.h) ? t.tallAt : t.wideAt) = g_r.number;
                 if (((p0.prim >> 4) & 1) && p0.Mem() && (p0.memIdxFbp >= 0 || p0.memClutFbp >= 0))
                     t.wholeAt = g_r.number;
                 if (const Grid want = GridFor(t); Grid{ t.sx, t.sy } != want)
@@ -5889,7 +5893,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     Log("primlog: sprite run %u follows", 999 + n);
             }
             const uint32_t run = uint32_t(g_vertexRuns.size());
-            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : kLayerNear; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
+            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : GetSettings().profile == Profile::Enhanced ? kLayerNear : 0.0f; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
             const bool layer = p0.batch && p0.type >= 3 && p0.type <= 5 && ztst == 2 && !zwrite && zpsm == 1;
             g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned, hudRoom, layer ? layerNear : 0.0f });
             // the last 6 vertices are the present quad's (a merged frame filled the buffer to the end and

@@ -1,4 +1,5 @@
 #include "hal/gs.h"
+#include "host/settings.h"
 #include <cassert>
 #include <map>
 #include <utility>
@@ -10,8 +11,7 @@ double GameSeconds() { return 0; }
 void TilesLearned(uint64_t) {}
 }
 struct { uint64_t number = 1; } g_r;
-struct Options { bool frameInterpolation = false, ssLighting = false, deflicker = false; };
-Options GetSettings() { return {}; }
+Settings& GetSettings() { static Settings s; return s; }
 void Log(const char*, ...) {}
 bool SameGrids(uint32_t, uint32_t) { return true; }
 constexpr int kDeadPrim = hal::GsPrim::kDeadPrim, kCurvePass = hal::GsPrim::kCurvePass;
@@ -19,6 +19,8 @@ constexpr int kDeadPrim = hal::GsPrim::kDeadPrim, kCurvePass = hal::GsPrim::kCur
 
 int main()
 {
+    GetSettings().profile = Profile::Enhanced;
+    GetSettings().deflicker = false;
     hal::GsPrim z{};
     z.type = 6;
     z.prim = 1 << 4;

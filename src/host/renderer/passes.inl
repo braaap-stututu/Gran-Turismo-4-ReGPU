@@ -4,7 +4,7 @@
 // shader (OWN_BLEND). The first's primitives carry it in composite. GT4_DARKEN=0: never, 2: every other second.
 void FoldDarken(hal::GsFrame& f)
 {
-    static const int mode = getenv("GT4_DARKEN") ? atoi(getenv("GT4_DARKEN")) : 1;
+    static const int mode = getenv("GT4_DARKEN") ? atoi(getenv("GT4_DARKEN")) : int(GetSettings().profile == Profile::Enhanced);
     if (!mode || (mode == 2 && (int(hal::GameSeconds()) & 1)))
         return;
     std::vector<hal::GsPrim>& v = f.prims;
