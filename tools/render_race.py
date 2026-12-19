@@ -17,10 +17,12 @@ def capture(args, name, exe, native):
     env = {"GT4_NATIVE": str(native), "GT4_DISCORD": "0", "GT4_SHARP_HUD": "0",
            "GT4_CAR_DETAIL": "0", "GT4_NATIVE_LOG": "1", "GT4_PHYS_TRACE": to_wine_path(trace),
            "GT4_PHYS_TRACE_FRAMES": str(args.steps[-1])}
+    if args.profile:
+        del env["GT4_SHARP_HUD"], env["GT4_CAR_DETAIL"]
     if name == "candidate" and args.replay_at:
         env["GT4_COMMAND_REPLAY"] = str(args.replay_at)
     instance = GT4Instance.launch(exe=exe, disc=args.disc, direct_race={"course": args.track, "skip_countdown": True}, autodrive=True,
-                                  clock_seed=42, physics_hz=60, extra_env=env)
+                                  clock_seed=42, physics_hz=60, extra_env=env, profile=args.profile)
     try:
         game = instance.client
         game.wait_for_race()
@@ -62,6 +64,7 @@ def main():
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--disc", type=Path)
     parser.add_argument("--track", default="tsukuba")
+    parser.add_argument("--profile", choices=["original", "original_hd"], help="use the profile's timing and graphics defaults")
     parser.add_argument("--steps", type=int, nargs="+", default=[180, 181, 360])
     parser.add_argument("--baseline", type=Path, help="compare two native builds instead of CPU and native")
     parser.add_argument("--replay-at", type=int, help="require an exact GPU replay of the Nth eligible native picture")
