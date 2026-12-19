@@ -62,9 +62,6 @@ What works:
 - **Resolution:** any window or screen size, drawn at the screen's own resolution (native, the default) or from 1x to 6x the PS2's.
 - **Ultrawide races:** on 21:9 and 32:9 screens, races fill the screen with a wider view. The HUD, mirror and
   race menus stay in the middle at 16:9. Menus and movies are 16:9 with bars.
-- **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
-  between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
-  in-between pictures too, and the game still runs at its own speed.
 - **Car detail:** GT4 swaps rival cars for simpler models from about 8 metres away. High keeps the detailed ones three
   times as far, Ultra ten times (it costs speed with a big grid). High by default; change it on the in-game ReGPU
   Graphics screen or in the launcher. Not in Spec II yet.
