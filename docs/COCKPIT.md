@@ -24,14 +24,14 @@ The car the eye is in is known by its shapes' own matrices: the eye, taken back 
   read a little out of focus and cut where it is half solid: a smooth edge. Frames drawn with tinted glass are
   blended, and are softened only; the tint, there against looking in, is a quarter as
   strong from inside.
-- **The cabin.** GT4 draws it black. Where it has no colour of its own it gets a little daylight by the way it faces, less
-  at night.
+- **The cabin.** Black, as GT4 draws it. `GT4_CABIN_LIGHT=1` gives what has no colour of its own a little daylight by the
+  way it faces, less at night; on a plain dashboard that shows as a grey block, so it is off.
 
 `GT4_INSIDE_PLAIN=1` draws it as GT4 does; `GT4_INSIDE_LOG=1` logs the shapes; `GT4_MOUNT=21` starts a race in it.
 
 ## Limits
 
-- GT4 has no real interiors: the dashboard is a plain surface without dials, and most mirrors do not show what is
+- GT4 has no real interiors: the dashboard is a plain black surface without dials, and most mirrors do not show what is
   behind. A few cars (the Mitsubishi i concept) have a very coarse steering wheel picture.
 - The mirrors' and wheel's pictures keep their own low resolution; only their outlines are smoothed.
 - VR was tried with made-up head poses, not with a headset on.

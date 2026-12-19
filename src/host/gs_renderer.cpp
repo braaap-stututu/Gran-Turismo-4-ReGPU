@@ -794,8 +794,8 @@ PO ps(P i) {
 #ifdef LIVERY
     // the livery's decals (livery.h): projected from the sides, top or ends of the car body's box onto its paint
     const float body = i.mp.w > 15.5 ? i.mp.w - 16.0 : i.mp.w;
-    if (i.mp.w > 15.5 && body < 0.5) {
-        // the cabin: GT4 draws it black, to be seen through glass from outside. A little of the daylight in it, from
+    if (i.mp.w > 15.5 && body < 0.5 && i.k0.w >= 0.0) {
+        // the cabin (GT4_CABIN_LIGHT=1): GT4 draws it black, to be seen through glass from outside. A little of the daylight in it, from
         // above and ahead, so that a dashboard, a door and a pillar have a shape
         const float3 to = normalize(i.k1.xyz - i.mp.xyz);
         float3 n = normalize(i.k1.w > 0.5 && dot(i.mn.xyz, i.mn.xyz) > 0.01 ? i.mn.xyz : cross(ddx(i.mp.xyz), ddy(i.mp.xyz)) + 1e-12);
@@ -6217,7 +6217,7 @@ static bool EyeOf(const native::ShapeDraw& s, double eye[3]) // (in the shape's 
         eye[i] = -(s.k[3][0] * bd[i] + s.k[3][1] * da[i] + s.k[3][3] * ab[i]) / det;
     return true;
 }
-float g_insideLight = 0; // how light it is outside: 1 a sunny day
+float g_insideLight = -1; // how light it is outside: 1 a sunny day; below 0: the cabin stays black, as GT4 has it
 static uint8_t InsideOf(uint32_t shape) { return shape < g_insideSkip.size() ? g_insideSkip[shape] : 0; }
 void InsideCar(const hal::GsFrame& f)
 {
@@ -6317,7 +6317,8 @@ void InsideCar(const hal::GsFrame& f)
     if (!lights.empty()) // (the middle one: dark and glowing pieces do not count)
         std::nth_element(lights.begin(), lights.begin() + ptrdiff_t(lights.size() / 2), lights.end());
     const float bright = lights.empty() ? 0.6f : std::min(lights[lights.size() / 2] / 100.0f, 1.0f);
-    g_insideLight = bright * bright * bright;
+    static const bool cabinLight = getenv("GT4_CABIN_LIGHT") != nullptr;
+    g_insideLight = cabinLight ? bright * bright * bright : -1.0f;
     if (static const char* skip = getenv("GT4_INSIDE_SKIP"); skip && !g_insideRun.empty())
     {
         for (const char* c = skip; *c;)
