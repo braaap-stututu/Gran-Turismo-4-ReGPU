@@ -19,7 +19,7 @@ enum class AspectMode
 // the change-view cycle, set on its in-race page (the race pause menu: Select / Tab). gt4.ini chase_*.
 struct ChaseCamSettings
 {
-    bool inCycle = false;        // chase_camera: offered by change view
+    bool inCycle = true;        // chase_camera: offered by change view
     float fov = 54.0f;          // chase_fov: vertical field of view (degrees)
     int orbit = 0;              // chase_orbit: what the camera swings round: 0 rear axle, 1 middle, 2 front axle
     float distance = 3.3f;      // chase_distance: behind the car (m; GT4's chase view: about 5.9)
@@ -89,7 +89,7 @@ enum class Profile { Original, OriginalHD, Enhanced };
 
 struct Settings
 {
-    Profile profile = Profile::OriginalHD;
+    Profile profile = Profile::Enhanced;
     uint32_t width = 1920;   // windowed client size; fullscreen uses the display's size
     uint32_t height = 1080;
     bool fullscreen = false; // borderless window over the current monitor
@@ -101,13 +101,13 @@ struct Settings
     // Races at twice the game's rate: each step the world is drawn twice, half a step back (the
     // game's own render time parameter, as GT3 Revisited does) and at the step, half a frame apart. The simulation still steps 60 times a second; a missed
     // VBLANK gets a catch-up step, so race time keeps to real time.
-    // Off by default: races run uncapped with physics above 60 Hz, which leaves it unused.
+    // Off by default: races run uncapped with physics above 60 Hz (the default), which leaves it unused.
     bool frameInterpolation = false;
     // physics_hz = 60 | 120 | 180 | 240 | 360 ...: how often the car physics steps in a race, as ticks of
     // each 60 Hz game frame (func_0034DB30; 360 is 6 ticks, as Forza runs). 60 is the PS2's own. Replays
     // and demos recorded at 60 Hz drift apart at other rates. GT4_PHYS_DIV (ticks) overrides it. Above 60,
     // races also run uncapped (gt4_race_free, src/hal/gs.cpp) and frame_interpolation is not used.
-    uint32_t physicsHz = 60;
+    uint32_t physicsHz = 360;
     // grid_cars = 6..32: the most cars a race holds (the launcher's Fun stuff option; GT4_GRID_CARS overrides it).
     // 6 is GT4's own grid; more needs the port's grid extension (src/game/include/grid_ext.h).
     uint32_t gridCars = 6;
@@ -127,42 +127,42 @@ struct Settings
     // Enhancements, Sharp UI (sharp_ui = true | false): the race HUD's own pictures and all lettering redrawn by hand as shapes, sharp at any
     // render scale (src/hal/hud_art.h), not upscaled; GT4_SHARP_HUD overrides it. (0.4.7's sharp_hud and 0.4.8's
     // sharp_hud_preview, from before it was finished, are no longer read.)
-    bool sharpHud = false;
-    AspectMode aspect = AspectMode::Classic;
+    bool sharpHud = true;
+    AspectMode aspect = AspectMode::Native;
     // ultrawide: on a window wider than 16:9 (aspect native), races widen the 3D view to the window and keep
     // the HUD in the middle 16:9 (src/hal/ultrawide.cpp); off: pillarboxed to 16:9 like the other screens
-    bool ultrawide = false;
+    bool ultrawide = true;
     // Texture packs made for PCSX2, from the textures folder beside the exe (src/hal/texpack.h)
-    bool texturePacks = false;
+    bool texturePacks = true;
     // car_detail = original | high | ultra: how far away race cars keep their detailed models, GT4's own distances,
-    // three times them, or ten (src/game/runtime/car_detail.c); GT4_CAR_DETAIL overrides it
-    uint32_t carDetail = 0;
+    // three times them (the default: no measurable cost), or ten (src/game/runtime/car_detail.c); GT4_CAR_DETAIL overrides it
+    uint32_t carDetail = 1;
     // render_scale: native (0), each screen or eye drawn with the pixels it is shown with; or a number: 640 times that
     // across, whatever the window
     float renderScale = 0.0f;
     // Clarity: GT4's full-screen passes (the field copy, the colour curves) read every sample of the
     // upscaled targets instead of one per GS pixel, and the picture reaches the window filtered
     // (sharp bilinear up, averaged down) instead of point sampled. Off: the PS2's own result.
-    bool clarity = false;
+    bool clarity = true;
     // GT4's flicker filter (the field buffer blended with itself a line lower): softens the picture
     // for an interlaced TV; off on a progressive screen.
-    bool deflicker = true;
+    bool deflicker = false;
     // sound_filter = ps2 | clear: how the sound chip's voices are smoothed (src/hal/spu2_filter.h). ps2:
     // the SPU2's own soft filter. clear: a sharper one, with more of the highs than a PS2 plays.
-    bool clearSound = false;
+    bool clearSound = true;
     // a DualSense's adaptive triggers in races: the brake's resistance and ABS, the throttle's wheelspin
     // (src/hal/iop_pad.cpp); GT4's own Vibration option turns them off too
-    bool triggerEffects = false;
+    bool triggerEffects = true;
     // stick_deadzone_left / _right = auto | 0..50: a controller stick's round deadzone, % of its travel. auto (-1):
     // the controller's usual one (src/hal/iop_pad.cpp, StickDeadzone)
     float stickDeadzoneLeft = -1.0f, stickDeadzoneRight = -1.0f;
     // the right stick (or J/L/I/K) turns the race camera: in-car about the eye, the chase views
     // round the car (src/game/override/race/RaceBGMPS2_RacePS2Base/func_0033EAB8.cpp); off for GT4's
     // right-stick throttle option
-    bool lookCamera = false;
+    bool lookCamera = true;
     // showroom_rotate: the right stick turns the car on GT4's showroom turntable, which starts turning by
     // itself again two seconds after the stick is let go; clicking the stick zooms (src/hal/look_camera.cpp)
-    bool showroomRotate = false;
+    bool showroomRotate = true;
     // The older upscaler, in no menu (ui_upscale = off | 1080p | 1440p): the menus', fonts' and HUD's 2D art
     // redrawn this many times larger on the GPU when first drawn (gs_renderer.cpp, UpscaledFor), from
     // the textures the game reads off the disc: 1 off, 3 for 1080p, 4 for 1440p

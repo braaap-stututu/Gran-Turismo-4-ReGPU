@@ -44,8 +44,9 @@ those facing the camera.
 
 ## Fidelity and resource ownership
 
-Fresh installs use **Original HD** for GT4's 4:3 view and 60 Hz simulation at window resolution.
-**Original** also fixes scene sampling to 640×448. **Enhanced** retains the old PC defaults.
+Fresh installs use **Enhanced** with 360 Hz physics and the window's aspect ratio.
+Choose **Original HD** for GT4's 4:3 view and 60 Hz simulation at window resolution.
+**Original** also fixes scene sampling to 640×448.
 See the [preset table](../README.md) for individual overrides and older configuration files.
 Extra lighting, paint and shadows remain optional.
 

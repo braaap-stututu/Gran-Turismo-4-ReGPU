@@ -73,8 +73,8 @@ public static class Paths
 public sealed class GameSettings
 {
     // The game's defaults (src/host/settings.h) when a key isn't in the file.
-    public string Profile { get; set; } = "original_hd";
-    public bool LookCamera { get; set; }
+    public string Profile { get; set; } = "enhanced";
+    public bool LookCamera { get; set; } = true;
     public bool NativeLines { get; set; } = true;
     public bool SharpTextures { get; set; }
     public int Msaa { get; set; }
@@ -85,20 +85,20 @@ public sealed class GameSettings
     public int MaxFps { get; set; }
     public bool FrameInterpolation { get; set; }
     /// <summary>Race physics steps a second: 60 (the PS2's) or a multiple up to 960 (physics_hz, src/host/settings.h).</summary>
-    public int PhysicsHz { get; set; } = 60;
-    public string Aspect { get; set; } = "4:3";
+    public int PhysicsHz { get; set; } = 360;
+    public string Aspect { get; set; } = "native";
     public double RenderScale { get; set; } = 0; // (0: native, the window's own resolution, as the game takes it)
-    public bool Clarity { get; set; }
+    public bool Clarity { get; set; } = true;
     /// <summary>Graphics, Older renderer: races drawn as up to 0.7.3 (old_renderer; src/host/old_renderer.cpp).</summary>
     public bool OldRenderer { get; set; }
     /// <summary>Graphics, 32-bit game: start gt4pc-x86.exe, the 32-bit build beside the 64-bit one, instead (game_32bit;
     /// a fallback, Game.ExeFor).</summary>
     public bool Game32 { get; set; }
-    public bool TexturePacks { get; set; }
+    public bool TexturePacks { get; set; } = true;
     /// <summary>Graphics, Car detail: how far away race cars keep their detailed models (car_detail; src/host/settings.h).</summary>
-    public string CarDetail { get; set; } = "original";
-    public bool Ultrawide { get; set; }
-    public bool Deflicker { get; set; } = true;
+    public string CarDetail { get; set; } = "high";
+    public bool Ultrawide { get; set; } = true;
+    public bool Deflicker { get; set; }
     /// <summary>Graphics, GT7 tone mapping (tonemap, src/host/tonemap.h) and HDR10 out (hdr; hdr_peak: the display's peak in
     /// nits, 0 as Windows reports it; hdr_highlights: how far the brightest parts are pushed up).</summary>
     public bool Tonemap { get; set; }
@@ -118,17 +118,17 @@ public sealed class GameSettings
     /// <summary>Graphics, ray-traced car shadows (rt_shadows; DXR tier 1.1, else GT4's own).</summary>
     public bool RtShadows { get; set; }
     /// <summary>Enhancements, Trigger effects: a DualSense's triggers in races (trigger_effects; src/host/settings.h).</summary>
-    public bool TriggerEffects { get; set; }
+    public bool TriggerEffects { get; set; } = true;
     /// <summary>Enhancements, Turn showroom cars: the right stick turns the car on show in the dealerships, the garage and Arcade (showroom_rotate).</summary>
-    public bool ShowroomRotate { get; set; }
+    public bool ShowroomRotate { get; set; } = true;
     /// <summary>Enhancements, Controller: the sticks' deadzones, % of their travel; -1 is each controller's usual one
     /// (stick_deadzone_left / _right = auto | 0..50).</summary>
     public double StickDeadzoneLeft { get; set; } = -1;
     public double StickDeadzoneRight { get; set; } = -1;
     /// <summary>Enhancements, Clear sound: sound_filter = clear; off, ps2 (src/host/settings.h, clearSound).</summary>
-    public bool ClearSound { get; set; }
+    public bool ClearSound { get; set; } = true;
     /// <summary>Enhancements, Sharp UI: the race HUD redrawn by hand (sharp_ui; src/host/settings.h, sharpHud).</summary>
-    public bool SharpUi { get; set; }
+    public bool SharpUi { get; set; } = true;
     /// <summary>The older upscaler, not on any page now (kept as the file has it): off, 1080p or 1440p (src/host/settings.h, uiUpscale).</summary>
     public string UiUpscale { get; set; } = "off";
     /// <summary>The upscaler's PC font, not on any page now: an installed font family or a font file; empty: the game's own lettering (uiFont).</summary>
@@ -137,7 +137,7 @@ public sealed class GameSettings
     public bool Gt3Camera { get; set; }
     /// <summary>Enhancements, Ultracam: the chase camera in the change-view cycle (chase_camera; its own settings,
     /// chase_*, are set in the game's race pause menu and kept as they are here).</summary>
-    public bool ChaseCamera { get; set; }
+    public bool ChaseCamera { get; set; } = true;
     /// <summary>Enhancements, Extended Grid: the cars on the grid in every race (grid_cars; 6 is GT4's own grid).</summary>
     public int GridCars { get; set; } = 6;
     /// <summary>Enhancements, Extended Grid: GT Mode events and championships run this many times their laps (lap_multiplier; 1 is GT4's own).</summary>
@@ -206,12 +206,12 @@ public sealed class GameSettings
 
     public static GameSettings ForProfile(string name) => name switch
     {
-        "original" => new() { Profile = name, NativeLines = false, RenderScale = 1 },
-        "enhanced" => new()
+        "original" or "original_hd" => new()
         {
-            Profile = name, PhysicsHz = 360, Aspect = "native", CarDetail = "high",
-            SharpUi = true, Ultrawide = true, TexturePacks = true, Clarity = true, Deflicker = false,
-            ClearSound = true, TriggerEffects = true, LookCamera = true, ShowroomRotate = true, ChaseCamera = true
+            Profile = name, NativeLines = name == "original_hd", RenderScale = name == "original" ? 1 : 0,
+            PhysicsHz = 60, Aspect = "4:3", CarDetail = "original",
+            SharpUi = false, Ultrawide = false, TexturePacks = false, Clarity = false, Deflicker = true,
+            ClearSound = false, TriggerEffects = false, LookCamera = false, ShowroomRotate = false, ChaseCamera = false
         },
         _ => new()
     };
@@ -238,7 +238,7 @@ public sealed class GameSettings
         int.TryParse(entries.LastOrDefault(k => k.Key == "settings_version").Value, out var version);
         bool legacy = profile is not ("original" or "original_hd" or "enhanced") && version < 4 &&
             (version > 0 || entries.Any(k => k.Key is not ("disc" or "memory_card" or "settings_version" or "profile")));
-        var s = ForProfile(legacy ? "enhanced" : profile ?? "original_hd");
+        var s = ForProfile(profile ?? "enhanced");
         string w = "1920", h = "1080";
         foreach (var (k, v) in entries)
             switch (k)
@@ -355,7 +355,7 @@ public sealed class GameSettings
         var values = new List<(string Key, string Value)>
         {
             ("settings_version", "4"),
-            ("profile", Profile is "original" or "enhanced" ? Profile : "original_hd"),
+            ("profile", Profile is "original" or "original_hd" ? Profile : "enhanced"),
             ("look_camera", B(LookCamera)),
             ("native_lines", B(NativeLines)),
             ("sharp_textures", B(SharpTextures)),

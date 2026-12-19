@@ -3,8 +3,23 @@
 
 int main()
 {
+    const auto enhanced = [](const Settings& v) {
+        assert(v.profile == Profile::Enhanced && v.physicsHz == 360 && !v.frameInterpolation);
+        assert(v.renderScale == 0 && v.nativeLines && v.aspect == AspectMode::Native);
+        assert(v.sharpHud && v.ultrawide && v.clarity && !v.deflicker && v.texturePacks && v.carDetail == 1);
+        assert(v.triggerEffects && v.lookCamera && v.showroomRotate && v.chase.inCycle && v.clearSound);
+        assert(!v.ssLighting && !v.paintCoat && !v.rtShadows && !v.hdr && !v.msaa);
+    };
+    enhanced(Settings{});
     SettingsProfile p;
+    enhanced(p.Defaults());
     p.Note("disc", "game.iso");
+    enhanced(p.Defaults());
+    p.Note("settings_version", "4");
+    enhanced(p.Defaults());
+    p.Note("profile", "unknown");
+    enhanced(p.Defaults());
+    p.Note("profile", "original_hd");
     Settings s = p.Defaults();
     p.Migrate(s);
     assert(s.profile == Profile::OriginalHD && s.renderScale == 0 && s.nativeLines);
@@ -12,6 +27,7 @@ int main()
     assert(s.aspect == AspectMode::Classic && !s.ultrawide && !s.clarity && s.carDetail == 0);
     assert(!s.sharpHud && !s.texturePacks && !s.lookCamera && !s.chase.inCycle && !s.triggerEffects);
     assert(!s.ssLighting && !s.paintCoat && !s.rtShadows && !s.sharpTextures && !s.msaa && !s.hdr);
+    p = {};
     p.Note("settings_version", "3");
     s = p.Defaults();
     assert(s.physicsHz == 360 && s.clarity && s.lookCamera && s.chase.inCycle && s.clearSound);

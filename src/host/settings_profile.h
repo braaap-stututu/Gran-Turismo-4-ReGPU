@@ -23,21 +23,20 @@ struct SettingsProfile
     Settings Defaults() const
     {
         Settings s;
-        if (name == "original")
+        if (name == "original" || name == "original_hd")
         {
-            s.profile = Profile::Original;
-            s.nativeLines = false;
-            s.renderScale = 1;
-        }
-        else if (name == "enhanced" || Legacy())
-        {
-            s.profile = Profile::Enhanced;
-            s.physicsHz = 360;
-            s.aspect = AspectMode::Native;
-            s.carDetail = 1;
-            s.sharpHud = s.ultrawide = s.texturePacks = s.clarity = true;
-            s.deflicker = false;
-            s.clearSound = s.triggerEffects = s.lookCamera = s.showroomRotate = s.chase.inCycle = true;
+            s.profile = name == "original" ? Profile::Original : Profile::OriginalHD;
+            s.physicsHz = 60;
+            s.aspect = AspectMode::Classic;
+            s.carDetail = 0;
+            s.sharpHud = s.ultrawide = s.texturePacks = s.clarity = false;
+            s.deflicker = true;
+            s.clearSound = s.triggerEffects = s.lookCamera = s.showroomRotate = s.chase.inCycle = false;
+            if (s.profile == Profile::Original)
+            {
+                s.nativeLines = false;
+                s.renderScale = 1;
+            }
         }
         return s;
     }

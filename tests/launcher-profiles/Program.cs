@@ -14,13 +14,21 @@ GameSettings Read(string text)
 }
 try
 {
-    var fresh = GameSettings.Load(path);
-    Check(fresh.Profile == "original_hd" && fresh.PhysicsHz == 60 && fresh.NativeLines && fresh.RenderScale == 0, "fresh HD timing");
-    Check(fresh.Aspect == "4:3" && !fresh.Ultrawide && !fresh.TexturePacks && fresh.Deflicker && !fresh.Clarity && !fresh.SharpUi, "HD image");
-    Check(!fresh.ClearSound && !fresh.ChaseCamera && !fresh.LookCamera && !fresh.TriggerEffects && !fresh.ShowroomRotate, "controls and filter");
-    Check(!fresh.SsLighting && !fresh.RtShadows && fresh.PaintCoat == 0 && !fresh.Tonemap && !fresh.Hdr && !fresh.SharpTextures && fresh.Msaa == 0, "optional effects");
-    Check(Read("disc = GT4.iso\n").Profile == "original_hd", "Linux first run");
-    Check(Read("settings_version = 4\nwidth = 1024\n").Profile == "original_hd", "partial current file");
+    void CheckEnhanced(GameSettings fresh)
+    {
+        Check(fresh.Profile == "enhanced" && fresh.PhysicsHz == 360 && fresh.NativeLines && fresh.RenderScale == 0 && !fresh.FrameInterpolation, "enhanced timing");
+        Check(fresh.Aspect == "native" && fresh.Ultrawide && fresh.TexturePacks && !fresh.Deflicker && fresh.Clarity && fresh.SharpUi && fresh.CarDetail == "high", "enhanced image");
+        Check(fresh.ClearSound && fresh.ChaseCamera && fresh.LookCamera && fresh.TriggerEffects && fresh.ShowroomRotate, "controls and filter");
+        Check(!fresh.SsLighting && !fresh.RtShadows && fresh.PaintCoat == 0 && !fresh.Tonemap && !fresh.Hdr && !fresh.SharpTextures && fresh.Msaa == 0, "optional effects");
+    }
+    CheckEnhanced(new GameSettings());
+    CheckEnhanced(GameSettings.Load(path));
+    CheckEnhanced(Read("disc = GT4.iso\n"));
+    CheckEnhanced(Read("settings_version = 4\nwidth = 1024\n"));
+    CheckEnhanced(Read("profile = unknown\n"));
+    CheckEnhanced(Read("profile = enhanced\n"));
+    var hd = Read("profile = original_hd\n");
+    Check(hd.PhysicsHz == 60 && hd.Aspect == "4:3" && hd.NativeLines && hd.RenderScale == 0 && hd.Deflicker && !hd.SharpUi && !hd.LookCamera, "explicit Original HD");
     Check(Read("settings_version = 3\n").PhysicsHz == 360, "legacy implicit values");
     var old = Read("settings_version = 3\nphysics_hz = 60\nsound_filter = ps2\nlook_camera = false\nmsaa = 4\ncustom_key = test\n");
     old.Save(path);
