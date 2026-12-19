@@ -74,6 +74,7 @@ require NumPy and Pillow. Supply the path to your own disc image and optionally 
 ```sh
 bash tests/renderer/run.sh
 python tests/renderer/test_compare.py
+python tests/renderer/test_pcsx2.py
 dotnet run --project tests/launcher-profiles -r linux-x64
 python tests/renderer/profile_input.py --disc PATH
 python tools/render_race.py build/pair --disc PATH --profile original_hd --track hongkong \
@@ -103,6 +104,19 @@ target before the colour curve use the Original preset and `GT4_SHOT_FBP=6720` i
 python tools/pcsx2_gsmem.py STATE.p2s 6720 10 640 448 scene.png
 python tools/render_compare.py scene.png frame.png build/diff
 ```
+
+For depth, take a state before the display pass overwrites the race Z buffer. Substitute its
+actual ZBP in 64-word blocks for `BP` below. For example, a ZBUF register with page 70 has BP 2240.
+
+```sh
+python tools/pcsx2_gsmem.py STATE.p2s BP 10 640 448 depth.npy --depth24
+```
+
+The extractor recognises the tested PCSX2 v2.7.191 layout (425-byte offset, verified with a
+known 2×2 pixel upload). Other layouts default to 429 bytes. Check with `--find-offset` against
+a state with a visible field buffer and supply `--offset BYTES` if needed. Zstandard-compressed
+states require Python 3.14 or newer or repacking the archive with Deflate. The [comparison
+results](../NATIVE-RENDERER-PLAN.md#pcsx2-comparison) separate field and centred samples.
 
 Replace `frame.png` with the matching port capture. Add `--field 0` to select even rows only
 when the port image is double height. For sequences, pass two directories with matching PNG

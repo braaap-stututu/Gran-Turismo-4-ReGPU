@@ -30,7 +30,7 @@ Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhance
 ## 5. Fidelity
 
 - [x] Compare and address native interpolation, depth, clipping, reflection, fog and compositing discrepancies. Keep optional lighting separate.
-- [x] Provide a faithful fresh configuration and explicit enhancement choices, retaining saved preferences and checking gameplay timing and controls.
+- [x] Keep Enhanced as the fresh configuration per review. Offer both Original presets, retain saved preferences and check timing and controls.
 - [x] Run final build, regression suite and hardware checks available here. Document outstanding external validation separately.
 
 ## Build and verification notes
@@ -53,7 +53,7 @@ Use ignored build directories for tests. The user's third_party/gt4-decomp check
 
 - The three VU recordings covered 211,457 comparable vertices with zero mismatches at the checker's thresholds. Night driving included sphere and box reflection programs. The shared lighting math still follows VU1. Optional screen-space lighting, paint and ray-traced shadows remain off.
 - In the same Tsukuba comparison as the baseline above, screen-linear shading reduced mean RGB errors to 0.472, 0.465 and 0.389. Applying the VU viewport, GS coordinate truncation and integer depth reduced them to 0.0117, 0.0097 and 0.0073. Fog on geometry crossing the eye plane remained conspicuous in Hong Kong. Letting VU1 clip those fogged shapes reduced the worst sampled mean there from 0.116 to about 0.002 at 640×480. Original and Original HD disable the depth bias, approximate darkening fold and delayed lamp readbacks by default.
-- Fresh settings use Original HD for PS2 framing and behaviour at PC resolution. Original adds 1× scene sampling. Enhanced provides the previous PC defaults. Version 3 files retain existing choices and implicit defaults. Launcher round trips, legacy migration and in-game partial save tests passed. In six live runs with synthetic stick input, right-stick deflection changed the camera only on Enhanced. These control tests held physics at 60 Hz.
+- Fresh settings use Enhanced with the existing PC defaults. Original HD offers PS2 framing and behaviour at PC resolution. Original adds 1× scene sampling. Version 3 files retain existing choices and implicit defaults. Launcher round trips, legacy migration and in-game partial save tests passed. In six live runs with synthetic stick input, right-stick deflection changed the camera only on Enhanced. These control tests held physics at 60 Hz.
 - Rebuilt the game host and Linux launcher. Renderer C++ tests, Python comparison tests, launcher profile tests, launcher smoke tests, JavaScript syntax and automation unit suites passed. The launcher build still reports two existing CS0649 warnings in Window.cs.
 
 ### Paired GPU runs
@@ -75,4 +75,29 @@ After eliminating repeated GS page writes, repeated Hong Kong HD and Tsukuba Ori
 
 A 42-second uncapped Tsukuba run with legacy settings, 1× scale and six physics ticks per step averaged 735.6 pictures/s on the branch versus 742.3 on aeaa370 across eight five-second samples. GPU time averaged 0.936 versus 0.922 ms per picture. Both reported zero missed VBlanks. Shorter tests varied by several percent. Treat this as a small observed cost, with no established speed gain.
 
-No aligned PS2 or software PCSX2 race reference was available. Both port paths share GS emulation and presentation, so these checks cannot certify console parity. Physical controller, VR, triple-screen and native Windows coverage remain external. See the [renderer guide](docs/NATIVE-RENDERER.md) for reproduction and reference export.
+The paired port runs share GS emulation and presentation. The separate PCSX2 comparison below checks the GS stage. Console parity and a full game run under PCSX2 remain unverified. Physical controller, VR, triple-screen and native Windows coverage remain external. See the [renderer guide](docs/NATIVE-RENDERER.md) for reproduction and reference export.
+
+## Review follow-up
+
+The extraction is available separately in [#19](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/pull/19). Its shader matched all 52,310 bytes of the previous embedded shader. Tsukuba matched the pre-split build at three RGB and camera checkpoints and 360 physics frames. Masked display alpha varied as in the control.
+
+The updated branch booted with a missing INI using Enhanced, native aspect, 360 Hz, Sharp UI, the chase camera and clear sound. Tests cover the remaining preset values in both the launcher and host. After the default change, Hong Kong Original and Tsukuba Original HD passed another 720 paired physics frames, six camera and RGB checks and both exact GPU command replays.
+
+### PCSX2 comparison
+
+PCSX2 v2.7.191 software GS rendered three consecutive pictures per track at race steps 177–179. A temporary capture build recorded the translated VU1 GIF packets in submission order, starting GS registers and local memory. A small local PS2 test program sent the packets through the GIF FIFO with readback requests omitted. The replay stopped before the display pass reused depth memory. Camera matrices matched in the port runs. This isolates rasterization and shading from game timing. It shares the port's vertex input and cannot check PS2 game execution or the whole VU pipeline.
+
+The first run kept GT4's field positions. The port cancels the alternating quarter-line shift for progressive display. The second run set the fractional Y offset of 4/16 or 12/16 to 8/16 in the replay for comparison at the same sample locations. Neither image was resized. Each row aggregates 860,160 pixels from the 640×448 scene at FBP 6720 before the colour curve.
+
+| Track | PCSX2 sampling | Mean absolute RGB error, 0–255 | Z within one unit, fractional vertices | Z within one unit, integer vertices |
+|---|---|---:|---:|---:|
+| Hong Kong | Game fields | 1.0785 | 40.51% | 48.64% |
+| Hong Kong | Centred | 0.2143 | 85.18% | 96.65% |
+| Tsukuba | Game fields | 1.4971 | 50.75% | 51.65% |
+| Tsukuba | Centred | 0.7327 | 95.30% | 99.07% |
+
+The depth control removed only the vertex Z floor. For each frame the changed D32 target was identified by comparing consecutive readbacks, scaled by 2²⁴ and compared to PCSX2 PSMZ24 at the scene's active ZBP. Centred depth was within two units at 99.89% and 99.98% respectively. The RGB impact of rounding Z alone was under 0.00004 levels in the track averages.
+
+A second control bypassed only the VU1 fallback for fogged shapes crossing the eye plane. On pixels changed by the fallback, centred mean RGB error fell from 0.3394 to 0.2642 in Hong Kong (29,547 pixels) and 0.9032 to 0.6488 at Tsukuba (4,122 pixels). With game field positions, the corresponding errors fell from 0.4726 to 0.4319 and 2.5248 to 2.4870. These are aggregate improvements. Individual frames can regress.
+
+Temporary instrumentation, game assets, BIOS, captures and save states stay out of the distribution. The [renderer guide](docs/NATIVE-RENDERER.md) covers extraction from an existing software state.
