@@ -79,6 +79,18 @@ What works:
   resolution. It's a remake, not an upscale. On by default; the launcher's Enhancements tab turns it off.
 - **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
 - Shaders are compiled once and cached, so races don't hitch on new effects.
+- **New renderer** (0.8.0, by [braaap-stututu](https://github.com/braaap-stututu)): cars and tracks are drawn on the
+  graphics card instead of being worked out on the processor first. **Older renderer** on the launcher's Graphics tab
+  draws races the way 0.7.3 did.
+- **Optional effects,** all off by default, on the launcher's Graphics tab: screen-space lighting (contact shadows),
+  ray-traced car shadows (needs a DirectX Raytracing card), clear-coat paint, GT7 tone mapping, and HDR output with a
+  highlight roll-off and paper-white setting. In the game, F6 sharpens textures and F5 trades smoother 3D edges for
+  speed; `msaa` in `gt4.ini` (2, 4 or 8) smooths the race scene's edges.
+- **Widescreen by default:** GT4's own 16:9 option follows the shape of your window, so new games and old saves are
+  16:9 without visiting GT4's Options. Pick 4:3 under Aspect ratio to play it the PS2's way.
+- **Triple screens and VR** (experimental, not yet tried on real hardware): three screens each drawn from its own
+  angle (launcher's Triple tab, F7 adjusts), and OpenXR headsets as a virtual screen or head-tracked stereo races
+  (VR tab, F8 recentres).
 
 ### Sound
 
@@ -147,7 +159,37 @@ What works:
   (the music icon at the top right of the World Map), with the title, artist and genre from their tags, or from a file
   name like `Artist - Title.mp3`. Play them there, and add them to the Race or Slideshow playlist like GT4's own songs.
   Up to 63 songs, read when the game starts; a song whose file goes leaves the playlists. Not in Spec II.
+- **Telemetry for SimHub:** revs, gear, speed, pedals, G-forces and more in Forza's Data Out layout, for dashboards
+  and motion rigs (Settings tab, **Telemetry out (SimHub)**).
+- **Discord status:** your Discord profile shows the menu you're in, or the course, car, lap and place in a race
+  (Settings tab turns it off).
+- **Mods that add cars, makers and rims,** in GT4 Revisited's form, installed from the Mods tab.
 - **Updates** (Updates tab) and **bug reports** (Report tab).
+
+## Performance
+
+Measured on the developer's PC during development (a desktop CPU and a 12 GB graphics card), with the AI driving.
+Your numbers will differ; they show what costs what.
+
+| Test | Result |
+|---|---|
+| Tsukuba, 1920x1080 native, uncapped, 64-bit, by grid size | 6 cars 659 fps, 16 cars 604, 24 cars 593, 32 cars 380-480 |
+| New renderer against the old one, Hong Kong | about 1.6 times the frame rate |
+| 64-bit game against 32-bit, same uncapped race | 200-213 fps against 196-197 |
+| Graphics memory, 16 cars at 6x render scale | 5.2 GB (12.2 GB before 0.8.0's fix), 103 fps |
+| GTX 970 (4 GB), a race | 90 fps at 3x (1.75 GB), 72 fps at 4x (2.35 GB) |
+| Car detail Ultra, 16 cars | about 25% slower than High; High costs nothing measurable |
+| Lamp flare check made asynchronous (0.6.x), Seattle and Hong Kong | about 70 fps to about 200 |
+
+What limits it:
+
+- **Grid size** is the CPU: every car is physics, AI and sound work. Past about 48 cars even a fast PC can't always
+  keep the race at full speed.
+- **Uncapped frame rate** is mostly the translated VU1 code (the PS2's geometry processor), which builds every
+  picture on one thread, then the graphics card at high render scales.
+- **Graphics memory:** high render scales on ultrawide screens use a lot of it. If a race drops to a few frames a
+  second after a minute, lower the internal resolution.
+- Compare settings back to back: busy background programs and Windows' core sharing can move the frame rate by 30%.
 
 ## Gran Turismo 4 Spec II
 
@@ -170,9 +212,12 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 
 - **Crashes at high internal resolutions:** on some NVIDIA cards (reported on GTX 1660 Ti, RTX 2060, 3050, 3070 and
   4070) the graphics driver resets, usually above 2x as a race starts
-  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Every log so far is from a driver older
-  than 621.01, so update yours first if you can; a lower internal resolution may help too. If it still crashes, play
+  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Most logs are from NVIDIA drivers older
+  than 621.01, and there is now one from an AMD card, so update yours first if you can; a lower internal resolution
+  may help too. If it still crashes, play
   until it happens a second time and send a report from the Report tab: that log names the command the card stopped at.
+- **Deep Forest Raceway reversed:** the picture turns white for a moment (reported on AMD graphics).
+- **Spec II** stays a 32-bit game with the older renderer.
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
