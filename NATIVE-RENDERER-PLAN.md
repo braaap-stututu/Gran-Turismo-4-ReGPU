@@ -1,0 +1,38 @@
+**All checkboxes must be ticked before this work is complete.** Only tick an item after implementing and verifying it. On “Continue where you left off.” read this file, inspect git status and recent commits, then resume at the first open item. Record test evidence and remaining limits here. Commit each independently useful change on `native-renderer-optimizations`.
+
+# Native renderer optimizations
+
+Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhancements optional and respect saved preferences. Keep local game data, captures, saves and machine paths out of Git.
+
+## 2. Establish references first
+
+- [ ] Turn the VU1 checker into a failing regression test with coverage and input checks.
+- [ ] Compare aligned image sequences, including intermediate and reference GS buffers, with difference images and regression thresholds.
+- [ ] Run deterministic native versus fallback races, compare physics and images, and document how to repeat with PCSX2 references.
+
+## 1. Resource stability
+
+- [ ] Protect texture construction and descriptor retirement under pressure. Test restricted capacity.
+- [ ] Give queued native meshes explicit lifetime protection through upload and drawing. Exercise wrap, stale references and allocation failures.
+- [ ] Check target reuse, copies, resolution changes and race transitions under GPU load.
+
+## 3. Modularization
+
+- [ ] Separate shader sources, resource management and native geometry from frame orchestration.
+- [ ] Isolate pass optimization and optional presentation effects. Verify the refactor against captured output.
+
+## 4. Rendering commands
+
+- [ ] Make draw, shape, copy and combined pass metadata explicit and preserve order across merging and remapping.
+- [ ] Track resource dependencies and validate transformations against them.
+- [ ] Capture and replay rendering commands independently of live gameplay, with a round-trip test.
+
+## 5. Fidelity
+
+- [ ] Compare and address native interpolation, depth, clipping, reflection, fog and compositing discrepancies. Keep optional lighting separate.
+- [ ] Provide a faithful fresh configuration and explicit enhancement choices, retaining saved preferences and checking gameplay timing and controls.
+- [ ] Run final build, regression suite and hardware checks available here. Document outstanding external validation separately.
+
+## Handoff
+
+Use ignored build directories for tests. The user's third_party/gt4-decomp checkout is on a different revision. Use the pinned sources in a private build directory for the game library. Keep the installed game and existing saves untouched.
