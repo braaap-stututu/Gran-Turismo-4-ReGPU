@@ -55,6 +55,27 @@ What works:
 - Sound: menu effects and music, engines, tyres and race music, with the PS2's reverb.
 - Saves in the PS2's own memory card format.
 
+## Game presets
+
+On a fresh install, **Original HD** uses the window resolution and keeps GT4's 4:3 framing, 60 Hz
+physics, original car detail distances, HUD, camera cycle, field filter and sound filter. The right
+stick stays available for GT4's own controls. Choose **Game preset** on the launcher's Graphics tab
+to apply a preset. Changing individual choices afterwards shows **Custom**.
+
+| Preset | Picture | Driving and sound |
+|---|---|---|
+| Original | 1× GS sampling for the 640×448 scene, 4:3 | GT4 timing, cameras and sound filter |
+| Original HD | Window resolution, 4:3 | Same as Original |
+| Enhanced | Window aspect, high car detail, Sharp UI, Clarity and texture packs | 360 Hz, extra camera and right-stick controls, trigger effects and clear sound |
+
+Presets leave the disc, saves, bindings, wheel setup, display mode and race rules alone. Additional
+lighting, paint, HDR and anti-aliasing are opt-in. The Original presets target the PS2 look. The
+PC still presents a progressive image and small rasterization differences remain.
+
+Existing installations keep their settings. For a minimal new `gt4.ini`, use `settings_version = 4`
+and `profile = original_hd`, `original` or `enhanced`. Explicit keys take precedence regardless of
+their order. Use the launcher to replace the preset's values together in a fully populated file.
+
 ## What the port adds
 
 ### Picture
@@ -66,18 +87,18 @@ What works:
   between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
   in-between pictures too, and the game still runs at its own speed.
 - **Car detail:** GT4 swaps rival cars for simpler models from about 8 metres away. High keeps the detailed ones three
-  times as far, Ultra ten times (it costs speed with a big grid). High by default; change it on the in-game ReGPU
+  times as far, Ultra ten times (it costs speed with a big grid). GT4's own distances are the default. Change them on the in-game ReGPU
   Graphics screen or in the launcher. Not in Spec II yet.
 - **Texture packs made for PCSX2:** put a pack's folder (`SCUS-97328`, or its `replacements` folder) in a folder named
   `textures` beside `gt4pc.exe`. PNG, JPG and DDS pictures are read. **Texture packs** on the in-game ReGPU Graphics
-  screen or in the launcher turns them off.
+  screen or in the launcher enables them.
 - **Mods:** replace GT4's own files (cars, courses, sounds, menus) without touching your disc image. Install them in
   the launcher's Mods tab from a zip, a folder or loose files, and switch them on and off there.
   [docs/MODS.md](docs/MODS.md) covers installing them, making one and packing it for others,
   and the commands scripts and AI agents can use. Not in Spec II.
 - **Sharp UI:** the race HUD and the menus' lettering redrawn by hand to match GT4's, so they're sharp at any
-  resolution. It's a remake, not an upscale. On by default; the launcher's Enhancements tab turns it off.
-- **Clarity mode** (full-resolution effects, filtered scaling) and an optional deflicker filter.
+  resolution. Enable it on the launcher's Enhancements tab.
+- **Clarity mode** (full-resolution effects, filtered scaling) and GT4's deflicker filter. The Original presets enable only the filter.
 - Shaders are compiled once and cached, so races don't hitch on new effects.
 - **New renderer** (0.8.0, by [braaap-stututu](https://github.com/braaap-stututu)): cars and tracks are drawn on the
   graphics card instead of being worked out on the processor first. **Older renderer** on the launcher's Graphics tab
@@ -86,20 +107,19 @@ What works:
   ray-traced car shadows (needs a DirectX Raytracing card), clear-coat paint, GT7 tone mapping, and HDR output with a
   highlight roll-off and paper-white setting. In the game, F6 sharpens textures and F5 trades smoother 3D edges for
   speed; `msaa` in `gt4.ini` (2, 4 or 8) smooths the race scene's edges.
-- **Widescreen by default:** GT4's own 16:9 option follows the shape of your window, so new games and old saves are
-  16:9 without visiting GT4's Options. Pick 4:3 under Aspect ratio to play it the PS2's way.
+- **Widescreen** is available under Aspect ratio. Choose 16:9 or fill the window to use GT4's widescreen option.
 - **Triple screens and VR** (experimental, not yet tried on real hardware): three screens each drawn from its own
   angle (launcher's Triple tab, F7 adjusts), and OpenXR headsets as a virtual screen or head-tracked stereo races
   (VR tab, F8 recentres).
 
 ### Sound
 
-- **Clear sound:** effects and engines keep more of their high notes than on a PS2. On by default; Sound filter on
-  the in-game Enhancements screen, or Clear sound in the launcher, switches to the PS2's own softer filter.
+- **Clear sound** keeps more high notes in effects and engines. Enable it on the launcher's
+  Enhancements tab or change Sound filter in the game.
 
 ### Driving
 
-- **360 Hz car physics** by default; the launcher can set it back to the PS2's 60 Hz. Replays play at the rate
+- **Car physics** runs at 60 Hz by default. Higher rates enable uncapped races. Replays play at the rate
   they were recorded at. See [docs/PHYSICS-360HZ.md](docs/PHYSICS-360HZ.md).
 - **Extended Grid:** 6 (GT4's own) to 64 cars in Arcade races, GT Mode events and championships. The difficulty
   isn't rebalanced: you still start last, so every extra car is one more to pass. A GT Mode event with fewer
@@ -127,13 +147,13 @@ What works:
   whatever you like), added to the change-view cycle after the chase views. See [Your own cameras](#your-own-cameras).
 - **Race gauge:** three analogue gauges to choose from in place of the chase view's digital revs, gear and speed. Off
   by default, on the launcher's Enhancements tab. Not in Spec II yet.
-- **Look around** in races with the right stick.
+- **Look around** in races with the right stick when enabled under Controller.
 - **Turn the cars in the showrooms**, the garage and Arcade's car selection with the right stick, and click
   it to zoom in or out. Two seconds after you let go, the car turns by itself again. Not in Spec II yet.
 - **Rumble**, from GT4's own DualShock 2 vibration (Options > Vibration turns it off).
 - **DualSense triggers:** the brake trigger stiffens with speed and throbs as the ABS works, and the throttle buzzes
   as the driven wheels slip. They work on L2 and R2 when GT4's controller options have the brake and the throttle
-  there. Trigger effects on the launcher's Enhancements tab turns them off. Not in Spec II yet.
+  there. Enable Trigger effects on the launcher's Enhancements tab. Not in Spec II yet.
 - **Settings in the game:** the game's own Options screen has a ReGPU section: graphics, enhancements and the wheel,
   most of it changing at once. Not in Spec II yet.
 - **A race HUD of your own:** Race HUD and Race meters on that screen show or hide each part of it: course map,
@@ -194,7 +214,7 @@ What limits it:
 ## Gran Turismo 4 Spec II
 
 The launcher's **Spec II** tab runs [Gran Turismo 4 Spec II](https://www.theadmiester.co.uk/specii/) as a second
-game beside GT4, with the same graphics, wheel and PC controls, 360 Hz physics and uncapped races. Spec II is a
+game beside GT4, with the same graphics, wheel and PC controls, optional 360 Hz physics and uncapped races. Spec II is a
 fan mod of the GT4 Online Public Beta, made by its own team.
 
 Nothing from the beta or from Spec II comes with the port. You need two files of your own:
@@ -370,9 +390,10 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 
 | Key | Values | |
 |---|---|---|
+| `profile` | `original`, `original_hd` (default), `enhanced` | base settings before individual overrides |
 | `render_scale` | native, or 1 to 8 | internal resolution: native draws at the window's own resolution (the default); a number is times the PS2's 640x448 |
-| `car_detail` | `original`, `high` (default), `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
-| `physics_hz` | 60 to 960, a multiple of 60 (default 360) | car physics steps a second; above 60, races run uncapped |
+| `car_detail` | `original` (default), `high`, `ultra` | how far away race cars keep their detailed models: GT4's own distances, 3 times or 10 times them |
+| `physics_hz` | 60 to 960, a multiple of 60 (default 60) | car physics steps a second; above 60, races run uncapped |
 | `ultrawide` | `true`, `false` | races fill a screen wider than 16:9 |
 | `race_gauge` | `original`, `console`, `sweep`, `heritage` | the chase view's revs, gear and speed: GT4's digital readout or an analogue gauge |
 | `hud_map`, `hud_position`, `hud_lap`, `hud_clock`, `hud_lap_times`, `hud_speed`, `hud_revs`, `hud_gear`, `hud_g_meter`, `hud_tyres`, `hud_fuel`, `hud_aids`, `hud_pedals` | `true`, `false` | each part of the race HUD, shown or hidden |
@@ -382,14 +403,15 @@ The main game settings (the launcher's Graphics and Enhancements tabs write them
 | `skip_mission_wait` | `true`, `false` (default) | runs through the waits in missions 25 to 34 |
 | `driving_aids` | `original` (default), `tcs`, `off` | ASM and TCS in GT Mode for every car, without changing the cars' settings |
 | `gt3_camera` | `true`, `false` (default) | GT4's own chase view follows the car as loosely as GT3's did |
-| `showroom_rotate` | `true` (default), `false` | the right stick turns the car on show in the dealerships, the garage and Arcade's car selection; clicking it zooms |
+| `look_camera` | `true`, `false` (default) | use the right stick to turn the race camera |
+| `showroom_rotate` | `true`, `false` (default) | the right stick turns the car on show in the dealerships, the garage and Arcade's car selection; clicking it zooms |
 | `stick_deadzone_left`, `stick_deadzone_right` | `auto` (default), or 0 to 50 | a controller stick's deadzone, in % of its travel; `auto` is about 25 for Xbox-style controllers and 10 for PlayStation ones |
 
 Ultracam's keys (its pause-menu page writes them; values outside the ranges are clamped):
 
 | Key | Default | Range | |
 |---|---|---|---|
-| `chase_camera` | `true` | | offered by change view (after GT4's chase view) |
+| `chase_camera` | `false` | | offered by change view (after GT4's chase view) |
 | `chase_orbit` | `rear` | `rear`, `middle`, `front` | the point the camera swings round: the car's middle, or about its rear or front axle |
 | `chase_fov` | 54 | 35 to 95 | vertical field of view, degrees (GT4's chase view: 48) |
 | `chase_distance` | 3.3 | 3 to 14 | metres behind the car (GT4's chase view: about 5.9) |
