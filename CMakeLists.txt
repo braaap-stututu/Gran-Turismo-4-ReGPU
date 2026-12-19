@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 # The version: gt4pc.exe's version resource (src/gt4pc.rc.in), which the launcher's updater reads.
-project(gt4pc VERSION 0.8.0 LANGUAGES C CXX RC)
+project(gt4pc VERSION 0.8.1 LANGUAGES C CXX RC)
 
 # 32-bit x86 on purpose: the decompiled game code assumes 4-byte pointers in its structs and in the
 # data it loads (docs/ARCHITECTURE.md, "Why 32-bit"). Configure through build.cmd, which sets up an
@@ -45,10 +45,21 @@ FetchContent_Declare(libchdr
     URL_HASH SHA256=e4978b4701cba7e429789c8db51af32c8b0032f85f51c140def49556eafd867d)
 FetchContent_MakeAvailable(libchdr)
 
-# src/native/shape_math.inl as text too, for the vertex shader (src/host/gs_renderer.cpp)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/native/shape_math.inl")
+# Embed the GS shader with the same lighting code the CPU checker uses.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/src/host/renderer/gs.hlsl" "${CMAKE_SOURCE_DIR}/src/native/shape_math.inl")
+file(READ "${CMAKE_SOURCE_DIR}/src/host/renderer/gs.hlsl" GT4_SHADER)
 file(READ "${CMAKE_SOURCE_DIR}/src/native/shape_math.inl" GT4_SHAPE_MATH)
-file(WRITE "${CMAKE_BINARY_DIR}/gen/shape_math_text.h" "R\"SH(${GT4_SHAPE_MATH})SH\"\n")
+string(REPLACE [=[#include "native/shape_math.inl"]=] "${GT4_SHAPE_MATH}" GT4_SHADER "${GT4_SHADER}")
+# Keep each literal below MSVC's 16 KiB limit.
+string(LENGTH "${GT4_SHADER}" GT4_SHADER_LENGTH)
+math(EXPR GT4_SHADER_LAST "${GT4_SHADER_LENGTH} - 1")
+set(GT4_SHADER_HEADER "")
+foreach(OFFSET RANGE 0 ${GT4_SHADER_LAST} 12000)
+    string(SUBSTRING "${GT4_SHADER}" ${OFFSET} 12000 CHUNK)
+    string(APPEND GT4_SHADER_HEADER "R\"GS(${CHUNK})GS\"\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/gen/gs_shader_text.h" CONTENT "${GT4_SHADER_HEADER}" @ONLY)
 include_directories("${CMAKE_BINARY_DIR}/gen")
 file(GLOB_RECURSE GT4_SOURCES CONFIGURE_DEPENDS src/native/*.cpp src/native/*.h src/host/*.cpp src/host/*.h src/disc/*.cpp src/disc/*.h src/hal/*.cpp src/hal/*.h src/main.cpp)
 # The game code (docs/GAME-BUILD.md): tools/port_link.py writes build/game/gt4game.lib and the
@@ -93,7 +104,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 else()
     target_compile_options(gt4pc PRIVATE /arch:${GT4_ARCH} /utf-8 /Zc:preprocessor)
 endif()
-target_link_libraries(gt4pc PRIVATE zlibstatic chdr-static d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid windowscodecs ole32 mfplat mfreadwrite mfuuid)
+target_link_libraries(gt4pc PRIVATE zlibstatic chdr-static d3d12 dxgi d3dcompiler dwrite bcrypt winmm onecore dinput8 dxguid windowscodecs ole32 mfplat mfreadwrite mfuuid ws2_32)
 # Whole-program and profile-guided optimisation of the host code (MSVC only; link with MSVC's link.exe, not lld-link:
 # configure a build folder of its own with -DCMAKE_LINKER=link.exe). GT4_PGO: off; ltcg (/GL + /LTCG); gen (instrumented:
 # run it, then exit normally, which writes gt4pc!N.pgc beside the .pgd); use (built with GT4_PGO_PGD and its .pgc files).

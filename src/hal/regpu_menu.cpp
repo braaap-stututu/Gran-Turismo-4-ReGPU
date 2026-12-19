@@ -429,16 +429,6 @@ extern "C" void GT4_GAME_ABI gt4_regpu_apply(int p, const int* index, int n)
     }
     if (want.empty())
         return;
-    // (a gt4.ini from before settings_version 3 runs with newer defaults than it says: settled together)
-    const auto has = [&](const char* key) { return std::any_of(want.begin(), want.end(), [&](const auto& w) { return w.first == key; }); };
-    if (has("physics_hz") || has("sound_filter"))
-    {
-        const auto settle = [&](const char* key, std::string value) { if (!has(key)) want.emplace_back(key, std::move(value)); };
-        settle("physics_hz", std::to_string(S().physicsHz));
-        settle("frame_interpolation", S().frameInterpolation ? "true" : "false");
-        settle("sound_filter", S().clearSound ? "clear" : "ps2");
-        settle("settings_version", "3");
-    }
     if (!strcmp(PageAt(p)->name, "RegpuWheel"))
         WheelSettingsChanged();
     SaveSettings(want, "# set on the game's own Options screen (ReGPU)");

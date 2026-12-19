@@ -23,6 +23,7 @@
 #include <windowsx.h>
 #include <wrl/client.h>
 
+#include "automation.h"
 #include "events.h"
 #include "log.h"
 #include "png.h"
@@ -472,8 +473,8 @@ void SetupHdr()
     }
     g_p.hdr = true;
     g_p.peakNits = s.hdrPeak > 0 ? s.hdrPeak : d.MaxLuminance > 100 ? d.MaxLuminance : 1000.0f;
-    Log("presenter: HDR10 on: the display's peak %.0f nits (Windows says %.0f, max full frame %.0f), highlights %.1f", g_p.peakNits, d.MaxLuminance,
-        d.MaxFullFrameLuminance, s.hdrHighlights);
+    Log("presenter: HDR10 on: the display's peak %.0f nits (Windows says %.0f, max full frame %.0f), highlights %.1f, paper white %.0f nits", g_p.peakNits, d.MaxLuminance,
+        d.MaxFullFrameLuminance, s.hdrHighlights, s.hdrPaperWhite);
 }
 
 void Resize(UINT w, UINT h)
@@ -621,7 +622,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const uint32_t a = g_anchorXY;
             const int dx = int16_t(xy & 0xFFFF) - int16_t(a & 0xFFFF), dy = int16_t(xy >> 16) - int16_t(a >> 16);
             if (std::abs(dx) + std::abs(dy) >= 8)
-                g_toastUntil = GetTickCount64() + 2500;
+                g_toastUntil = GetTickCount64() + 2500, g_anchorXY = xy; // (and again only after as big a move)
         }
         return 0;
     }
@@ -852,7 +853,6 @@ int PresenterTakeWheel(bool horizontal) { return g_wheel[horizontal ? 1 : 0].exc
 void* PresenterWindow() { return g_p.window; }
 extern "C" void GT4_GAME_ABI gt4_quit_game() { PostMessageW(g_p.window, WM_CLOSE, 0, 0); } // the title menu's Quit: as the window's close button
 bool PresenterTakeCapture() { return g_captures.exchange(0) != 0; }
-unsigned PresenterMouseButtons() { return g_mouseButtons; }
 unsigned PresenterMouseRaw() { return g_mouseRaw; }
 bool PresenterMousePicture(float& u, float& v)
 {
@@ -866,9 +866,26 @@ bool PresenterMousePicture(float& u, float& v)
     u = (float(int16_t(xy & 0xFFFF)) - float(px) + 0.5f) / float(pw), v = (float(int16_t(xy >> 16)) - float(py) + 0.5f) / float(ph);
     return true;
 }
+unsigned PresenterMouseButtons()
+{
+    bool a = false; float u = 0, v = 0; uint32_t seq = 0; unsigned btn = 0;
+    if (host::AutomationMouseOverride(a, u, v, seq, btn))
+        return btn;
+    return g_mouseButtons;
+}
 
 extern "C" int GT4_GAME_ABI gt4_mouse_moved(float* u, float* v)
 {
+    static uint32_t autoSeen = 0;
+    bool a = false; float au = 0, av = 0; uint32_t aseq = 0; unsigned abtn = 0;
+    if (host::AutomationMouseOverride(a, au, av, aseq, abtn))
+    {
+        if (aseq == autoSeen) return 0;
+        autoSeen = aseq;
+        *u = au;
+        *v = av;
+        return 1;
+    }
     static uint32_t seen = 0;
     const uint32_t moves = g_mouseMoves;
     if (moves == seen || !g_p.width || !g_p.height)
@@ -897,10 +914,21 @@ void PresenterKeyInput()
         Log("presenter: a key or pad button hands the menus back from the mouse");
     }
 }
-bool PresenterMouseToast() { return !g_mouseMode && GetTickCount64() < g_toastUntil; }
-extern "C" int GT4_GAME_ABI gt4_mouse_mode() { return g_mouseMode ? 1 : 0; }
+bool DrivingNow(); // (hal/iop_pad.cpp: a race is being driven: no menus to hand to the mouse)
+bool PresenterMouseToast() { return !g_mouseMode && GetTickCount64() < g_toastUntil && !DrivingNow(); }
+extern "C" int GT4_GAME_ABI gt4_mouse_mode()
+{
+    bool a = false; float u = 0, v = 0; uint32_t seq = 0; unsigned btn = 0;
+    if (host::AutomationMouseOverride(a, u, v, seq, btn)) return 1;
+    return g_mouseMode ? 1 : 0;
+}
 // The pointer shows on every screen while the mouse is in use (from a confirming click until a key is pressed).
-extern "C" int GT4_GAME_ABI gt4_mouse_pointer_wanted() { return g_mouseMode ? 1 : 0; }
+extern "C" int GT4_GAME_ABI gt4_mouse_pointer_wanted()
+{
+    bool a = false; float u = 0, v = 0; uint32_t seq = 0; unsigned btn = 0;
+    if (host::AutomationMouseOverride(a, u, v, seq, btn)) return 1;
+    return g_mouseMode ? 1 : 0;
+}
 
 // A race menu draws no pointer of its own: the Windows arrow shows there even while the menu UI
 // behind the race (GT Mode) says it draws one.
@@ -915,6 +943,13 @@ bool PresenterRaceMenuUp() { return RaceMenuActive(); }
 extern "C" int GT4_GAME_ABI gt4_race_menu_mouse(float* x, float* y)
 {
     g_raceMenuAt = GetTickCount64();
+    bool a = false; float au = 0, av = 0; uint32_t aseq = 0; unsigned abtn = 0;
+    if (host::AutomationMouseOverride(a, au, av, aseq, abtn))
+    {
+        *x = au * 640.0f;
+        *y = av * 480.0f;
+        return 1;
+    }
     if (!g_mouseMode || !g_p.width || !g_p.height)
         return 0;
     const uint32_t xy = g_mouseXY;
@@ -934,6 +969,9 @@ std::atomic<bool> g_nativeClick{};
 
 extern "C" int GT4_GAME_ABI gt4_mouse_left_held()
 {
+    bool a = false; float u = 0, v = 0; uint32_t seq = 0; unsigned btn = 0;
+    if (host::AutomationMouseOverride(a, u, v, seq, btn))
+        return int(btn & 1);
     return int(g_mouseButtons & 1);
 }
 
@@ -949,7 +987,7 @@ extern "C" int GT4_GAME_ABI gt4_mouse_ui_buttons()
     if (!PresenterGamePointerShown())
         return -1;
     static bool native = false; // decided when the button goes down, kept while held (drags)
-    const bool held = g_mouseButtons & 1;
+    const bool held = (PresenterMouseButtons() & 1) != 0;
     static bool wasHeld = false;
     if (held && !wasHeld)
         native = g_nativeClick;
@@ -978,6 +1016,7 @@ static void NotePaced(std::chrono::steady_clock::time_point t0)
 static double g_gpuMsSum = 0, g_gpuMsMax = 0, g_waitMsSum = 0;
 static unsigned g_gpuN = 0;
 static double g_frameWaitMs = 0; // this frame's wait for its back buffer
+static std::atomic<double> g_liveFps{ 0.0 };
 static double g_lastGpuMs = 0;
 // every picture's GPU time and count so far (PresenterGpuBusy: the high frame rate loop's load)
 static std::atomic<uint64_t> g_gpuBusyUs{ 0 }, g_gpuShown{ 0 };
@@ -1291,6 +1330,40 @@ unsigned PresenterGpuPending()
 void PresenterGpuBusy(uint64_t& us, uint64_t& pictures)
 {
     us = g_gpuBusyUs.load(std::memory_order_relaxed), pictures = g_gpuShown.load(std::memory_order_relaxed);
+}
+
+PresenterPerf PresenterGetPerf()
+{
+    PresenterPerf p{};
+    p.fps = g_liveFps.load(std::memory_order_relaxed);
+    p.lastGpuMs = g_lastGpuMs;
+    p.waitMs = g_frameWaitMs;
+    p.pictures = g_pictures;
+    p.gpuBusyUs = g_gpuBusyUs.load(std::memory_order_relaxed);
+    p.gpuTimedPictures = g_gpuShown.load(std::memory_order_relaxed);
+    p.meanGpuMs = p.gpuTimedPictures ? (double(p.gpuBusyUs) / 1000.0) / double(p.gpuTimedPictures) : 0.0;
+    p.pendingGpu = PresenterGpuPending();
+    p.gpuBound = PresenterGpuBound();
+    PresenterOutputSize(p.width, p.height);
+    if (g_p.factory && g_p.device)
+    {
+        ComPtr<IDXGIAdapter3> adapter;
+        if (SUCCEEDED(g_p.factory->EnumAdapterByLuid(g_p.device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
+        {
+            DXGI_QUERY_VIDEO_MEMORY_INFO local{}, shared{};
+            if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local)))
+            {
+                p.vramLocalUsed = local.CurrentUsage;
+                p.vramLocalBudget = local.Budget;
+            }
+            if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &shared)))
+            {
+                p.vramSharedUsed = shared.CurrentUsage;
+                p.vramSharedBudget = shared.Budget;
+            }
+        }
+    }
+    return p;
 }
 
 static bool g_lastHeld = false; // the last picture was held back (PresenterHoldPresent)
@@ -1661,6 +1734,7 @@ void PresenterEndFrame()
         if (now - since >= std::chrono::seconds(1))
         {
             const double secs = std::chrono::duration<double>(now - since).count();
+            g_liveFps.store(secs > 0.0 ? double(frames) / secs : 0.0, std::memory_order_relaxed);
             PostMessageW(g_p.window, WM_APP + 1, WPARAM(frames / secs + 0.5), 0);
             static const bool fpsLog = getenv("GT4_FPS_LOG") != nullptr; // test runs: the title's count in gt4.log
             if (fpsLog)

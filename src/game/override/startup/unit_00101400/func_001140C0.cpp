@@ -24,7 +24,12 @@ static inline void *self_at(S *self, V *e) { return (char *)self + e->delta; }
 extern "C" void func_001140C0(S *self) {
     char sp[0x20];
     char **gp = &D_00622F4C;
-    gt4_grid_extra_reset(); /* GT4 port: grid > 6 cars: entries past the sixth come from the event's list */
+    /* GT4 port: grid > 6 cars: an event that picks its own rivals (the race's list) forgets the last Arcade race's
+       extra picks. One whose menu already picked them (the Family Cup's rivals, in the set-up block at +0xD4 and
+       copied in by func_00110938, from MCarData.PickUpEnemyCars) keeps the extra picks made with them: clearing
+       those left every car past the sixth the event's default car */
+    if (*(s32 *)(*gp + 0xD4) <= 0)
+        gt4_grid_extra_reset();
     func_003BB440((s32)self, *gp + 0x44);
     char *s0 = *gp + 4;
     if (func_0057F260(s0)) {

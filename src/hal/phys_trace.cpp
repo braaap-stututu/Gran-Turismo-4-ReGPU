@@ -2,6 +2,7 @@
 // physics tick rates (tools/phys_trace.py reads it). Each record: "PHTR", the frame number, the car
 // count, the bytes per car, then the conductor's 0x100 bytes at +0xF800 (race clock +0xF898, car
 // count, order) and each car's entrant block from the dynamics conductor as it is in memory. GT4_PHYS_TRACE_FRAMES=n stops after n frames (default 7200, two minutes).
+// GT4_PHYS_TRACE_EVERY=n keeps one simulation frame in n (long races of many cars).
 #include "hal/game_abi.h"
 #include <windows.h>
 
@@ -12,6 +13,8 @@
 #include <cstring>
 #include <vector>
 
+#include <atomic>
+#include "host/automation.h"
 #include "host/log.h"
 #include "host/settings.h"
 
@@ -23,7 +26,7 @@ constexpr uint32_t kEntrantBase = 0x6698, kEntrantSize = 0x10A0, kCountOff = 0xF
 struct Trace
 {
     HANDLE file = INVALID_HANDLE_VALUE;
-    uint32_t frames = 0, limit = 7200;
+    uint32_t frames = 0, limit = 7200, every = 1, calls = 0;
     bool tried = false;
     std::vector<uint8_t> buf;
 
@@ -40,6 +43,9 @@ struct Trace
         DWORD m = GetEnvironmentVariableA("GT4_PHYS_TRACE_FRAMES", num, sizeof num);
         if (m > 0 && m < sizeof num)
             limit = (uint32_t)strtoul(num, nullptr, 10);
+        m = GetEnvironmentVariableA("GT4_PHYS_TRACE_EVERY", num, sizeof num);
+        if (m > 0 && m < sizeof num)
+            every = std::max(1ul, strtoul(num, nullptr, 10));
         file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
             Log("phys trace: cannot create %s (%lu)", path, GetLastError());
@@ -123,6 +129,8 @@ extern "C" void GT4_GAME_ABI gt4_phys_trace(const void* conductor, unsigned fram
         v[1] *= 1.0f + kickScale;
         Log("phys kick: car %d velocity by 1%+g at trace frame %d", kickCar, kickScale, kick);
     }
+    if (t.calls++ % t.every != 0)
+        return;
     const uint8_t* c = (const uint8_t*)conductor;
     int32_t count;
     memcpy(&count, c + kCountOff, 4);
@@ -190,6 +198,22 @@ extern "C" void GT4_GAME_ABI gt4_phys_replay_log(int div)
     Log("physics: replay at %d Hz (its recorded rate)", div * 60);
 }
 
+namespace hal
+{
+std::atomic<double> g_physLastUs{ 0.0 };
+std::atomic<double> g_physMaxUs{ 0.0 };
+std::atomic<double> g_physSumUs{ 0.0 };
+std::atomic<uint64_t> g_physSamples{ 0 };
+
+void PhysStepStats(double& lastUs, double& meanUs, double& maxUs, uint64_t& samples)
+{
+    samples = g_physSamples.load(std::memory_order_relaxed);
+    lastUs = g_physLastUs.load(std::memory_order_relaxed);
+    maxUs = g_physMaxUs.load(std::memory_order_relaxed);
+    meanUs = samples ? g_physSumUs.load(std::memory_order_relaxed) / double(samples) : 0.0;
+}
+} // namespace hal
+
 // The physics step's cost on the game thread (RaceBase__updateRace around func_0034DB30), logged every
 // 600 frames as "physics: step mean/max us" whenever GT4_PHYS_DIV or GT4_PHYS_TRACE is set.
 extern "C" void GT4_GAME_ABI gt4_phys_time(int end)
@@ -203,7 +227,8 @@ extern "C" void GT4_GAME_ABI gt4_phys_time(int end)
         on = GetEnvironmentVariableA("GT4_PHYS_DIV", nullptr, 0) > 0 || GetEnvironmentVariableA("GT4_PHYS_TRACE", nullptr, 0) > 0;
         QueryPerformanceFrequency(&freq);
     }
-    if (!on)
+    const bool autoOn = host::AutomationActive();
+    if (!on && !autoOn)
         return;
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
@@ -213,6 +238,13 @@ extern "C" void GT4_GAME_ABI gt4_phys_time(int end)
         return;
     }
     const double us = (double)(now.QuadPart - start.QuadPart) * 1e6 / (double)freq.QuadPart;
+    hal::g_physLastUs.store(us, std::memory_order_relaxed);
+    double prevMax = hal::g_physMaxUs.load(std::memory_order_relaxed);
+    if (us > prevMax) hal::g_physMaxUs.store(us, std::memory_order_relaxed);
+    hal::g_physSumUs.store(hal::g_physSumUs.load(std::memory_order_relaxed) + us, std::memory_order_relaxed);
+    hal::g_physSamples.fetch_add(1, std::memory_order_relaxed);
+    if (!on)
+        return;
     sum += us;
     if (us > peak)
         peak = us;

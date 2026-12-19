@@ -102,6 +102,7 @@ void func_00344420(Entrant *) throw();
 void func_00344458(Entrant *) throw();
 void func_00344530(Entrant *) throw();
 void func_00349FD0(Entrant *) throw();
+void gt4_auto_apply_car_control(void *car, int index) throw();
 void func_0034C0E0(Conductor *) throw();
 Entrant *func_0034C190(Conductor *, int) throw();
 int func_0034C210(Conductor *) throw();
@@ -311,8 +312,11 @@ extern "C" void func_0034DB30(Conductor *self, int solitary) {
             if (k == 0) {
                 if (div > 1)
                     set_dt(self, first, 1);
-                for (i = first; i < n; i++)
-                    func_00349FD0(func_0034C190(self, i));
+                for (i = first; i < n; i++) {
+                    Entrant *e = func_0034C190(self, i);
+                    func_00349FD0(e);
+                    gt4_auto_apply_car_control(e, i);
+                }
                 for (i = first; i < n; i++)
                     func_0035D1D0(func_0034C190(self, i));
                 if (div > 1)

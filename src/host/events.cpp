@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "automation.h"
 #include "discord.h"
 #include "log.h"
 #include "settings.h"
@@ -66,6 +67,35 @@ void Event(const char* tag, const char* fmt, ...)
     PresenceNote(tag, text);
     if (!strcmp(tag, "page"))
         livery::NotePage(text);
+    if (tag && !strcmp(tag, "page"))
+        host::AutomationNotePage(text);
+    else if (tag && !strcmp(tag, "mode"))
+        host::AutomationNoteMode(text);
+}
+
+std::vector<EventRecord> EventsSnapshot(uint32_t sinceSeq, uint32_t& latestSeq)
+{
+    std::vector<EventRecord> out;
+    const ULONGLONG now = GetTickCount64();
+    const uint32_t last = g_last.load(std::memory_order_acquire);
+    latestSeq = last;
+    const uint32_t first = last > kSlots ? last - kSlots + 1 : 1;
+    for (uint32_t n = first; n <= last; n++)
+    {
+        if (n <= sinceSeq)
+            continue;
+        const Slot& s = g_slots[n % kSlots];
+        if (s.number.load(std::memory_order_acquire) != n)
+            continue;
+        EventRecord r;
+        r.seq = n;
+        r.times = s.times.load(std::memory_order_relaxed);
+        r.ageSec = double(now - std::min(now, s.at)) / 1000.0;
+        r.tag = s.tag;
+        r.text = s.text;
+        out.push_back(std::move(r));
+    }
+    return out;
 }
 
 void EventsDump()

@@ -22,6 +22,10 @@ int GranTurismo4__MenuGameObject__startProject(struct Obj *self, int a, int b);
    then skips the pre-race screen and the course introduction (gt4_direct_racing). */
 extern char *D_00622F4C;
 int gt4_direct_race(int entry, int field, char *out, int n);
+int gt4_auto_direct_race_next(char *course, int cn, char *car, int carn,
+                              char *race, int rn, char *mode, int mn,
+                              int *camera, int *grid_cars, int *opp_count);
+int gt4_auto_direct_race_opponent(int index, char *out, int n);
 void func_004307D0(long long *rec, const char *code);
 void func_0042FBB0(void *self, const char *seq);
 void func_0043A220(void *self, const char *code);
@@ -127,26 +131,47 @@ static int direct_race(void)
 {
     static int entry = 0;
     static char car[64];
-    char course[64], race[64], cam[16], seq[32];
+    char course[64], race[64], cam[16], seq[32], opp[64];
     char *b = D_00622F4C;
-    if (!gt4_direct_race(entry, 0, course, sizeof course))
-        return gt4_direct_racing = 0;
-    gt4_direct_race(entry, 1, car, sizeof car);
-    gt4_direct_race(entry, 2, race, sizeof race);
-    gt4_direct_race(entry, 3, cam, sizeof cam);
-    gt4_direct_race(entry, 4, seq, sizeof seq); /* the mode: empty = "single_race"; "time_trial" */
-    entry++;
-    gt4_dbg("direct race %d: course %s car %s race %s camera %s", entry, course, car, race, cam);
+    int camNum = 2, gridCars = 0, oppCount = 0;
+    int fromAuto = gt4_auto_direct_race_next(course, sizeof course, car, sizeof car,
+                                             race, sizeof race, seq, sizeof seq,
+                                             &camNum, &gridCars, &oppCount);
+    if (!fromAuto) {
+        if (!gt4_direct_race(entry, 0, course, sizeof course))
+            return gt4_direct_racing = 0;
+        gt4_direct_race(entry, 1, car, sizeof car);
+        gt4_direct_race(entry, 2, race, sizeof race);
+        gt4_direct_race(entry, 3, cam, sizeof cam);
+        gt4_direct_race(entry, 4, seq, sizeof seq); /* the mode: empty = "single_race"; "time_trial" */
+        camNum = to_int(cam);
+        entry++;
+    }
+    gt4_dbg("direct race %d: course %s car %s race %s mode %s camera %d grid %d opps %d",
+            entry, course, car, race, seq[0] ? seq : "single_race", camNum, gridCars, oppCount);
     str_copy(b + 4, course, 0x40);
     func_0043A220(b + 4, race); /* (its buffer is at +0x40 of the object: the block's +0x44) */
     { int i; const unsigned char *src = kBlock;
       const char *base = (course[0] == 'r' && course[1] == '_') ? course + 2 : course; /* reverse layouts */
       for (i = 0; i < (int)(sizeof kDirt / sizeof kDirt[0]); i++) if (str_eq(base, kDirt[i])) src = kDirtBlock;
       for (i = 0; i < (int)sizeof kBlock; i++) b[0xC4 + i] = (char)src[i];
-      /* GT4 port: grid > 6 cars: the car count is the grid option's (not for the 2-car dirt block) */
-      if (gt4_grid_on() && src == kBlock) *(int *)(b + 0xC4) = gt4_grid_cars(); }
+      if (gridCars > 0) {
+          int cap = (src == kDirtBlock) ? 2 : GT4_GRID_MAX;
+          if (gridCars > cap) gridCars = cap;
+          *(int *)(b + 0xC4) = gridCars;
+      } else if (gt4_grid_on() && src == kBlock) {
+          *(int *)(b + 0xC4) = gt4_grid_cars();
+      }
+      if (oppCount > 0) {
+          int maxOpp = (src == kDirtBlock) ? 1 : 5;
+          for (i = 0; i < oppCount && i < maxOpp; i++) {
+              if (gt4_auto_direct_race_opponent(i, opp, sizeof opp))
+                  func_004307D0((long long *)(b + 0xD8 + (i + 1) * 0x68), opp);
+          }
+      }
+    }
     func_004307D0((long long *)(b + 0xD8), car);
-    *(int *)(b + 0x39DA4) = to_int(cam);
+    *(int *)(b + 0x39DA4) = camNum;
     func_0042FBB0(b + 0x3A368, seq[0] ? seq : "single_race");
     return gt4_direct_racing = 1;
 }

@@ -1,8 +1,10 @@
 # Copy to gt4.ini beside gt4pc.exe.
-# 2: the defaults below are 360 Hz physics without frame_interpolation (an older file without it is moved to them)
-# 3: the clear sound filter is the default (an older file is moved to it once)
-settings_version = 3
-width = 2560
+# Presets are applied first. Explicit keys below always win.
+# To try a preset alone, start with settings_version and profile plus your disc path.
+# original uses 1x, original_hd uses the window resolution, enhanced is the default.
+settings_version = 4
+profile = enhanced
+width = 1920
 height = 1080
 fullscreen = false
 # native (fill the window up to 16:9; wider, see ultrawide), 16:9, or 4:3
@@ -12,10 +14,11 @@ aspect = native
 # movies stay 16:9 with bars. false: races are pillarboxed too
 ultrawide = true
 vsync = true
-max_fps = 60
+max_fps = 0
 # car physics steps a second in races: 60 (the PS2) or a multiple, e.g. 360; replays play at the rate they were recorded at.
 # Above 60, races run uncapped (any frame rate, not a multiple of 60) and frame_interpolation is not used
 physics_hz = 360
+frame_interpolation = false
 # the resolution races and menus are drawn at: native (the window's own pixels; each screen's or VR eye's), or a
 # number, times the PS2's 640 across (1 = 640x448, 2, 3, ... up to 8). The game must be restarted to apply it.
 render_scale = native
@@ -27,8 +30,13 @@ car_detail = high
 texture_packs = true
 # Sharp UI: the race HUD redrawn by hand, sharp at any resolution (not an upscale); false: GT4's original
 sharp_ui = true
+# The Original presets use deflicker and turn clarity off.
+deflicker = false
+clarity = true
 # a DualSense's triggers in races: brake resistance, ABS and wheelspin
 trigger_effects = true
+# Turn off to leave the right stick available for GT4 throttle and brake controls.
+look_camera = true
 # the right stick turns the car on show in the dealerships, the garage and Arcade's car selection (it turns by
 # itself again two seconds after you let go); clicking the stick zooms in and out
 showroom_rotate = true
@@ -36,7 +44,7 @@ showroom_rotate = true
 # (about 25 for an Xbox-style one, 10 for a DualShock 4 or DualSense)
 stick_deadzone_left = auto
 stick_deadzone_right = auto
-# the sound effects' and engines' filter: clear (the default: sharper highs than a PS2 plays) or ps2 (the PS2's own, soft)
+# the sound effects' and engines' filter: ps2 (original) or clear (sharper highs)
 sound_filter = clear
 # the older upscaler, unfinished: off, 1080p (menus, fonts and HUD redrawn 3x) or 1440p (4x)
 ui_upscale = off
@@ -104,11 +112,13 @@ memory_card = port0
 # GT7 tone mapping (src/host/tonemap.h; Polyphony Digital's Gran Turismo 7 tone mapper): tonemap = true, GT7's
 # contrast and highlight roll-off on an SDR screen; hdr = true, HDR10 out on a display in Windows' HDR mode (GT4's
 # brightest parts pushed up into highlights, hdr_highlights times paper white, fitted to the display's peak: hdr_peak
-# in nits, 0 as Windows reports it)
+# in nits, 0 as Windows reports it; highlights are kept below what that peak can show). hdr_paper_white: the
+# picture's white in HDR, in nits (250: GT7's; 203: the usual HDR reference white)
 tonemap = false
 hdr = false
 hdr_peak = 0
 hdr_highlights = 4
+hdr_paper_white = 250
 # Colour, with tonemap or hdr on (these defaults: the GT7 look): vibrance, muted colours made richer (0..1; grey
 # and already strong colours left alone); wide_gamut, HDR only: strong colours spread out towards Display P3 so
 # they reach past ordinary sRGB on a wide-gamut display (0..1; skin, tarmac and grey stay as authored)

@@ -296,7 +296,7 @@ static int trig_cvtws(unsigned x)
 }
 /* the shared odd polynomial: r (reduced, sign applied) -> r - r^3/6 + r^5/120 - r^7/5040 + r^9/362880,
    accumulated as 0x57D1F0 / 0x57D2B8 do (adda, madda x3, madd) */
-static unsigned trig_poly(unsigned r, unsigned sgn)
+static unsigned trig_poly_slow(unsigned r, unsigned sgn)
 {
     const unsigned r2 = gt4_ee_mul(r, r);
     r = gt4_ee_mul(r, sgn);
@@ -311,7 +311,7 @@ static unsigned trig_poly(unsigned r, unsigned sgn)
     acc = gt4_ee_add(acc, gt4_ee_mul(0xB94FB21Fu, r7));
     return gt4_ee_add(acc, gt4_ee_mul(0x362E9C14u, r9));
 }
-static float ee_cos(float xf)
+static float ee_cos_slow(float xf)
 {
     const unsigned x = trig_bits(xf);
     const int q = trig_cvtws(gt4_ee_mul(x, 0x3EA2F983u));
@@ -321,9 +321,9 @@ static float ee_cos(float xf)
     const int qq = q - (int)neg;
     const unsigned sgn = ((neg ^ (~(unsigned)q & 1)) << 31) | 0x3F800000u;
     const unsigned r = gt4_ee_sub(acc, gt4_ee_mul(gt4_ee_cvtsw(qq), pi));
-    return trig_float(trig_poly(r, sgn));
+    return trig_float(trig_poly_slow(r, sgn));
 }
-static float ee_sin(float xf)
+static float ee_sin_slow(float xf)
 {
     const unsigned x = trig_bits(xf);
     const unsigned x4 = gt4_ee_add(x, 0x3FC90FDBu);
@@ -334,6 +334,125 @@ static float ee_sin(float xf)
     const int qq = q - (int)neg;
     const unsigned sgn = ((neg ^ ((unsigned)q & 1)) << 31) | 0x3F800000u;
     const unsigned r = gt4_ee_sub(acc, gt4_ee_mul(gt4_ee_cvtsw(qq), pi));
+    return trig_float(trig_poly_slow(r, sgn));
+}
+/* The fast path below gives the same bits as the step-by-step code above (checked on every
+   input for sin and cos); the step-by-step code stays for zero, |x| >= 256 and the rare
+   values next to a quadrant boundary. */
+typedef unsigned u32;
+typedef unsigned long long u64;
+unsigned long long gt4_ee_mul_mant(unsigned, unsigned);
+/* mul.s of two positive normal values whose product cannot leave the exponent range */
+static inline u32 tp_mul(u32 x, u32 y)
+{
+    const u32 a = (x & 0x7FFFFFu) | 0x800000u, b = (y & 0x7FFFFFu) | 0x800000u;
+    u64 p = (u64)a * b;
+    /* the Booth correction (2^15 at most) reaches bit 23 only through a borrow: bits 15..22 clear */
+    if (__builtin_expect(!((u32)p & 0x7F8000u), 0) && (b & 0xFFFFu)) p = gt4_ee_mul_mant(a, b);
+    const u32 hi = (u32)(p >> 32), top = hi >> 15;
+    const u32 m = ((hi << 9) | ((u32)p >> 23)) >> top;
+    return (((x >> 23) + (y >> 23) + top - 128) << 23) + m;
+}
+
+/* add.s (sub = 1) of positive normal x >= y; the sum stays positive and in range */
+static inline u32 tp_add(u32 x, u32 y, u32 sub)
+{
+    const u32 ex = x >> 23, d = ex - (y >> 23);
+    if (d > 24) return x;
+    const u32 t = ((((y & 0x7FFFFFu) | 0x800000u) & ((0xFFFFFFFFu << d) >> 1)) << 6) >> d;
+    const u32 am = (((x & 0x7FFFFFu) | 0x800000u) << 6) + ((t ^ (0u - sub)) + sub);
+    const u32 lz = (u32)__builtin_clz(am);
+    return ((ex + 1 - lz) << 23) + ((am << lz) >> 8);
+}
+
+/* the odd polynomial of 0x57D1F0 / 0x57D2B8, on |r| (the arithmetic is sign-symmetric):
+   for 2^-11 <= |r| < 2 every product is a normal number, every term is smaller than the
+   running sum and the sum keeps r's sign; anything else takes the step-by-step path */
+static unsigned trig_poly(unsigned r, unsigned sgn)
+{
+    const u32 er = (r >> 23) & 0xFF;
+    if (__builtin_expect(er - 116u > 11u, 0))
+    {
+        if (!er) return 0; /* r = +-0: every term is zero, the sum +0 */
+        return trig_poly_slow(r, sgn);
+    }
+    const u32 s = (r ^ sgn) & 0x80000000u;
+    r &= 0x7FFFFFFFu;
+    const u32 r2 = tp_mul(r, r);
+    const u32 r4 = tp_mul(r2, r2);
+    const u32 r3 = tp_mul(r2, r);
+    const u32 r5 = tp_mul(r4, r);
+    const u32 r7 = tp_mul(r4, r3);
+    u32 acc = tp_add(r, tp_mul(0x3E2AAAA4u, r3), 1);
+    const u32 r9 = tp_mul(r5, r4);
+    acc = tp_add(acc, tp_mul(0x3C08873Eu, r5), 0);
+    acc = tp_add(acc, tp_mul(0x394FB21Fu, r7), 1);
+    return s | tp_add(acc, tp_mul(0x362E9C14u, r9), 0);
+}
+/* k * pi as mul.s gives it (k an integer converted by cvt.s.w), k = 0..82. The multiplier's
+   correction makes k = 1 end in ...DA, not ...DB. */
+static const u32 trig_kpi[83] = {
+    0x00000000, 0x40490FDA, 0x40C90FDA, 0x4116CBE4, 0x41490FDA, 0x417B53D1,
+    0x4196CBE4, 0x41AFEDDF, 0x41C90FDA, 0x41E231D6, 0x41FB53D1, 0x420A3AE6,
+    0x4216CBE4, 0x42235CE1, 0x422FEDDF, 0x423C7EDD, 0x42490FDA, 0x4255A0D8,
+    0x426231D6, 0x426EC2D4, 0x427B53D1, 0x4283F267, 0x428A3AE6, 0x42908365,
+    0x4296CBE4, 0x429D1463, 0x42A35CE1, 0x42A9A560, 0x42AFEDDF, 0x42B6365E,
+    0x42BC7EDD, 0x42C2C75C, 0x42C90FDA, 0x42CF5859, 0x42D5A0D8, 0x42DBE957,
+    0x42E231D6, 0x42E87A55, 0x42EEC2D4, 0x42F50B52, 0x42FB53D1, 0x4300CE28,
+    0x4303F267, 0x430716A7, 0x430A3AE6, 0x430D5F25, 0x43108365, 0x4313A7A4,
+    0x4316CBE4, 0x4319F023, 0x431D1463, 0x432038A2, 0x43235CE1, 0x43268121,
+    0x4329A560, 0x432CC9A0, 0x432FEDDF, 0x4333121F, 0x4336365E, 0x43395A9D,
+    0x433C7EDD, 0x433FA31C, 0x4342C75C, 0x4345EB9B, 0x43490FDA, 0x434C341A,
+    0x434F5859, 0x43527C99, 0x4355A0D8, 0x4358C518, 0x435BE957, 0x435F0D96,
+    0x436231D6, 0x43655615, 0x43687A55, 0x436B9E94, 0x436EC2D4, 0x4371E713,
+    0x43750B52, 0x43782F92, 0x437B53D1, 0x437E7811, 0x4380CE28,
+};
+
+/* floor(F) for F = (x + bias) / pi as the EE computes it (x + bias, times 1/pi, truncated), for
+   a normal x below 256 in magnitude: done on integers (x in 2^-23 units, 1/pi as 0xA2F983 * 2^-25).
+   The EE result is within 2^-14 of F here, so unless F is within 2^-12 of an integer both agree. */
+static inline int trig_floor(u32 x, long long bias, int *qq, long long *f)
+{
+    const u32 e = (x >> 23) & 0xFF, m = (x & 0x7FFFFFu) | 0x800000u;
+    const long long xi = e >= 127 ? (long long)m << (e - 127) : (long long)(m >> (127 - e < 31 ? 127 - e : 31));
+    const long long p = ((x >> 31 ? -xi : xi) + bias) * 0xA2F983;
+    if (((unsigned long long)(p + (1LL << 36)) & ((1ULL << 48) - 1)) < (1ULL << 37))
+        return 0;
+    *qq = (int)(p >> 48);
+    *f = p;
+    return 1;
+}
+static inline u32 trig_kpi_s(int qq) { return trig_kpi[qq < 0 ? -qq : qq] | ((u32)qq & 0x80000000u); }
+
+static float ee_sin(float xf)
+{
+    const u32 x = trig_bits(xf), e = (x >> 23) & 0xFF;
+    int qq;
+    long long f;
+    if (__builtin_expect(e - 1u > 133u, 0)) /* 0 and |x| >= 256 */
+    {
+        if (!e) return 0.0f; /* x4 = pi/2, q = 0, r = 0: +0 */
+        return ee_sin_slow(xf);
+    }
+    if (!trig_floor(x, 0xC90FDB, &qq, &f)) return ee_sin_slow(xf);
+    const u32 neg = f < 0, q = (u32)qq + neg;
+    const u32 sgn = ((neg ^ (q & 1)) << 31) | 0x3F800000u;
+    const u32 r = qq ? gt4_ee_sub(x, trig_kpi_s(qq)) : x;
+    return trig_float(trig_poly(r, sgn));
+}
+static float ee_cos(float xf)
+{
+    const u32 x = trig_bits(xf), e = (x >> 23) & 0xFF;
+    int qq;
+    long long f;
+    if (__builtin_expect(e - 1u > 133u, 0)) return ee_cos_slow(xf); /* 0 and |x| >= 256 */
+    const u32 neg = x >> 31;
+    if (e < 127) qq = -(int)neg; /* |x| < 1: q = 0 */
+    else if (!trig_floor(x, 0, &qq, &f)) return ee_cos_slow(xf);
+    const u32 q = (u32)qq + neg;
+    const u32 sgn = ((neg ^ (~q & 1)) << 31) | 0x3F800000u;
+    const u32 acc = gt4_ee_sub(x, 0x3FC90FDBu);
+    const u32 r = qq ? gt4_ee_sub(acc, trig_kpi_s(qq)) : acc;
     return trig_float(trig_poly(r, sgn));
 }
 static float ee_tan(float xf)
@@ -652,6 +771,12 @@ unsigned func_00579330(unsigned *rng);
 float game_578598(unsigned *rng) __asm__("_func_00578598");
 float game_578598(unsigned *rng)
 {
+    /* A replay camera can ask with no state set (its +0x180 still 0: a 32-car GT Mode replay crashed here,
+       func_003814A0 -> func_00384928). The PS2 reads and writes the word at address 0 then; natively there is
+       nothing at 0, so the same thing on a word of its own. */
+    static unsigned zero_page;
+    if (!rng)
+        rng = &zero_page;
     unsigned v = func_00579330(rng), bits = 0;
     if (v != 0)
     {

@@ -26,6 +26,7 @@
 #include "chase_camera.h"
 #include "cockpit_seat.h"
 #include "triple.h"
+#include "host/automation.h"
 #include "host/livery.h"
 #include "host/log.h"
 #include "host/presenter.h"
@@ -227,6 +228,8 @@ void ScriptedMouse()
 // key events with the character as the key id (as a USB keyboard's would be)
 extern "C" int GT4_GAME_ABI gt4_scripted_char()
 {
+    if (const int autoCh = host::AutomationTakeChar())
+        return autoCh;
     struct Typed { double at; int ch; };
     static std::vector<Typed> typed = [] {
         std::vector<Typed> v;
@@ -373,6 +376,7 @@ extern "C" void GT4_GAME_ABI gt4_pad_race_step(int mode)
     }
     if (mode >= 0 && mode < 2)
         g_drivenAt = hal::FrameSeconds();
+    host::AutomationNoteRaceStepMode(mode, mode >= 0 && mode < 2);
 }
 bool Driving()
 {
@@ -938,6 +942,31 @@ void WriteReport(uint32_t socket)
             sticks[axis] = 0x00;
         else if (pushes & (2u << (axis * 2)))
             sticks[axis] = 0xFF;
+    // Live automation pad override (host/automation.h): works unfocused, hidden, or headless.
+    uint16_t autoButtons = 0;
+    uint8_t autoSticks[4] = { 0x80, 0x80, 0x80, 0x80 };
+    uint8_t autoL2 = 0, autoR2 = 0;
+    bool autoReplace = false;
+    const bool hasAutoPad = (socket == 0) && host::AutomationPadOverride(autoButtons, autoSticks, autoL2, autoR2, autoReplace);
+    if (hasAutoPad)
+    {
+        if (autoReplace)
+        {
+            pressed = autoButtons;
+            memcpy(sticks, autoSticks, 4);
+            pad.l2 = autoL2;
+            pad.r2 = autoR2;
+        }
+        else
+        {
+            pressed |= autoButtons;
+            for (int axis = 0; axis < 4; axis++)
+                if (autoSticks[axis] != 0x80)
+                    sticks[axis] = autoSticks[axis];
+            if (autoL2) pad.l2 = autoL2;
+            if (autoR2) pad.r2 = autoR2;
+        }
+    }
     if (socket == 0 && LiveryInput(pressed, sticks, padIn ? pad.buttons : 0))
         pad.l2 = pad.r2 = 0;
     else if (socket == 0 && TripleInput(pressed, sticks, padIn ? pad.buttons : 0))
@@ -973,7 +1002,9 @@ void WriteReport(uint32_t socket)
     {
         const int bit = kPressureBits[k];
         uint8_t v = (pressed >> bit) & 1 ? 0xFF : 0x00;
-        if (padIn && !((others >> bit) & 1) && (bit == 8 || bit == 9))
+        if (hasAutoPad && (bit == 8 || bit == 9) && (bit == 8 ? autoL2 : autoR2))
+            v = bit == 8 ? autoL2 : autoR2;
+        else if (padIn && !((others >> bit) & 1) && (bit == 8 || bit == 9))
             v = bit == 8 ? pad.l2 : pad.r2;
         payload[6 + k] = v;
     }
@@ -1053,6 +1084,13 @@ int Port1(uint32_t fno, void*, uint32_t, void* recv, uint32_t rsize)
     Answer(0x8000131F, fno, recv, rsize, 1);
     return 0;
 }
+}
+
+// Driving(), for other threads (the presenter), and quietly
+bool DrivingNow()
+{
+    const double at = g_drivenAt;
+    return at >= 0 && hal::FrameSeconds() < at + 8 / 59.94;
 }
 
 // the wheel's keyboard bindings in scripted runs (src/host/wheel.cpp)

@@ -73,6 +73,12 @@ public static class Paths
 public sealed class GameSettings
 {
     // The game's defaults (src/host/settings.h) when a key isn't in the file.
+    public string Profile { get; set; } = "enhanced";
+    public bool LookCamera { get; set; } = true;
+    public bool NativeLines { get; set; } = true;
+    public bool SharpTextures { get; set; }
+    public int Msaa { get; set; }
+    public double SceneLines { get; set; } = 1;
     public string Resolution { get; set; } = "1920x1080";
     public bool Fullscreen { get; set; }
     public bool Vsync { get; set; } = true;
@@ -99,6 +105,7 @@ public sealed class GameSettings
     public bool Hdr { get; set; }
     public double HdrPeak { get; set; }
     public double HdrHighlights { get; set; } = 4;
+    public double HdrPaperWhite { get; set; } = 250;
     /// <summary>Graphics, colour with tone mapping or HDR on (vibrance, wide_gamut; defaults: the GT7 look, Options.Gt7Look).</summary>
     public double Vibrance { get; set; } = 0.3;
     public double WideGamut { get; set; } = 0.6;
@@ -197,16 +204,50 @@ public sealed class GameSettings
     static string Axis(string v) => Options.WheelAxes.Contains(v) ? v : "";
     static string N(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
 
+    public static GameSettings ForProfile(string name) => name switch
+    {
+        "original" or "original_hd" => new()
+        {
+            Profile = name, NativeLines = name == "original_hd", RenderScale = name == "original" ? 1 : 0,
+            PhysicsHz = 60, Aspect = "4:3", CarDetail = "original",
+            SharpUi = false, Ultrawide = false, TexturePacks = false, Clarity = false, Deflicker = true,
+            ClearSound = false, TriggerEffects = false, LookCamera = false, ShowroomRotate = false, ChaseCamera = false
+        },
+        _ => new()
+    };
+
+    // Only these properties are replaced when applying a preset. Leave display
+    // mode, bindings, wheel, saves, disc, race rules and connectivity alone.
+    public static object ProfilePatch(string name)
+    {
+        var s = ForProfile(name);
+        return new
+        {
+            s.Profile, s.PhysicsHz, s.FrameInterpolation, s.Aspect, s.RenderScale, s.NativeLines, s.SceneLines,
+            s.Clarity, s.SharpTextures, s.Msaa, s.TexturePacks, s.CarDetail, s.Ultrawide, s.Deflicker,
+            s.Tonemap, s.Hdr, s.SsLighting, s.PaintCoat, s.RtShadows, s.SharpUi, s.UiUpscale,
+            s.ClearSound, s.TriggerEffects, s.ShowroomRotate, s.LookCamera, s.Gt3Camera, s.ChaseCamera
+        };
+    }
+
     /// <summary>gt4.ini, or another game's (Spec II's, beside gt4pc-specii.exe).</summary>
     public static GameSettings Load(string? file = null)
     {
-        var s = new GameSettings();
+        var entries = Read(file ?? Paths.SettingsFile);
+        var profile = entries.LastOrDefault(k => k.Key == "profile").Value;
+        int.TryParse(entries.LastOrDefault(k => k.Key == "settings_version").Value, out var version);
+        bool legacy = profile is not ("original" or "original_hd" or "enhanced") && version < 4 &&
+            (version > 0 || entries.Any(k => k.Key is not ("disc" or "memory_card" or "settings_version" or "profile")));
+        var s = ForProfile(profile ?? "enhanced");
         string w = "1920", h = "1080";
-        int version = 0;
-        foreach (var (k, v) in Read(file ?? Paths.SettingsFile))
+        foreach (var (k, v) in entries)
             switch (k)
             {
-                case "settings_version": version = int.TryParse(v, out var sv) ? sv : 0; break;
+                case "look_camera": s.LookCamera = Bool(v); break;
+                case "native_lines": s.NativeLines = Bool(v); break;
+                case "sharp_textures": s.SharpTextures = Bool(v); break;
+                case "msaa": s.Msaa = int.TryParse(v, out var samples) ? Math.Clamp(samples, 0, 8) : 0; break;
+                case "scene_lines": s.SceneLines = Num(v, 1, 2, 1); break;
                 case "width": w = v; break;
                 case "height": h = v; break;
                 case "fullscreen": s.Fullscreen = Bool(v); break;
@@ -229,6 +270,7 @@ public sealed class GameSettings
                 case "hdr": s.Hdr = Bool(v); break;
                 case "hdr_peak": s.HdrPeak = Num(v, 0, 10000, 0); break;
                 case "hdr_highlights": s.HdrHighlights = Num(v, 0, 20, 4); break;
+                case "hdr_paper_white": s.HdrPaperWhite = Num(v, 80, 1000, 250); break;
                 case "vibrance": s.Vibrance = Num(v, 0, 1, 0.3); break;
                 case "wide_gamut": s.WideGamut = Num(v, 0, 1, 0.6); break;
                 case "ss_lighting": s.SsLighting = Bool(v); break;
@@ -292,12 +334,12 @@ public sealed class GameSettings
             }
         // before settings_version 2 the defaults were 60 Hz physics with high frame rate races (written out
         // by the launcher): such a file takes the new defaults, 360 Hz and uncapped races (as the game does)
-        if (version < 2)
+        if (legacy && version < 2)
         {
             if (s.PhysicsHz == 60) s.PhysicsHz = 360;
             s.FrameInterpolation = false;
         }
-        if (version < 3) s.ClearSound = true; // before 3 the PS2's filter was the default, written out the same way
+        if (legacy && version < 3) s.ClearSound = true; // before 3 the PS2's filter was the default, written out the same way
         s.Resolution = $"{(int.TryParse(w, out var wi) ? Math.Max(320, wi) : 1920)}x{(int.TryParse(h, out var hi) ? Math.Max(240, hi) : 1080)}";
         return s;
     }
@@ -312,7 +354,13 @@ public sealed class GameSettings
         var disc = Disc.Contains('#') || Disc.Any(char.IsControl) ? null : Disc.Trim();
         var values = new List<(string Key, string Value)>
         {
-            ("settings_version", "3"),
+            ("settings_version", "4"),
+            ("profile", Profile is "original" or "original_hd" ? Profile : "enhanced"),
+            ("look_camera", B(LookCamera)),
+            ("native_lines", B(NativeLines)),
+            ("sharp_textures", B(SharpTextures)),
+            ("msaa", Math.Clamp(Msaa, 0, 8).ToString(CultureInfo.InvariantCulture)),
+            ("scene_lines", Math.Clamp(SceneLines, 1, 2).ToString(CultureInfo.InvariantCulture)),
             ("width", w.ToString(CultureInfo.InvariantCulture)),
             ("height", h.ToString(CultureInfo.InvariantCulture)),
             ("fullscreen", B(Fullscreen)),
@@ -333,6 +381,7 @@ public sealed class GameSettings
             ("hdr", B(Hdr)),
             ("hdr_peak", N(Math.Clamp(HdrPeak, 0, 10000))),
             ("hdr_highlights", N(Math.Clamp(HdrHighlights, 0, 20))),
+            ("hdr_paper_white", N(Math.Clamp(HdrPaperWhite, 80, 1000))),
             ("vibrance", N(Math.Clamp(Vibrance, 0, 1))),
             ("wide_gamut", N(Math.Clamp(WideGamut, 0, 1))),
             ("ss_lighting", B(SsLighting)),

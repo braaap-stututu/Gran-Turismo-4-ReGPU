@@ -57,6 +57,7 @@
 #include "host/events.h"
 #include "host/log.h"
 #include "host/audio.h"
+#include "host/automation.h"
 #include "host/presenter.h"
 #include "host/settings.h"
 #include "host/wheel.h"
@@ -1157,6 +1158,52 @@ LONG CALLBACK CrashHandler(EXCEPTION_POINTERS* info)
             DWORD(info->ExceptionRecord->ExceptionInformation[1]));
     Log("crash: eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX", c->Eax, c->Ebx, c->Ecx, c->Edx,
         c->Esi, c->Edi, c->Ebp, c->Esp);
+#if defined(_M_X64)
+    // (the lines above have the low halves only: the address in full, the module it is in, and the call chain by the
+    // unwind data, which drivers and system DLLs have too: a crash in a graphics driver otherwise named nothing)
+    {
+        const auto where = [](DWORD64 at, char* out, size_t cap) {
+            HMODULE mod = nullptr;
+            char path[MAX_PATH] = "";
+            if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCSTR>(at), &mod) && GetModuleFileNameA(mod, path, MAX_PATH))
+            {
+                const char* name = strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path;
+                snprintf(out, cap, "%s+%llX", name, (unsigned long long)(at - DWORD64(uintptr_t(mod))));
+            }
+            else
+                snprintf(out, cap, "%016llX", (unsigned long long)at);
+        };
+        char at[MAX_PATH + 32];
+        where(c->Rip, at, sizeof(at));
+        Log("crash: rip %016llX (%s), address %016llX", (unsigned long long)c->Rip, at,
+            (unsigned long long)(code == EXCEPTION_ACCESS_VIOLATION ? info->ExceptionRecord->ExceptionInformation[1] : 0));
+        Log("crash: rax %016llX rbx %016llX rcx %016llX rdx %016llX rsi %016llX rdi %016llX", (unsigned long long)c->Rax,
+            (unsigned long long)c->Rbx, (unsigned long long)c->Rcx, (unsigned long long)c->Rdx, (unsigned long long)c->Rsi, (unsigned long long)c->Rdi);
+        Log("crash: rbp %016llX rsp %016llX r8 %016llX r9 %016llX r10 %016llX r11 %016llX", (unsigned long long)c->Rbp,
+            (unsigned long long)c->Rsp, (unsigned long long)c->R8, (unsigned long long)c->R9, (unsigned long long)c->R10, (unsigned long long)c->R11);
+        CONTEXT u = *c;
+        for (int frame = 0; frame < 24 && u.Rip; frame++)
+        {
+            DWORD64 base = 0;
+            PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(u.Rip, &base, nullptr);
+            where(u.Rip, at, sizeof(at));
+            Log("crash: frame %2d %s", frame, at);
+            if (!fn) // (a leaf function: its return address is at rsp)
+            {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (!VirtualQuery(reinterpret_cast<void*>(u.Rsp), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT)
+                    break;
+                u.Rip = *reinterpret_cast<const DWORD64*>(u.Rsp), u.Rsp += 8;
+                continue;
+            }
+            void* data = nullptr;
+            DWORD64 frameAt = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, u.Rip, fn, &u, &data, &frameAt, nullptr);
+        }
+        LogFlush();
+    }
+#endif
     EventsDump();
     // the dumps below read through the registers and the stack and can fault again: keep these lines
     LogFlush();
@@ -1365,6 +1412,7 @@ int wmain(int argc, wchar_t** argv)
         GetSettings().clearSound = !strcmp(e, "clear"), Log("settings: sound filter %s (GT4_SOUND_FILTER)", GetSettings().clearSound ? "clear" : "ps2");
     if (const char* e = getenv("GT4_DEFLICKER"))
         GetSettings().deflicker = atoi(e) != 0, Log("settings: deflicker %d (GT4_DEFLICKER)", int(GetSettings().deflicker));
+    host::AutomationStart();
     for (int i = 1; i < argc; i++)
     {
         if (wcscmp(argv[i], L"--boot") == 0)

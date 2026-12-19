@@ -37,6 +37,7 @@
 #include <string>
 #include <vector>
 
+#include "host/automation.h"
 #include "host/log.h"
 #include "host/presenter.h"
 #include "host/settings.h"
@@ -635,6 +636,13 @@ extern "C" void GT4_GAME_ABI gt4_fov_distance(float* m, int kind, const float* p
 // view is worked out from the projection itself (its height over its width is the screen's).
 extern "C" void GT4_GAME_ABI gt4_chase_projection(float* p)
 {
+    struct NoteOnExit
+    {
+        const float* p;
+        ~NoteOnExit() { host::AutomationNoteCameraProj(p); }
+    } note{ p };
+    if (host::AutomationCameraProj(p))
+        return;
     const double fov = g_s.fovScale;
     if (fov <= 0 || (!g_active.load() && g_custom.load() < 0))
         return;

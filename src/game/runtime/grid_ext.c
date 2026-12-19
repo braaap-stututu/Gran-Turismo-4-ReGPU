@@ -100,6 +100,12 @@ void gt4_grid_reset(void)
     __builtin_memset(g_pool, 0, g_used);
 }
 
+void gt4_grid_snapshot_buf(void **ptr, unsigned *size)
+{
+    if (ptr) *ptr = g_pool;
+    if (size) *size = g_used;
+}
+
 int gt4_grid_hide(void *conductor)
 {
     int *count = (int *)((unsigned char *)conductor + 0xF8A0);

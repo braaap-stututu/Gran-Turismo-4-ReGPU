@@ -114,6 +114,10 @@
   <main class="page grid3" id="page-graphics" hidden>
     <section class="panel">
       <div class="panel-head"><h2>Display</h2></div>
+      <label class="field" data-tip="Applies graphics, physics, camera, controller effects and sound settings. Original uses 1× sampling. Original HD uses the window resolution. Enhanced uses widescreen and 360 Hz physics.">
+        <span>Game preset</span>
+        <select id="profile"></select>
+      </label>
       <label class="field" data-tip="The window's size. Your display's own modes from 1280x720 up. Fullscreen always uses the display's own size.">
         <span>Resolution</span>
         <select id="resolution"></select>
@@ -201,9 +205,13 @@
         <div><div class="toggle-title">GT7 colour look</div><div class="toggle-sub" id="gt7look-v"></div></div>
         <button class="ghost small" id="gt7look">Apply</button>
       </div>
-      <label class="field range-field hdr-only" data-tip="How bright the brightest parts of the picture become, in multiples of the picture's white (paper white, 250 nits). Higher: brighter skies and lights; 0: no highlights, the picture as SDR.">
+      <label class="field range-field hdr-only" data-tip="How bright the brightest parts of the picture become, in multiples of the picture's white (HDR paper white). Higher: brighter skies and lights; 0: no highlights, the picture as SDR. Kept below what your display's peak can show, so they roll off instead of clipping.">
         <span>HDR highlights <b id="hdrHighlights-v"></b></span>
         <input type="range" id="hdrHighlights" min="0" max="10" step="0.5">
+      </label>
+      <label class="field range-field hdr-only" data-tip="How bright the picture's white is in HDR (everything below the highlights scales with it). 250 nits is GT7's paper white; 203 is the usual HDR reference white. Lower it if the picture looks too bright next to your desktop.">
+        <span>HDR paper white <b id="hdrPaperWhite-v"></b></span>
+        <input type="range" id="hdrPaperWhite" min="100" max="400" step="10">
       </label>
       <label class="field hdr-only" data-tip="Your display's peak brightness. Auto uses what Windows reports for it (Windows HDR Calibration sets that). Set it to your display's real peak if highlights look clipped or dim.">
         <span>HDR peak brightness</span>
@@ -460,6 +468,10 @@
         <div class="toggle-row" data-tip="For a DualSense: the brake trigger stiffens with speed and throbs as the ABS works, and the throttle trigger buzzes as the driven wheels slip. Set the brake and the throttle to L2 and R2 in GT4's own controller options to feel it. GT4's Vibration option turns this off too. Not in Spec II yet.">
           <div><div class="toggle-title">Trigger effects</div><div class="toggle-sub">A DualSense's brake and throttle, in races</div></div>
           <button class="switch" id="triggerEffects" role="switch"></button>
+        </div>
+        <div class="toggle-row" data-tip="Switch off to use GT4's right-stick throttle and brake controls.">
+          <div><div class="toggle-title">Look around</div><div class="toggle-sub">Use the right stick for the race camera</div></div>
+          <button class="switch" id="lookCamera" role="switch"></button>
         </div>
         <div class="toggle-row" data-tip="Push the right stick left or right to turn the car on show in the dealerships, your garage and Arcade's car selection. Click the stick to zoom in, and again to zoom out. Two seconds after you let go, the car starts turning by itself again. Off: the car only turns by itself, as on the PS2. Takes effect the next time the game starts; in GT4 you can also switch it on the game's own Options screen (ReGPU, Enhancements). Not in Spec II yet.">
           <div><div class="toggle-title">Turn showroom cars</div><div class="toggle-sub">With the right stick; click it to zoom</div></div>

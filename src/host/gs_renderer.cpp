@@ -10,6 +10,7 @@
 #include "hal/game_abi.h"
 #include <set>
 #include <string>
+#include "host/automation.h"
 #include "gs_renderer.h"
 #include "hal/kernel.h"
 
@@ -55,6 +56,7 @@
 #include "presenter.h"
 #include "settings.h"
 #include "shader_compiler.h"
+#include "renderer/lifetime.h"
 #include "ui_font.h"
 
 using Microsoft::WRL::ComPtr;
@@ -67,7 +69,8 @@ constexpr UINT kRtvs = 1024, kDsvs = 256; // render target and Z buffer views (t
 constexpr UINT kTargetW = 1024, kTargetH = 1024; // GS pixels covered by a frame buffer target
 constexpr UINT kMaxVertices = 1 << 20;
 constexpr UINT kFrames = 5; // (pictures recorded and on the GPU at once: three were one triple screen set)
-constexpr UINT kSrvs = 4096; // shader-visible descriptors: targets and cached textures
+constexpr UINT kSrvs = 4096; // normal descriptor budget for targets and cached textures
+constexpr UINT kSrvCapacity = kSrvs * 2; // burst space for frames whose views cannot retire yet
 constexpr UINT kConsts = 52; // the shader's cbuffer C, in 32-bit values
 constexpr UINT kUpRtvs = 16;  // UpscaledFor's render target views
 
@@ -81,979 +84,9 @@ struct Vertex
 };
 static_assert(sizeof(Vertex) == 13 * 4 && offsetof(Vertex, r) == 16 && offsetof(Vertex, u) == 32 && offsetof(Vertex, fog) == 48); // (PrimVertices stores it in 16-byte parts)
 
-const char* kShader = R"(
-cbuffer C : register(b0) { float2 scale; float2 pad; float4 mode; float4 m0; float4 m1; float4 m2; float4 m3; float4 m4; float4 m5; float4 m6; float4 m7; float4 m8; float4 m9; float4 m10; };
-// m8, m9: a car paint reflection drawn as a clear coat (PaintCoat): m8 x its strength (0: GT4's), y depthK (the view
-// distance w = y / depth), zw the camera's fx, fy; m9 xy its ox, oy, zw the world's picture in GS pixels (sslight.h);
-// m10 xyz the sun's direction in the view, w 1 when there is one (its glint on the coat)
-Texture2D tex : register(t0);
-Texture2D pal : register(t1);
-Texture2D abi : register(t2); // the alpha bytes (0..255) of the index target, or of a target read as a texture (m6.z 2)
-Texture2D abc : register(t3);
-Texture2D dstc : register(t4); // TEST.DATE: the target as it was before the draw (its alpha bit 7)
-SamplerState samp : register(s0);
-SamplerState sampA : register(s2); // SHARP: anisotropic over the mipmaps, repeating
-SamplerState sampW : register(s3); // and bilinear, repeating
-SamplerState sampL : register(s1); // linear, clamped: targets read at their own resolution, the picture to the window
-SamplerState packRR : register(s4); // a texture pack's pictures (Packed): repeat or clamp along U and V
-SamplerState packCC : register(s5);
-SamplerState packRC : register(s6);
-SamplerState packCR : register(s7);
-// m7: x clarity (settings.h: target reads keep every sample, not one per GS pixel), y the run's sprites cover
-// whole target pixels (GS pixel i at [i, i+1) * m3.xy: the 8-bit index passes), z FOGCOL (24 bits), w the
-// shader's own blend (BlendFloors): 1 + ALPHA's low byte | PSMCT24 << 8 | FIX << 9, 0 for none
-// PLAIN (PsoFast): a draw that is none of the special kinds, known when the shader is compiled; FILTERED, its texture
-// always read bilinear; REPEATED, with CLAMP at repeat on both axes: the same arithmetic without the rest
-#ifdef PLAIN
-#define IS_MEM false
-#ifdef TARGET // (a render target for its texture)
-#define IS_TARGET true
-#else
-#define IS_TARGET false
-#endif
-#define IS_UPSCALED false
-#ifdef DATED // (with TEST.DATE)
-#define IS_DATE true
-#else
-#define IS_DATE false
-#endif
-#ifdef GLARE // (FoldDarken's pass)
-#define OWN_BLEND true
-#else
-#define OWN_BLEND false
-#endif
-#define IS_COAT false
-#ifdef CURVED // (and the picture's colour curves applied: FoldCurves)
-#define IS_CURVED true
-#else
-#define IS_CURVED false
-#endif
-#else
-#define IS_MEM (m0.x > 0.5)
-#define IS_TARGET (m6.z > 0.5)
-#define IS_UPSCALED (m6.x > 1.5 && m0.x < 0.5)
-#define IS_DATE (m6.w > 0.5)
-#define OWN_BLEND (m7.w > 0.5)
-#define IS_CURVED (m0.y > 1.5 && m0.x < 0.5)
-#define IS_COAT (m8.x > 0.0 || (m8.x < 0.0 && i.p.x / m3.x < m9.z * 0.5))
-#endif
-static uint g_page;     // pages (2048 words) on from the target's address: the tile this sprite is of (BatchTiles)
-static int2 g_sub;      // this sample's place inside its GS pixel (clarity: read the same place of a target)
-static float2 g_cut; // a sprite drawn with room round it (VertexRun::room): its first and last U and V, packed
-static float2 g_dx, g_dy; // the UVs' derivatives (clarity: a target read's footprint)
-// GS local memory addressing (src/hal/gs_mem.h): 32-bit blocks and columns, 8-bit columns
-static const uint kB32[32] = { 0, 1, 4, 5, 16, 17, 20, 21, 2, 3, 6, 7, 18, 19, 22, 23, 8, 9, 12, 13, 24, 25, 28, 29, 10, 11, 14, 15, 26, 27, 30, 31 };
-static const uint kInvB32[32] = { 0, 1, 8, 9, 2, 3, 10, 11, 16, 17, 24, 25, 18, 19, 26, 27, 4, 5, 12, 13, 6, 7, 14, 15, 20, 21, 28, 29, 22, 23, 30, 31 };
-static const uint kC32[64] = { 0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15, 16, 17, 20, 21, 24, 25, 28, 29, 18, 19, 22, 23, 26, 27, 30, 31, 32, 33, 36, 37, 40, 41, 44, 45, 34, 35, 38, 39, 42, 43, 46, 47, 48, 49, 52, 53, 56, 57, 60, 61, 50, 51, 54, 55, 58, 59, 62, 63 };
-static const uint kInvC32[64] = { 0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15, 16, 17, 24, 25, 18, 19, 26, 27, 20, 21, 28, 29, 22, 23, 30, 31, 32, 33, 40, 41, 34, 35, 42, 43, 36, 37, 44, 45, 38, 39, 46, 47, 48, 49, 56, 57, 50, 51, 58, 59, 52, 53, 60, 61, 54, 55, 62, 63 };
-static const uint kC8[256] = { 0, 4, 16, 20, 32, 36, 48, 52, 2, 6, 18, 22, 34, 38, 50, 54, 8, 12, 24, 28, 40, 44, 56, 60, 10, 14, 26, 30, 42, 46, 58, 62, 33, 37, 49, 53, 1, 5, 17, 21, 35, 39, 51, 55, 3, 7, 19, 23, 41, 45, 57, 61, 9, 13, 25, 29, 43, 47, 59, 63, 11, 15, 27, 31, 96, 100, 112, 116, 64, 68, 80, 84, 98, 102, 114, 118, 66, 70, 82, 86, 104, 108, 120, 124, 72, 76, 88, 92, 106, 110, 122, 126, 74, 78, 90, 94, 65, 69, 81, 85, 97, 101, 113, 117, 67, 71, 83, 87, 99, 103, 115, 119, 73, 77, 89, 93, 105, 109, 121, 125, 75, 79, 91, 95, 107, 111, 123, 127, 128, 132, 144, 148, 160, 164, 176, 180, 130, 134, 146, 150, 162, 166, 178, 182, 136, 140, 152, 156, 168, 172, 184, 188, 138, 142, 154, 158, 170, 174, 186, 190, 161, 165, 177, 181, 129, 133, 145, 149, 163, 167, 179, 183, 131, 135, 147, 151, 169, 173, 185, 189, 137, 141, 153, 157, 171, 175, 187, 191, 139, 143, 155, 159, 224, 228, 240, 244, 192, 196, 208, 212, 226, 230, 242, 246, 194, 198, 210, 214, 232, 236, 248, 252, 200, 204, 216, 220, 234, 238, 250, 254, 202, 206, 218, 222, 193, 197, 209, 213, 225, 229, 241, 245, 195, 199, 211, 215, 227, 231, 243, 247, 201, 205, 217, 221, 233, 237, 249, 253, 203, 207, 219, 223, 235, 239, 251, 255 };
-// A word of a 32-bit target (relative to its FBP, FBW pages a row) to its GS pixel
-uint2 WordPixel(uint w, uint fbw) {
-    fbw = max(fbw, 1u);
-    uint page = w >> 11, r = w & 2047, b = kInvB32[r >> 6], c = kInvC32[r & 63];
-    return uint2((page % fbw) * 64 + (b & 7) * 8 + (c & 7), (page / fbw) * 32 + (b >> 3) * 8 + (c >> 3));
-}
-// CLAMP for one axis: 0 REPEAT, 1 CLAMP, 2 REGION_CLAMP (min, max), 3 REGION_REPEAT (mask, fix)
-uint GsWrap(int t, uint size, uint mode, uint a, uint b) {
-    if (mode == 0) return uint(t) & (size - 1);
-    if (mode == 1) return uint(clamp(t, 0, int(size) - 1));
-    if (mode == 2) return uint(clamp(t, int(a), int(b)));
-    return (uint(t) & a) | b;
-}
-// m0: on, indices from the target (t0) else raw indices (t0), CLUT from the target (t1) else colours (t1), TEX1.L
-// m1: TW, TH, TBW, the index target's FBW; m2: TBP and CBP as words into their targets, the CLUT target's FBW,
-// PSMT8H (the indices are the alpha bytes of 32-bit words, t2)
-// m3: target samples per GS pixel (x, y), CLAMP.WMS | WMT << 2, the field's line offset (dy); m4: CLAMP MINU, MAXU, MINV, MAXV
-// a GS pixel of a target: its first sample, or with clarity the sample at this one's own place in it
-int3 SubLoad(uint2 p) { return int3(int2(p * uint2(m3.xy)) + (m7.x > 0.5 ? g_sub : int2(0, 0)), 0); }
-float4 MemTexel(uint x, uint y) {
-    uint idx;
-    if (m0.y > 0.5 && m2.w > 0.5) {
-        uint tbw = max(uint(m1.z), 1u);
-        uint w = uint(m2.x) + ((y >> 5) * tbw + (x >> 6)) * 2048 + kB32[((y >> 3) & 3) * 8 + ((x >> 3) & 7)] * 64 + kC32[(y & 7) * 8 + (x & 7)];
-        uint2 p = WordPixel(w, uint(m1.w));
-        idx = min(uint(abi.Load(SubLoad(p)).r * 255.0 + 0.5), 255u);
-    } else if (m0.y > 0.5) {
-        uint tbw = uint(m1.z), ppr = tbw >= 2 ? tbw / 2 : 1;
-        uint a = (uint(m2.x) + g_page * 2048) * 4 + (((y >> 6) * ppr + (x >> 7)) * 2048 + kB32[((y >> 4) & 3) * 8 + ((x >> 4) & 7)] * 64) * 4 + kC8[(y & 15) * 16 + (x & 15)];
-        uint2 p = WordPixel(a >> 2, uint(m1.w));
-        float4 c = tex.Load(SubLoad(p));
-        uint lane = a & 3;
-        float v = lane == 0 ? c.r * 255.0 : lane == 1 ? c.g * 255.0 : lane == 2 ? c.b * 255.0 : abi.Load(SubLoad(p)).r * 255.0;
-        idx = min(uint(v + 0.5), 255u);
-    } else
-        idx = min(uint(tex.Load(int3(x, y, 0)).r * 255.0 + 0.5), 255u);
-    if (m0.z > 0.5) { // CSM1: entry i at (j & 15, j >> 4) of a 16x16 32-bit block group, bits 3 and 4 of i swapped
-        uint j = (idx & 0xE7) | ((idx & 8) << 1) | ((idx & 16) >> 1), cx = j & 15, cy = j >> 4;
-        uint2 p = WordPixel(uint(m2.y) + (m0.y > 0.5 ? 0u : g_page * 2048) + kB32[((cy >> 3) & 3) * 8 + ((cx >> 3) & 7)] * 64 + kC32[(cy & 7) * 8 + (cx & 7)], uint(m2.z));
-        int3 l = SubLoad(p);
-        return float4(pal.Load(l).rgb, abc.Load(l).r * (255.0 / 128.0)); // alpha 0x80 = 1.0, up to 0xFF
-    }
-    float4 e = pal.Load(int3(idx, 0, 0)); // the colours as they are (hal::MemTexture): alpha 0x80 = 1.0 here
-    return float4(e.rgb, e.a * (255.0 / 128.0));
-}
-// One texel of the texture at integer texel coordinates, CLAMP (m3.z, m4) applied
-float4 Texel(int2 tc) {
-    uint tw = uint(m1.x), th = uint(m1.y);
-#ifdef REPEATED
-    return tex.Load(int3(uint(tc.x) & (tw - 1), uint(tc.y) & (th - 1), 0));
-#else
-    uint x = GsWrap(tc.x, tw, uint(m3.z) & 3, uint(m4.x), uint(m4.y)), y = GsWrap(tc.y, th, uint(m3.z) >> 2, uint(m4.z), uint(m4.w));
-#ifdef PLAIN
-    return tex.Load(int3(x, y, 0));
-#else
-    return m0.x > 0.5 ? MemTexel(x, y) : tex.Load(int3(x, y, 0));
-#endif
-#endif
-}
-// One GS texel of a render target bound whole: CLAMP within TW x TH, read at the GS pixel's first
-// target sample (m3.xy target samples per GS pixel)
-// A target texel's alpha from its alpha bytes (abi, m6.z 2) where the target holds 1.0 (0x80 and up):
-// the target keeps 1.0 at most, the GS the byte (up to 0xFF, 2.0). A byte under 0x80 there (alpha
-// bytes not kept by some path) leaves 1.0.
-float4 FbAlpha(float4 t, float ab) {
-    if (m6.z > 1.5 && t.a > 254.5 / 255.0) t.a = max(ab * (255.0 / 128.0), 1.0);
-    return t;
-}
-float4 FbTexel(int2 tc) {
-    uint x = GsWrap(tc.x, uint(m1.x), uint(m3.z) & 3, uint(m4.x), uint(m4.y)), y = GsWrap(tc.y, uint(m1.y), uint(m3.z) >> 2, uint(m4.z), uint(m4.w));
-    uint tw, th; // (its own samples a GS pixel: a target drawn with fewer lines, SceneSy)
-    tex.GetDimensions(tw, th);
-    const int3 at = int3(int(float(x) * float(tw) / m6.x + 0.01), int(float(y) * float(th) / m6.y + 0.01), 0);
-    return FbAlpha(tex.Load(at), m6.z > 1.5 ? abi.Load(at).r : 0.0);
-}
-// A texel of a UI texture drawn s times larger (UpscaledFor; m6.x): tc in its texels, CLAMP applied
-// to the GS texel it lies in (clamps hold to the GS texels' outer edges, repeats keep the place within one).
-uint WrapHi(int t, uint size, uint mode, uint a, uint b, uint s) {
-    if (mode == 1) return uint(clamp(t, 0, int(size * s) - 1));
-    if (mode == 2) return uint(clamp(t, int(a * s), int(b * s + s) - 1));
-    int g = t >= 0 ? t / int(s) : -((-t + int(s) - 1) / int(s));
-    return GsWrap(g, size, mode, a, b) * s + uint(t - g * int(s));
-}
-// A region clamp's (part of an atlas) edge texels come from the texture as decoded (t1): the upscale filter
-// reached past them into art the draw never shows (the grey row under a car maker's logo)
-float4 TexelHi(int2 tc, uint s) {
-    const uint wms = uint(m3.z) & 3, wmt = uint(m3.z) >> 2;
-    uint x = WrapHi(tc.x, uint(m1.x), wms, uint(m4.x), uint(m4.y), s), y = WrapHi(tc.y, uint(m1.y), wmt, uint(m4.z), uint(m4.w), s);
-    const uint gx = x / s, gy = y / s;
-    if ((wms == 2 && (gx <= uint(m4.x) || gx >= uint(m4.y))) || (wmt == 2 && (gy <= uint(m4.z) || gy >= uint(m4.w))))
-        return pal.Load(int3(gx, gy, 0));
-    return tex.Load(int3(x, y, 0));
-}
-)"
-R"(// One step of the GS's bilinear filter, on bytes: a + ((b - a) * w >> 4), w in 1/16ths (colours;
-// alpha, kept in its own scale, mixes as before)
-float4 Lerp16(float4 a, float4 b, float w) {
-    const float3 A = floor(a.rgb * 255.0 + 0.5), B = floor(b.rgb * 255.0 + 0.5);
-    precise float alpha = a.a + (b.a - a.a) * w;
-    return float4((A + floor((B - A) * w)) / 255.0, alpha);
-}
-// The GS's texture filter (TEX1, m5: MMAG linear, MMIN linear, LCM, K; m0.w: L): LOD from Q
-// (LCM 0) or K alone (LCM 1); LOD <= 0 magnifies (MMAG), else minifies (MMIN). Bilinear takes
-// the four texels around uv - half a texel, weighted in the 1/16ths UVs carry.
-// A texture pack's picture (m6.z -1) in the texture's place, or in that of the part CLAMP cuts out of it
-// (m6.x: 1 along U, 2 along V): filtered with its own smaller levels, the GS's point sampling or no. Its alpha
-// is the GS's (0x80 = 1.0), here as the decoded textures have it.
-float4 Packed(float2 uv) {
-    const uint wms = uint(m3.z) & 3, wmt = uint(m3.z) >> 2, cut = uint(m6.x);
-    const float2 size = m1.xy;
-    float2 at = uv * size, lo = 0, part = size;
-    if (wms == 1) at.x = clamp(at.x, 0.0, size.x);
-    if (wms == 2) at.x = clamp(at.x, m4.x, min(m4.y + 1.0, size.x));
-    if (wmt == 1) at.y = clamp(at.y, 0.0, size.y);
-    if (wmt == 2) at.y = clamp(at.y, m4.z, min(m4.w + 1.0, size.y));
-    if (cut & 1) lo.x = m4.x, part.x = m4.y + 1.0 - m4.x;
-    if (cut & 2) lo.y = m4.z, part.y = m4.w + 1.0 - m4.z;
-    at = (at - lo) / part;
-    const float2 dx = g_dx * size / part, dy = g_dy * size / part;
-    float4 t;
-    if (wms == 0) {
-        if (wmt == 0) t = tex.SampleGrad(packRR, at, dx, dy); else t = tex.SampleGrad(packRC, at, dx, dy);
-    } else {
-        if (wmt == 0) t = tex.SampleGrad(packCR, at, dx, dy); else t = tex.SampleGrad(packCC, at, dx, dy);
-    }
-    t.a = min(t.a * (255.0 / 128.0), 1.0);
-    return t;
-}
-float4 Sampled(float2 uv, float q) {
-#ifdef FILTERED
-    const bool bilinear = true;
-#else
-    if (m6.z < -0.5) return Packed(uv);
-    float lod = m5.z > 0.5 ? m5.w : log2(1.0 / max(abs(q), 1e-30)) * exp2(m0.w) + m5.w;
-    bool bilinear = lod <= 0.0 ? m5.x > 0.5 : m5.y > 0.5;
-#endif
-    if (IS_TARGET) { // a render target bound whole (m6.xy: its GS size, the UVs' unit)
-        if (!bilinear) // at the target's own scale: an upscaled copy keeps its detail
-            return FbAlpha(tex.Sample(samp, uv), m6.z > 1.5 ? abi.Sample(samp, uv).r : 0.0);
-        if (m7.x > 0.5) { // clarity: filtered at the target's own resolution, over the sample's footprint
-            uint tw, th;
-            tex.GetDimensions(tw, th);
-            const float2 dim = float2(tw, th), per = dim / m6.xy;
-            float2 d = clamp(float2(abs(g_dx.x) + abs(g_dy.x), abs(g_dx.y) + abs(g_dy.y)) * dim, 1.0, 4.0);
-            int2 n = int2(ceil(d - 0.01));
-            // CLAMP keeps the taps inside TW x TH (1) or MINU..MAXU, MINV..MAXV (2), not the whole
-            // target: Motegi's sun glare reads a 64 x 64 corner of a wider target at u 64.5, and the
-            // texels past it darkened the screen's right edge
-            float2 lo = 0, hi = m6.xy;
-            const uint wms = uint(m3.z) & 3, wmt = uint(m3.z) >> 2;
-            if (wms == 1) hi.x = min(hi.x, m1.x);
-            if (wms == 2) lo.x = m4.x, hi.x = min(hi.x, m4.y + 1.0);
-            if (wmt == 1) hi.y = min(hi.y, m1.y);
-            if (wmt == 2) lo.y = m4.z, hi.y = min(hi.y, m4.w + 1.0);
-            lo = ceil(lo * per - 0.01) + 0.5, hi = max(floor(hi * per + 0.01) - 0.5, lo); // (whole samples inside)
-            float4 acc = 0;
-            for (int ty = 0; ty < n.y; ty++)
-                for (int tx = 0; tx < n.x; tx++)
-                {
-                    const float2 at = clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / dim;
-                    acc += FbAlpha(tex.SampleLevel(sampL, at, 0), m6.z > 1.5 ? abi.SampleLevel(sampL, at, 0).r : 0.0);
-                }
-            return acc / float(n.x * n.y);
-        }
-        float2 f = uv * m6.xy - 0.5;
-        float2 i0 = floor(f + 1.0 / 64.0);
-        float2 w = floor((f - i0) * 16.0 + 1.0 / 64.0) / 16.0;
-        int2 a = int2(i0);
-        return Lerp16(Lerp16(FbTexel(a), FbTexel(a + int2(1, 0)), w.x), Lerp16(FbTexel(a + int2(0, 1)), FbTexel(a + int2(1, 1)), w.x), w.y);
-    }
-    float2 size = m1.xy;
-#ifndef PLAIN
-    if (frac(m6.x) > 0.1 && m0.x < 0.5) { // a race HUD picture redrawn m6.x times larger (hud_art.h): averaged over the pixel, MMAG or no
-        const float2 up = float2(floor(m6.x), m6.y), dim = size * up;
-        float2 whole; // (a tall picture has no rows past the part drawn)
-        tex.GetDimensions(whole.x, whole.y);
-        const float2 d = clamp((abs(g_dx) + abs(g_dy)) * dim, 1.0, 12.0);
-        const int2 n = int2(ceil(d * 0.5 + 0.5)); // (a bilinear tap takes in two texels)
-        float2 lo = m4.xz, hi = m4.yw + 1.0; // (always a region clamp)
-        if (frac(m6.x) > 0.6) { // never past the sprite's own part: the next numeral begins there
-            const uint2 cut = uint2(g_cut + 0.5);
-            lo = max(lo, float2(cut & 2047) * 0.5 - 1.0), hi = min(hi, float2(cut >> 11) * 0.5 - 1.0);
-        }
-        lo = lo * up + 0.5, hi = hi * up - 0.5;
-        const bool live = frac(m6.x) > 0.4 && frac(m6.x) < 0.6; // its colours are in t1: hud_art.h
-        float2 lanes = 1;
-        if (live)
-            pal.GetDimensions(lanes.x, lanes.y);
-        float4 acc = 0;
-        float3 clear = 0; // (the tyres go into a picture of the game's own first, smoothed on the screen: a clear texel's colour counts)
-        for (int ty = 0; ty < n.y; ty++)
-            for (int tx = 0; tx < n.x; tx++) {
-                float4 c = tex.SampleLevel(sampL, clamp(uv * dim + ((float2(tx, ty) + 0.5) / float2(n) - 0.5) * d, lo, hi) / whole, 0);
-                if (live)
-                    c.rgb = pal.SampleLevel(sampL, (float2(c.g * 40.0, c.b * (255.0 / 32.0)) + 0.5) / lanes, 0).rgb * c.r;
-                acc += float4(c.rgb * c.a, c.a), clear += c.rgb;
-            }
-        return acc.a > 0.0 ? float4(acc.rgb / acc.a, acc.a / float(n.x * n.y)) : float4(clear / float(n.x * n.y), 0.0);
-    }
-#endif
-    if (IS_UPSCALED) { // a UI texture drawn m6.x times larger: the same UVs and filter, its finer texels
-        const uint s = uint(m6.x);
-        float2 hs = size * float(s);
-        if (!bilinear)
-            return TexelHi(int2(floor(uv * hs + 1.0 / 64.0)), s);
-        float2 fh = uv * hs - 0.5, ih = floor(fh), wh = fh - ih;
-        int2 b = int2(ih);
-        return lerp(lerp(TexelHi(b, s), TexelHi(b + int2(1, 0), s), wh.x), lerp(TexelHi(b + int2(0, 1), s), TexelHi(b + int2(1, 1), s), wh.x), wh.y);
-    }
-#ifdef SHARP
-    // (sharp_textures) the same texels through the GPU's own filter: mipmaps (MipLevels), 16x anisotropic. Up close,
-    // where a texel covers several pixels, Catmull-Rom instead of bilinear: crisper, no blur between texels
-    const float2 gx = ddx(uv), gy = ddy(uv);
-#ifndef REPEATED
-    const uint wms = uint(m3.z) & 3u, wmt = uint(m3.z) >> 2; // (1: the whole texture, 2: MIN to MAX)
-    const float2 lo = float2(wms == 0u ? -1e9 : wms == 2u ? m4.x + 0.5 : 0.5, wmt == 0u ? -1e9 : wmt == 2u ? m4.z + 0.5 : 0.5) / size;
-    const float2 hi = float2(wms == 0u ? 1e9 : wms == 2u ? m4.y + 0.5 : size.x - 0.5, wmt == 0u ? 1e9 : wmt == 2u ? m4.w + 0.5 : size.y - 0.5) / size;
-    uv = clamp(uv, lo, hi);
-#else
-    const float2 lo = -1e9, hi = 1e9;
-#endif
-    const float texels = max(dot(gx * size, gx * size), dot(gy * size, gy * size)); // across a pixel, squared
-    if (texels > 0.5)
-        return tex.SampleGrad(sampA, uv, gx, gy);
-    const float2 at = uv * size, c = floor(at - 0.5) + 0.5, f = at - c;
-    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
-    const float2 w12 = w1 + w2, p0 = max((c - 1.0) / size, lo), p3 = min((c + 2.0) / size, hi), p12 = clamp((c + w2 / w12) / size, lo, hi);
-    float4 s = tex.SampleLevel(sampW, float2(p12.x, p0.y), 0) * w12.x * w0.y + tex.SampleLevel(sampW, float2(p0.x, p12.y), 0) * w0.x * w12.y +
-               tex.SampleLevel(sampW, p12, 0) * w12.x * w12.y + tex.SampleLevel(sampW, float2(p3.x, p12.y), 0) * w3.x * w12.y +
-               tex.SampleLevel(sampW, float2(p12.x, p3.y), 0) * w12.x * w3.y;
-    s = saturate(s / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y));
-    return lerp(s, tex.SampleGrad(sampA, uv, gx, gy), smoothstep(0.25, 0.5, texels));
-#else
-    if (!bilinear)
-        return Texel(int2(floor(uv * size + 1.0 / 64.0))); // GS UVs are exact fixed point: a texel edge must not round down
-    // (precise: no fused multiply-adds, which the driver picks shader by shader: PLAIN's texels and weights are ps's)
-    precise float2 f = uv * size - 0.5;
-    precise float2 i0 = floor(f + 1.0 / 64.0);
-    precise float2 w = floor((f - i0) * 16.0 + 1.0 / 64.0) / 16.0;
-    int2 a = int2(i0);
-    return Lerp16(Lerp16(Texel(a), Texel(a + int2(1, 0)), w.x), Lerp16(Texel(a + int2(0, 1)), Texel(a + int2(1, 1)), w.x), w.y);
-#endif
-}
-)" R"(
-struct V { float4 p : POSITION; float4 c : COLOR; float4 t : TEXCOORD; float f : FOG; };
-struct P { float4 p : SV_Position; float4 c : COLOR; float4 t : TEXCOORD; noperspective float f : FOG;
-#ifdef LIVERY
-    float4 mp : TEXCOORD1; // a car body's point from its box's middle (metres), w 1: the livery's decals go on it (livery.h)
-    float4 mn : TEXCOORD2; // the surface's direction, model space; w how lit it is against its first light's full (the livery's colours lit so), -1 not known
-    nointerpolation float4 k0 : TEXCOORD3; // half the box's size (metres), w the livery's number
-    nointerpolation float4 k1 : TEXCOORD4; // sk[25] and sk[26]: the eye's place, the light's direction
-    nointerpolation float4 k2 : TEXCOORD5;
-#endif
-};
-P vs(V i) { P o; o.p = float4(i.p.x * scale.x - 1.0, 1.0 - i.p.y * scale.y, i.p.z, 1.0); o.c = i.c; o.t = i.t; o.f = i.f; return o; }
-struct PO { float4 c : SV_Target0; float a : SV_Target1; };
-)" R"(
-#ifdef NATIVE
-// GT4's shapes (src/native, docs/NATIVE-RENDERER.md): the mesh from the ring, the constants baked for this
-// picture (BakeShape): 0..3 model to clip space, 4 fog (scale, offset, w's limit) and the mix of two shapes, 5 the texture's size in
-// its target, the mesh's place in the ring, the flags, 6 the VU's own clip z, 7.. the lighting block
-ByteAddressBuffer meshes : register(t8);
-#ifdef MERGED
-// (GT4_SHAPE_MERGE: many shapes in one draw, each index carrying its shape's number in its top 16 bits: the constants
-// read from the picture's buffer of them)
-ByteAddressBuffer shapeK : register(t9);
-static float4 sk[25];
-#else
-// (the livery's, handed on to its pixel shader as they are (a root parameter more cost every shape 3 %): 23, 24 a car body's box and livery (livery.h), 25 the eye's place from
-// the box's middle (metres), w 1: the vertices have normals; 26 towards the main light, w 1: known)
-cbuffer S2 : register(b2) { float4 sk[27]; };
-#endif
-#define SH_OUT(n) out float n
-#define SH_K(i, j) sk[(i) < 4 ? (i) : (i) - 1][j]
-#define SH_F(b) asfloat(b)
-#define SH_I(b) float(asint(b))
-#define SH_BITS(f) asuint(f)
-#define SH_IBITS(f) asuint(int(f))
-)"
-#include "shape_math_text.h"
-R"(
-struct NV { P v; float2 cd : SV_ClipDistance0; };
-#ifdef LIVERY
-// (LIVERY: a car body's shapes with a livery on it alone, kLiveryBit; carried by every shape of the picture it took a
-// fifth of the frame rate, whether a car had a livery or not)
-// The livery (livery.h): its table at the end of the mesh ring, then a 2048 x 2048 RGBA atlas
-static const uint kLivery = 64u << 20;
-float4 LiveryPaintTexel(uint at, int2 p) {
-    const uint v = meshes.Load(at + (uint(p.y) * 512u + uint(p.x)) * 4u);
-    return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
-}
-float4 LiveryTexel(int2 at) {
-    const uint v = meshes.Load(kLivery + 4096u + (uint(at.y) * 2048u + uint(at.x)) * 4u);
-    return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
-}
-// Metallic paint (how much of it: 0 solid, 1 heavy flake): aluminium flakes lying about flat in the colour. They throw the
-// light back the way they face: bright where the surface looks at you or halfway to the light, dark towards its edges,
-// and each flake, a little tilted, flashes by itself. Set by ps for the pixel: the surface's, the eye's and the light's
-// directions and the point (metres), all in the car's own space
-static float3 g_mN, g_mV, g_mL, g_mP;
-static float g_mPixel;
-float3 LiveryHash(int3 c) {
-    uint3 h = uint3(c) * uint3(73856093u, 19349663u, 83492791u);
-    uint n = h.x ^ h.y ^ h.z;
-    n = (n ^ (n >> 13)) * 1274126177u; const uint a = n ^ (n >> 16);
-    n = a * 2246822519u; const uint b = n ^ (n >> 15);
-    n = b * 3266489917u; const uint d = n ^ (n >> 14);
-    return float3(a & 65535u, b & 65535u, d & 65535u) / 65535.0;
-}
-float LiveryFlakes(float3 H, float size) {
-    const float3 at = g_mP / size;
-    const int3 cell = int3(floor(at));
-    const float3 r = LiveryHash(cell), r2 = LiveryHash(cell + 7919);
-    const float3 n = normalize(g_mN + (r - 0.5) * 1.1);
-    // (a flake in its cell, off its middle, round)
-    const float spot = 1.0 - smoothstep(0.3, 0.62, length(frac(at) - 0.5 - (r2 - 0.5) * 0.3));
-    return spot * (pow(saturate(dot(n, H)), 48.0) * 1.1 + pow(saturate(dot(n, g_mV)), 60.0) * 0.35);
-}
-float3 LiveryMetal(float3 rgb, float shade, float metal) {
-    if (metal < 0.004) return saturate(rgb * shade);
-    const float3 H = normalize(g_mL + g_mV + 1e-5);
-    const float nv = abs(dot(g_mN, g_mV)), nh = saturate(dot(g_mN, H)), nl = smoothstep(-0.1, 0.25, dot(g_mN, g_mL));
-    // (the sky from above, whichever way the light is)
-    const float sheen = 0.38 + 0.42 * nv * nv + 0.3 * saturate(g_mN.y) + nl * (0.55 * pow(nh, 6.0) + 0.75 * pow(nh, 28.0));
-    // (flakes no smaller than a pixel: further off, fewer and larger ones, fainter; two sizes blended as it changes)
-    const float level = log2(max(g_mPixel * 1.1 / 0.0012, 1.0)), l0 = floor(level);
-    const float sparkle = lerp(LiveryFlakes(H, 0.0012 * exp2(l0)), LiveryFlakes(H, 0.0012 * exp2(l0 + 1.0)), level - l0) * exp2(-0.3 * level) * (0.25 + 0.75 * nl);
-    const float3 flash = lerp(rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 0.05), 1.0, 0.25);
-    float3 m = rgb * shade * sheen + flash * shade * (sparkle * 1.25 * metal + 0.10 * nl * pow(nh, 40.0));
-    // (a light colour, silver above all, is seen by its shades: kept from going white)
-    m *= lerp(1.0, 0.66, dot(rgb, float3(0.299, 0.587, 0.114))), m /= 1.0 + 0.3 * m * m;
-    return saturate(lerp(rgb * shade, m, saturate(metal * 1.6)));
-}
-// (GT4's reflection over it: in the paint's colour, as its flakes throw it back)
-float3 LiverySheen(float3 rgb, float metal) { return lerp(1.0, rgb / max(max(rgb.r, max(rgb.g, rgb.b)), 0.05) * 1.15, 0.6 * saturate(metal * 1.6)); }
-float LiveryMetalTexel(uint at, int2 p) {
-    const uint i = at + uint(p.y) * 512u + uint(p.x);
-    return float((meshes.Load(i & ~3u) >> ((i & 3u) * 8u)) & 255u) / 255.0;
-}
-// The livery's paint (the editor's brush and spray can): for each kind of surface (paint, lights and trim, glass) a
-// 512 x 512 picture for each face of the body's box, in slot s after the atlas; each face's where the surface faces it,
-// blended where two meet. Its colour goes on c, how much of it covers there on cover, its gloss on gloss
-void LiveryPaint(float3 mp, float4 mh, float3 nrm, uint surf, uint s, float shade, float paintGloss, bool metallic, float keep, inout float3 c, inout float cover, inout float gloss, inout float3 sheen) {
-    const uint base = kLivery + 4096u + 2048u * 2048u * 4u + (s * 15u + surf * 5u) * 512u * 512u * 4u;
-    [unroll] for (uint face = 0; face < 5; face++) {
-        const uint axis = face < 2u ? 0u : face == 2u ? 1u : 2u;
-        const float sign = face == 0u || face == 4u ? -1.0 : 1.0;
-        const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
-        const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
-        // (the top: whatever its height, a bumper's upper edge too; every surface has a face it is turned to enough)
-        if ((axis != 1u && along * sign < 0.0) || facing < 0.3) continue;
-        const float2 uv = axis == 0u ? mp.zy / mh.zy : axis == 1u ? mp.xz / mh.xz : mp.xy / mh.xy;
-        const float2 px = clamp((float2(uv.x, -uv.y) * 0.5 + 0.5) * 512.0 - 0.5, 0.0, 511.0);
-        const int2 i0 = int2(floor(px)), i1 = min(i0 + 1, 511);
-        const float2 w = px - float2(i0);
-        const uint at = base + face * 512u * 512u * 4u;
-        const float4 t = lerp(lerp(LiveryPaintTexel(at, i0), LiveryPaintTexel(at, int2(i1.x, i0.y)), w.x),
-                              lerp(LiveryPaintTexel(at, int2(i0.x, i1.y)), LiveryPaintTexel(at, i1), w.x), w.y);
-        const float a = t.a * smoothstep(0.3, 0.55, facing) * keep;
-        float metal = 0.0;
-        if (metallic && a > 0.0) { // (how metallic it is: a byte a point, after all the paint)
-            const uint mt = kLivery + 4096u + 2048u * 2048u * 4u + 60u * 512u * 512u * 4u + (s * 15u + surf * 5u + face) * 512u * 512u;
-            metal = lerp(lerp(LiveryMetalTexel(mt, i0), LiveryMetalTexel(mt, int2(i1.x, i0.y)), w.x),
-                         lerp(LiveryMetalTexel(mt, int2(i0.x, i1.y)), LiveryMetalTexel(mt, i1), w.x), w.y);
-        }
-        c = lerp(c, LiveryMetal(t.rgb, shade, metal), a);
-        sheen = lerp(sheen, LiverySheen(t.rgb, metal), a);
-        cover = max(cover, a), gloss = lerp(gloss, paintGloss, a);
-    }
-}
-// The livery on a car body's shape of kind cls (0 paint, 1 lights and trim, 2 glass, 3 GT4's reflection layer: the
-// paint's livery, for its gloss alone): its paint, then its decals over it
-void LiveryApply(float3 mp, float4 mh, uint cls, float3 vc, float lit, float tex, float shine, inout float3 c, out float cover, out float gloss, out float3 sheen) {
-    cover = 0.0, gloss = 1.0, sheen = 1.0;
-    const uint n = min(meshes.Load(kLivery), 51u);
-    const float livery = floor(mh.w + 0.001), paintLum = mh.w - livery; // (the body's livery; its paint's own brightness, 0 unknown)
-    const uint surf = cls == 3u ? 0u : cls; // (4: a badge)
-    mp.xz = -mp.xz; // (GT4's cars face -z, their left at +x: x made + on the right, z + at the front)
-    // the surface's direction (the plane of this pixel's 2x2 quad): a decal only where the surface faces its side
-    const float3 nrm = normalize(cross(ddx(mp), ddy(mp)) + 1e-12);
-    // How lit the surface is here, for the decal's and paint's own colour. On the paint: its brightness as drawn over its
-    // own (its texture's: GT4's light, shading and the scene's darkness all in it, as a white decal there would be lit).
-    // Elsewhere, and where the paint's is not known: GT4's lighting, the vertex colour's brightness (the texture times it
-    // twice over: half is as the texture is)
-    // (lit: GT4's lighting against its first light's full, from the shape's lighting constants; the most trusted, where
-    // the shape is lit by them.) GT4's textures are made darker than the colours they show, its lighting taking them up
-    // 1.4 to 2 times; a picture's colours are full: they are brought down as a texture's would be (kTexture: a red stripe on
-    // a silver bumper in the garage came out at 202 of 255 where the light the bumper shows gives 150-180, and white
-    // decals stood out from any GT4 white)
-    static const float kTexture = 0.62;
-    const float3 kLum = float3(0.299, 0.587, 0.114);
-    // GT4's shadows drawn into its textures stay as they are: nothing on black (the inside of a wheel arch, behind a grille),
-    // and on the paint less where its texture is much darker than the paint's own (panel gaps, seams, a bumper's slots)
-    // (a near-black paint's own shades lie that low too: the limits come down with it, and its texture shades less)
-    const bool painted = surf == 0u && paintLum > 0.002 && shine < 1.5;
-    const float dark = painted ? 1.0 - smoothstep(0.08, 0.25, paintLum) : 0.0;
-    // (black paint, a stripe or lettering or a black bonnet, is not a shadow: GT4's reflection runs over it, by the texture's
-    // alpha (shine: 0.4 up); its drawn-in shadows are matte (0 to 0.25). The livery covers it, and takes no shade from its black)
-    const float black = painted ? smoothstep(0.3, 0.38, shine) : 0.0;
-    const float keep = surf == 2u || cls == 3u || shine > 1.5 ? 1.0 : max(black, smoothstep(min(0.02 - 0.015 * dark, painted ? 0.15 * paintLum : 1.0), min(0.05 - 0.035 * dark, painted ? 0.6 * paintLum : 1.0), tex) * (painted ? smoothstep(0.3 - 0.2 * dark, 0.6 - 0.35 * dark, tex / paintLum) : 1.0));
-    // ... and what is drawn a little darker or lighter into the paint's texture (a recess, a fold, the lower bumper) shades
-    // the livery as it does the paint
-    const float baked = painted ? lerp(clamp(tex / paintLum, 0.0, 1.2), 1.0, max(0.7 * dark, black * (1.0 - smoothstep(0.15, 0.35, tex / paintLum)))) : 1.0;
-    const float light = lit >= 0.0 ? lit * kTexture * baked
-                      : painted ? max(c.r, max(c.g, c.b)) / paintLum * (kTexture / 0.85)
-                      : dot(vc, kLum) * (255.0 / 128.0) * (kTexture / 0.85);
-    // (ever slower the stronger the light, to 1 at most: a limit made a brightly lit front one flat colour)
-    const float shade = max(light / sqrt(1.0 + light * light), 0.02);
-    for (uint k = 0; k < n; k++) {
-        const uint at = kLivery + 16u + k * 80u;
-        const float4 e0 = asfloat(meshes.Load4(at)), e1 = asfloat(meshes.Load4(at + 16u)), e2 = asfloat(meshes.Load4(at + 32u)),
-                     e3 = asfloat(meshes.Load4(at + 48u)), e4 = asfloat(meshes.Load4(at + 64u));
-        if (abs(e3.z - livery) > 0.5) continue; // (another car's livery)
-        if (uint(e0.x) == 5u) { // its paint (the decals after it go over it; on badges the paint's, when it is to go over them: e1.y)
-            if (surf != 4u || e1.y > 0.5)
-                LiveryPaint(mp, mh, nrm, surf == 4u ? 0u : surf, uint(e2.x), shade, e1.x, e1.z > 0.5, keep, c, cover, gloss, sheen);
-            continue;
-        }
-        // (e4.x: 1 on glass too, 2 on lights and trim too, 4 on badges too)
-        const uint on = uint(e4.x + 0.5);
-        if ((surf == 1u && !(on & 2u)) || (surf == 2u && !(on & 1u)) || (surf == 4u && !(on & 4u))) continue;
-        const uint axis = uint(e0.x);
-        const float along = axis == 0u ? mp.x : axis == 1u ? mp.y : mp.z;
-        const float facing = abs(axis == 0u ? nrm.x : axis == 1u ? nrm.y : nrm.z);
-        float side = e0.y;
-        if (e0.z > 0.5) side = along >= 0.0 ? 1.0 : -1.0; // mirrored onto the other side
-        if ((axis != 1u && along * side < 0.0) || facing < 0.35) continue; // (the top: whatever its height)
-        // (u, v) on that face in metres: sides along the car and up; top across and along; ends across and up. The
-        // picture's middle at e1.xy of the face (-1..1), half its size e1.zw, turned by e3.xy (cos, sin)
-        const float2 p = axis == 0u ? mp.zy : axis == 1u ? mp.xz : mp.xy;
-        const float2 half = axis == 0u ? mh.zy : axis == 1u ? mh.xz : mh.xy;
-        const float2 d = p - e1.xy * half;
-        const float2 r = float2(d.x * e3.x + d.y * e3.y, -d.x * e3.y + d.y * e3.x);
-        float2 f = r / (2.0 * e1.zw) + 0.5;
-        if (any(f < 0.0) || any(f > 1.0)) continue;
-        f.y = 1.0 - f.y; // (picture rows go down)
-        // the picture the right way round from outside: on the right side the front is to the viewer's left, and on the
-        // back the car's left is
-        if ((axis == 0u && side > 0.0) || (axis == 2u && side < 0.0)) f.x = 1.0 - f.x;
-        // bilinear, in the picture's rectangle of the atlas
-        const float2 px = e2.xy + clamp(f * e2.zw - 0.5, 0.0, e2.zw - 1.0);
-        const int2 i0 = int2(floor(px));
-        const float2 w = px - float2(i0);
-        const int2 i1 = min(i0 + 1, int2(e2.xy + e2.zw - 1.0));
-        const float4 t = lerp(lerp(LiveryTexel(i0), LiveryTexel(int2(i1.x, i0.y)), w.x), lerp(LiveryTexel(int2(i0.x, i1.y)), LiveryTexel(i1), w.x), w.y);
-        const float a = t.a * e0.w * smoothstep(0.35, 0.5, facing) * keep;
-        c = lerp(c, LiveryMetal(t.rgb, shade, e4.z), a);
-        cover = max(cover, a), gloss = lerp(gloss, e4.y, a), sheen = lerp(sheen, LiverySheen(t.rgb, e4.z), a);
-        // the decal being edited: its frame drawn (editor, livery.cpp)
-        if (e3.w > 0.5) {
-            const float2 edge = min(f, 1.0 - f) * 2.0 * e1.zw; // metres from the frame
-            if (min(edge.x, edge.y) < 0.012) c = float3(1.0, 0.85, 0.1), cover = 1.0;
-        }
-    }
-}
-#endif
-NV vsn(uint vid : SV_VertexID) {
-#ifdef MERGED
-    const uint slot = vid >> 16, id = vid & 0xFFFFu;
-    [unroll] for (uint k = 0; k < 25; k++) sk[k] = asfloat(shapeK.Load4(slot * 512u + k * 16u));
-#else
-    const uint id = vid;
-#endif
-    const uint at = asuint(sk[5].z) + id * 40, flags = asuint(sk[5].w);
-    uint3 p = meshes.Load3(at), t = meshes.Load3(at + 12);
-    uint4 c = meshes.Load4(at + 24);
-    uint pre = flags & 255u;
-    if (pre >= SH_PRE_MIX) { // two sets of vertices, the second right after the first: sk[4].w of the way between
-        const uint b = at + ((flags >> 18) & 127u) * 40;
-        const uint3 p2 = meshes.Load3(b), t2 = meshes.Load3(b + 12);
-        const uint4 c2 = meshes.Load4(b + 24);
-        const float m = sk[4].w;
-        p = uint3(ShMix(p.x, p2.x, m), ShMix(p.y, p2.y, m), ShMix(p.z, p2.z, m));
-        t = uint3(ShMix(t.x, t2.x, m), ShMix(t.y, t2.y, m), ShMix(t.z, t2.z, m));
-        if (pre == SH_PRE_MIX) c = uint4(ShMix(c.x, c2.x, m), ShMix(c.y, c2.y, m), ShMix(c.z, c2.z, m), ShMix(c.w, c2.w, m));
-        else c = uint4(ShMixI(c.x, c2.x, m), ShMixI(c.y, c2.y, m), ShMixI(c.z, c2.z, m), ShMixI(c.w, c2.w, m));
-        pre = SH_PRE_NONE;
-    }
-    float X, Y, Z, W, S, T, R, G, B, A;
-    ShShape(pre, (flags >> 8) & 255u, p.x, p.y, p.z, t.x, t.y, t.z, c.x, c.y, c.z, c.w, X, Y, Z, W, S, T, R, G, B, A);
-    const float3 pos = pre == SH_PRE_NONE ? asfloat(p) : float3(asint(p));
-    const float zv = dot(sk[6], float4(pos, 1.0)); // the VU clips at its own near and far planes
-    NV o;
-    o.v.p = float4(X, Y, Z, W);
-    o.v.c = float4(saturate(floor(float3(R, G, B)) / 255.0), min(floor(A) / 128.0, 1.0));
-    o.v.t = float4(S * sk[5].x, T * sk[5].y, W, float((flags >> 25) & 1u));
-    o.v.f = !((flags >> 17) & 1u) ? -1.0 : W <= 0.0 ? 1.0 : saturate(floor(min(W, sk[4].z) / W * sk[4].x + sk[4].y) / 255.0);
-    o.cd = (flags >> 16) & 1u ? float2(W - zv, W + zv) : float2(1.0, 1.0);
-#ifdef LIVERY
-    // a car body's piece (flag 26, BakeShape): its point from the body's middle (sk[23], w the livery), half the box (sk[24])
-    // (sk[24].w: metres to the unit: about 1 / 4096 for a race's whole-number vertices, 1 for the menus' models)
-    // (w: 1 + what the shape is: 1 paint, 2 lights and trim, 3 glass, 4 GT4's reflection layer, 5 a badge)
-    o.v.mp = (flags >> 26) & 1u ? float4((pos - sk[23].xyz) * sk[24].w, 1.0 + float((flags >> 27) & 7u)) : float4((pos - sk[23].xyz) * sk[24].w, 0.0);
-    o.v.mp.w += 16.0 * float((flags >> 30) & 1u); // (the car the eye is in)
-    // (GT4's lighting: the ambient and each light's colour, the material's in them, times how much the surface faces
-    // it. Over the first light's colour: how lit it is, whatever the paint's colour, 1 facing that light fully)
-    const uint lk = (flags >> 8) & 255u;
-    const float keyLum = dot(sk[11].xyz, float3(0.299, 0.587, 0.114));
-    o.v.k0 = float4(sk[24].xyz * sk[24].w, sk[23].w), o.v.k1 = sk[25], o.v.k2 = sk[26];
-    o.v.mn.xyz = sk[25].w > 0.5 ? (pre == SH_PRE_INT_NORMAL ? float3(asint(c.xyz)) / 127.0 : asfloat(c.xyz)) : float3(0.0, 0.0, 0.0);
-    o.v.mn.w = ((lk >= SH_LIGHT_SPEC4 && lk <= SH_LIGHT_DIFFUSE) || (lk >= SH_LIGHT_FULL4 && lk <= SH_LIGHT_FULL16)) && keyLum > 1.0
-           ? dot(float3(R, G, B), float3(0.299, 0.587, 0.114)) / keyLum : -1.0;
-#endif
-    return o;
-}
-#endif
-)" R"(
-// SV_Target1: the alpha byte as the GS writes it (Target::ab), beside the target's own alpha (0x80 = 1.0 at most)
-PO ps(P i) {
-#ifdef LEAN
-    // A render target drawn over the screen by sprites, filtered, no larger than it is (one sample does): the passes over a
-    // whole race picture. What is below for such a draw and nothing else (MODULATE, no fog, no alpha test): a few
-    // instructions where the rest, though it was skipped, took several times as long.
-    uint lw, lh;
-    tex.GetDimensions(lw, lh);
-    const float2 ldim = float2(lw, lh), lper = ldim / m6.xy;
-    const uint lu = uint(m3.z) & 3, lv = uint(m3.z) >> 2;
-    float2 lmin = 0, lmax = m6.xy;
-    if (lu == 1) lmax.x = min(lmax.x, m1.x);
-    if (lu == 2) lmin.x = m4.x, lmax.x = min(lmax.x, m4.y + 1.0);
-    if (lv == 1) lmax.y = min(lmax.y, m1.y);
-    if (lv == 2) lmin.y = m4.z, lmax.y = min(lmax.y, m4.w + 1.0);
-    lmin = ceil(lmin * lper - 0.01) + 0.5, lmax = max(floor(lmax * lper + 0.01) - 0.5, lmin);
-    float4 lt = tex.SampleLevel(sampL, clamp(i.t.xy / i.t.z * ldim, lmin, lmax) / ldim, 0);
-    if (mode.w > 0.5) lt.a = mode.w - 1.0;
-    const float3 lc = floor(floor(i.c.rgb * 255.0 + 0.01) + 0.5);
-    PO lo;
-    lo.c.rgb = min(floor(floor(lt.rgb * 255.0 + 0.5) * lc / 128.0), 255.0);
-#ifdef GLARE
-    const float4 ld = dstc.Load(int3(i.p.xy, 0));
-    const uint lcode = uint(m7.w) - 1u;
-    lo.c.rgb = min(floor(lo.c.rgb * ld.a + floor(ld.rgb * 255.0 + 0.5) + 0.5), 255.0);
-    lo.c.rgb = floor(lo.c.rgb * float((lcode >> 9) & 255u) / 128.0);
-#ifdef CURVED
-    const uint lby = uint(m2.z);
-    lo.c.rgb = min(floor(lo.c.rgb * float3(lby & 255u, (lby >> 8) & 255u, lby >> 16) / 128.0), 255.0);
-#endif
-    lo.c.a = min(m2.x / 128.0, 1.0);
-    lo.a = clamp(floor(m2.x + 0.5), 0.0, 255.0) / 255.0;
-#else
-    const float la = mode.y > 0.5 ? floor(floor(lt.a * 128.0 + 0.5) * floor(i.c.a * 128.0 + 0.5) / 128.0) / 128.0 : i.c.a;
-    lo.c.a = mode.y > 0.5 ? saturate(la) : i.c.a;
-    lo.a = clamp(floor(la * 128.0 + 0.5), 0.0, 255.0) / 255.0;
-#endif
-#ifdef CURVED
-    const uint3 lk = uint3(lo.c.rgb);
-    lo.c.rgb = float3(pal.Load(int3(lk.r, 0, 0)).r, pal.Load(int3(lk.g, 0, 0)).g, pal.Load(int3(lk.b, 0, 0)).b);
-#else
-    lo.c.rgb /= 255.0;
-#endif
-    return lo;
-#else
-)" R"(
-#ifdef NATIVE
-    const float gsq = 1.0 / i.t.z; // (S, T, w, each in perspective)
-#endif
-    // TEST.DATE (m6.w: 1 + DATM): only pixels whose alpha bit 7 is DATM are drawn. The target holds
-    // alpha 0x80 as 1.0 and nothing above it, so bit 7 is set exactly where it is 1.0.
-    if (IS_DATE) {
-        // (m6.w 3 and up: the copy is of the target's alpha bytes instead, in red: a quarter of the data, and the
-        // colours stay as the GPU has them compressed)
-        const float4 was = dstc.Load(int3(i.p.xy, 0));
-        if (m6.w > 2.5 ? (was.r > 127.5 / 255.0) != (m6.w > 3.5) : (was.a > 254.5 / 255.0) != (m6.w > 1.5)) discard;
-    }
-    float4 c = i.c;
-    // the GS steps colours across a primitive in fixed point and keeps the integer part (a float
-    // interpolation written to an 8-bit target rounds instead: gouraud skies came out a level brighter)
-    precise float3 stepped = floor(c.rgb * 255.0 + 0.01) / 255.0;
-    c.rgb = stepped;
-    float ga = c.a * 128.0; // alpha in GS units (0x80 = 1.0), for the alpha test
-    float af = c.a;
-#ifdef LIVERY
-    float liveryAlpha = 1.0; // (and how solid)
-    float insideCut = -1.0; // (the car the eye is in: how solid the picture is about here, -1 as GT4 has it)
-    float liveryTex = 1.0; // (the texture's brightness here, for the livery: its baked shadows and gaps; 1 untextured)
-#endif
-    if (i.t.w > 0.5) {
-        g_page = uint(i.t.w + 0.5) - 1u;
-#ifdef NATIVE
-        precise float2 uv = i.t.xy;
-#else
-        const float gsq = i.t.z;
-        precise float2 uv = i.t.xy / i.t.z;
-#endif
-        // GS addressing samples at the GS pixel's own position: with more than one target row per
-        // GS line, a target row's centre is a fraction of a line off it, which a minifying
-        // sprite (the colour-LUT tiles read every 4th row) turns into the wrong texel
-        float2 duvx = ddx(uv), duvy = ddy(uv);
-        g_dx = duvx, g_dy = duvy, g_cut = i.t.zw;
-        if (IS_MEM) {
-            // both target rows of a GS line take the line's own sample point: its centre, where the
-            // geometry (moved by the field offset m3.w) puts it
-            float2 p0 = floor(i.p.xy / m3.xy + 1.0 / 1024.0) * m3.xy + 0.5; // the GS line's first target row
-            g_sub = int2(i.p.xy - p0);
-            float2 g = m7.y > 0.5 ? p0 / m3.xy : float2(p0.x / m3.x - 0.5, p0.y / m3.y - 0.5 - m3.w);
-            float2 dh = (floor(g + 0.5 - 1.0 / 64.0) - g) * m3.xy + (p0 - i.p.xy);
-            if (m3.x > 1.5 || m7.y > 0.5) uv += duvx * dh.x;
-            uv += duvy * dh.y;
-        }
-        float4 t = Sampled(uv, gsq);
-        if (mode.w > 0.5) t.a = mode.w - 1.0;
-#ifdef LIVERY
-        // The car the eye is in: its window frames, mirrors and wheel are cut out of small pictures whose points are solid
-        // or clear, nothing between: steps as large as a finger from the driver's seat. How solid it is about this point,
-        // seen a little out of focus, and cut where that is half: a smooth edge
-        const bool glass = i.mp.w > 15.5 && i.mp.w < 16.5 && i.k2.w > 0.5; // (a frame drawn with its tinted glass, blended: out of focus alone)
-        if (i.mp.w > 15.5 && (glass || (pad.x > 4.5 && pad.x < 6.5)) && m6.z > -0.5 && !IS_TARGET) {
-            const float aref = pad.y + (pad.x > 5.5 ? 1.0 : 0.0); // (at least this much: GT4's test is "more than")
-            const float2 at = uv * m1.xy - 0.5, base = floor(at), w = at - base;
-            float sum = 0.0, all = 0.0;
-            [loop] for (int ty = -2; ty <= 3; ty++)
-                [loop] for (int tx = -2; tx <= 3; tx++) {
-                    const float2 d = float2(tx, ty) - w;
-                    const float g = exp(-dot(d, d) / (2.0 * 1.25 * 1.25));
-                    const float ta = Texel(int2(base) + int2(tx, ty)).a;
-                    sum += g * (glass ? ta : step(aref, floor(ta * 128.0 + 0.5))), all += g;
-                }
-            if (glass) t.a = sum / all, t.a *= lerp(0.25, 1.0, smoothstep(0.80, 0.97, t.a)); // (GT4 tints it against looking in: nearly clear from inside)
-            else insideCut = sum / all;
-            if (!glass && insideCut < 0.999) t.rgb *= saturate(t.a); // (what lies under the clear part is a marker colour)
-        }
-        liveryAlpha = t.a;
-        liveryTex = max(t.r, max(t.g, t.b)); // (its strongest colour: a red or blue logo is not a shadow, GT4's are dark in all three)
-#endif
-        // GS texture functions (TEX0.TFX), alpha from the texture only with TEX0.TCC (mode.y)
-        float3 rgb; float a;
-        // colours: vertex 0x80 is 0.5 here, so x2 makes it 1.0; alphas (texture and vertex) are
-        // already 0x80 = 1.0
-        // the GS's integer arithmetic: (T * C) >> 7 on bytes, so vertex 0x80 leaves a texel as it is
-        // (a float T * C * 2 made it 256/255 of itself, rounded to nearest: race pictures were a
-        // few levels brighter than PCSX2's once through the colour curve)
-        const float3 mod = floor(floor(t.rgb * 255.0 + 0.5) * floor(c.rgb * 255.0 + 0.5) / 128.0) / 255.0;
-        const float amod = floor(floor(t.a * 128.0 + 0.5) * floor(c.a * 128.0 + 0.5) / 128.0); // (Ta * Ca) >> 7, GS units
-        if (mode.x < 0.5)      { rgb = mod;                     a = amod / 128.0; }    // MODULATE
-        else if (mode.x < 1.5) { rgb = t.rgb;                   a = t.a; }             // DECAL
-        else if (mode.x < 2.5) { rgb = mod + c.a * (128.0 / 255.0); a = t.a + c.a; } // HIGHLIGHT
-        else                   { rgb = mod + c.a * (128.0 / 255.0); a = t.a; } // HIGHLIGHT2
-        if (mode.y > 0.5) {
-            if (mode.x < 0.5)      ga = amod;
-            else if (mode.x < 2.5 && mode.x > 1.5) ga = t.a * 128.0 + c.a * 128.0;
-            else                   ga = t.a * 128.0;
-        }
-        af = mode.y > 0.5 ? a : c.a;
-        c = float4(saturate(rgb), mode.y > 0.5 ? saturate(a) : c.a);
-    }
-#ifdef LIVERY
-    // the livery's decals (livery.h): projected from the sides, top or ends of the car body's box onto its paint
-    const float body = i.mp.w > 15.5 ? i.mp.w - 16.0 : i.mp.w;
-    if (i.mp.w > 15.5 && body < 0.5 && i.k0.w >= 0.0) {
-        // the cabin (GT4_CABIN_LIGHT=1): GT4 draws it black, to be seen through glass from outside. A little of the daylight in it, from
-        // above and ahead, so that a dashboard, a door and a pillar have a shape
-        const float3 to = normalize(i.k1.xyz - i.mp.xyz);
-        float3 n = normalize(i.k1.w > 0.5 && dot(i.mn.xyz, i.mn.xyz) > 0.01 ? i.mn.xyz : cross(ddx(i.mp.xyz), ddy(i.mp.xyz)) + 1e-12);
-        if (dot(n, to) < 0.0) n = -n;
-        const float day = 0.15 + 0.85 * i.k0.w;
-        const float lit = 0.020 + 0.055 * saturate(n.y) * saturate(0.4 - i.mp.z * i.k2.x * 0.6) + 0.018 * saturate(-n.z * i.k2.x) + 0.016 * abs(n.x);
-        c.rgb += max(lit * day - max(c.r, max(c.g, c.b)), 0.0) * saturate(c.a) * float3(0.97, 1.0, 1.04); // (what has a colour of its own keeps it)
-    }
-    if (body > 0.5) {
-        uint cls = uint(body + 0.5) - 1u;
-        // (shine: the texture's alpha, how much of GT4's reflection runs over it; 2 a sticker's sheet, whose alpha is its shape)
-        float shine = cls == 0u ? liveryAlpha : 0.0;
-        if (cls == 5u) cls = liveryAlpha > 0.98 ? 0u : 2u; // (a body part drawn with the windows: paint where it is solid)
-        else if (cls == 6u) cls = 0u, shine = 2.0;         // (a sticker on the paint: the livery goes over it)
-        else if (cls == 7u) cls = 0u;                      // (paint whose black is something else's: it stays)
-        float3 lc = c.rgb, sheen;
-        float cover, gloss;
-        // (metallic paint: the directions; without the mesh's normal, the triangle's own)
-        const float3 dx = ddx(i.mp.xyz), dy = ddy(i.mp.xyz);
-        g_mP = i.mp.xyz, g_mPixel = max(length(dx), length(dy));
-        g_mV = normalize(i.k1.xyz - i.mp.xyz);
-        const bool normals = i.k1.w > 0.5 && dot(i.mn.xyz, i.mn.xyz) > 0.01;
-        g_mN = normalize(normals ? i.mn.xyz : cross(dx, dy) + 1e-12);
-        if (!normals && dot(g_mN, g_mV) < 0.0) g_mN = -g_mN;
-        g_mL = i.k2.w > 0.5 ? i.k2.xyz : float3(0.0, 1.0, 0.0);
-        LiveryApply(i.mp.xyz, i.k0, cls, i.c.rgb, i.mn.w, liveryTex, shine, lc, cover, gloss, sheen);
-        if (cls == 3u)
-            // GT4's reflection layer: less of it over matte vinyl and paint, and not in the colour of the paint under them
-            // (GT4 tints some cars' reflections: teal ones turned orange paint yellow)
-            c.rgb = lerp(c.rgb, dot(c.rgb, float3(0.299, 0.587, 0.114)) * sheen, cover) * gloss;
-        else {
-            c.rgb = lc;
-            if (cls == 2u) c.a = max(c.a, cover); // (a sticker on glass is not see-through)
-        }
-        if (meshes.Load(kLivery + 4u) != 0u) // GT4_LIVERY_CLASSES=1: what each shape is taken for, tinted (badges magenta)
-            c.rgb = lerp(c.rgb, cls == 0u ? float3(0.1, 0.9, 0.1) : cls == 1u ? float3(0.9, 0.1, 0.1) : cls == 2u ? float3(0.1, 0.3, 1.0) : cls == 4u ? float3(1.0, 0.1, 1.0) : float3(1.0, 0.9, 0.1), 0.6);
-    }
-#endif
-    // fog (PRIM.FGE), on the GS's bytes: ((C - FOGCOL) * F >> 8) + FOGCOL, FOGCOL in m7.z
-    if (i.f >= 0.0) {
-        const uint fc = uint(m7.z);
-        const float3 fog = float3(fc & 255u, (fc >> 8) & 255u, (fc >> 16) & 255u);
-        const float F = floor(i.f * 255.0 + 0.5);
-        c.rgb = (floor((floor(c.rgb * 255.0 + 0.5) - fog) * F / 256.0) + fog) / 255.0;
-    }
-    // Clear-coat paint (PaintCoat; m8.x its strength): GT4 adds a car's reflection (its environment map times the
-    // body's alpha) at one strength across the body. A coat's reflection follows Fresnel: a few percent face on,
-    // nearly a mirror at a grazing angle. The surface's direction from this pixel's depth (the plane of its 2x2
-    // quad), the reflection weighted by Schlick's Fresnel, with a lacquer's contrast (dark reflections deeper,
-    // the sky's brighter).
-    // (m8.x < 0: GT4_PAINT_SPLIT, only the left half: before and after in one picture)
-    if (IS_COAT) {
-        const float w = m8.y / max(i.p.z, 1e-9);
-        const float2 gs = i.p.xy / m3.xy;
-        const float2 ndc = float2(gs.x / m9.z * 2.0 - 1.0, 1.0 - gs.y / m9.w * 2.0);
-        const float3 P = float3((ndc.x - m9.x) / m8.z * w, (ndc.y - m9.y) / m8.w * w, w);
-        float3 N = cross(ddx(P), ddy(P));
-        const float3 V = normalize(-P);
-        N = dot(N, N) > 1e-12 ? normalize(N) : V;
-        const float cv = abs(dot(N, V));
-        const float fres = pow(1.0 - cv, 5.0);
-        float3 coat = pow(saturate(c.rgb), 1.35) * 1.45 * lerp(0.9, 2.6, fres);
-        if (m10.w > 0.5) {
-            // the sun in the coat: a tight highlight (Blinn-Phong, its half vector), stronger at grazing angles
-            const float3 H = normalize(m10.xyz + V);
-            const float nh = saturate(dot(N, H));
-            coat += float3(1.0, 0.96, 0.88) * (pow(nh, 90.0) * 2.5 + pow(nh, 12.0) * 0.12) * (0.6 + fres) * step(0.0, dot(N, m10.xyz));
-        }
-        c.rgb = lerp(c.rgb, coat, saturate(abs(m8.x)));
-    }
-    // alpha test: pad.x = TEST.ATST, pad.y = TEST.AREF; mode.z = 1 draws the failing pixels instead
-    float a8 = floor(min(ga, 255.0) + 0.5);
-    bool ok = true;
-    if (pad.x < 0.5)      ok = false;
-    else if (pad.x < 1.5) ok = true;
-    else if (pad.x < 2.5) ok = a8 < pad.y;
-    else if (pad.x < 3.5) ok = a8 <= pad.y;
-    else if (pad.x < 4.5) ok = a8 == pad.y;
-    else if (pad.x < 5.5) ok = a8 >= pad.y;
-    else if (pad.x < 6.5) ok = a8 > pad.y;
-    else                  ok = a8 != pad.y;
-#ifdef LIVERY
-    if (insideCut >= 0.0) ok = insideCut >= 0.57; // (over half: a tint drawn as a chequerboard, the Lupos, is glass)
-#endif
-#ifndef NOTEST // (known to pass: without the discard the GPU drops hidden pixels, and writes depth, before shading)
-    if (ok == (mode.z > 0.5)) discard;
-#endif
-    PO o;
-    o.c = c;
-    if (OWN_BLEND) { // BlendFloors: the GS blend on bytes, the target's colour from its copy (dstc)
-        const uint code = uint(m7.w) - 1u, sel = code & 255u;
-        const bool cd = (sel & 3u) == 1u || ((sel >> 2) & 3u) == 1u || ((sel >> 6) & 3u) == 1u || (((sel >> 4) & 3u) == 1u && !(code & 256u));
-        const float4 dst = cd ? dstc.Load(int3(i.p.xy, 0)) : float4(0, 0, 0, 0); // (BlendFromCs: no copy bound)
-        const float3 Cs = floor(o.c.rgb * 255.0 + 0.5), Cd = floor(dst.rgb * 255.0 + 0.5);
-        const float As = clamp(floor(af * 128.0 + 0.5), 0.0, 255.0), Ad = (code & 256u) ? 128.0 : floor(dst.a * 128.0 + 0.5);
-        const float3 A = (sel & 3u) == 0u ? Cs : (sel & 3u) == 1u ? Cd : float3(0, 0, 0);
-        const float3 B = ((sel >> 2) & 3u) == 0u ? Cs : ((sel >> 2) & 3u) == 1u ? Cd : float3(0, 0, 0);
-        const float C = ((sel >> 4) & 3u) == 0u ? As : ((sel >> 4) & 3u) == 1u ? Ad : float((code >> 9) & 255u);
-        const float3 D = ((sel >> 6) & 3u) == 0u ? Cs : ((sel >> 6) & 3u) == 1u ? Cd : float3(0, 0, 0);
-        o.c.rgb = clamp(floor((A - B) * C / 128.0) + D, 0.0, 255.0) / 255.0;
-        if (code >> 17) { // FoldDarken: this pass as the blend unit rounds it (Cs Ad + Cd), then the one after it, the target
-                          // times FIX, floored (its alpha in m2.x)
-            o.c.rgb = min(floor(Cs * dst.a + Cd + 0.5), 255.0) / 255.0;
-            o.c.rgb = floor(floor(o.c.rgb * 255.0 + 0.5) * float((code >> 9) & 255u) / 128.0) / 255.0;
-            o.c.a = min(m2.x / 128.0, 1.0), af = m2.x / 128.0;
-#if !defined(PLAIN) || (defined(GLARE) && defined(CURVED))
-            if (IS_CURVED && m2.z > 0.5) {
-            // FoldScene: what would have been the scene then, through the copy into the display buffer (MODULATE by its
-            // colour, m2.z), the curves below after it
-            const uint by = uint(m2.z);
-            o.c.rgb = min(floor(floor(o.c.rgb * 255.0 + 0.5) * float3(by & 255u, (by >> 8) & 255u, by >> 16) / 128.0), 255.0) / 255.0;
-            }
-#endif
-        }
-    }
-
-    if (m7.w < -0.5) { // the blend unit's Cs C + Cd (1 - C), floored as the GS's ((Cs - Cd) C >> 7) + Cd
-        // (C: As, or FIX -(m7.w + 2)/128). The blend rounds to nearest; Cs pulled down by just under half a
-        // level over C makes that the floor. (A copy of the target would do it exactly, but these runs'
-        // triangles overlap: tyre marks, clouds, smoke.)
-        const float C = m7.w > -1.5 ? saturate(o.c.a) : min((-m7.w - 2.0) / 128.0, 1.0);
-        if (C > 0.0 && C < 1.0)
-            o.c.rgb = saturate(o.c.rgb - (127.0 / 256.0) / (255.0 * C));
-    }
-    if (IS_CURVED) { // each channel through its curve (t1: 256 colours), on the byte the target would have held
-        const uint3 k = uint3(floor(saturate(o.c.rgb) * 255.0 + 0.5));
-        o.c.rgb = float3(pal.Load(int3(k.r, 0, 0)).r, pal.Load(int3(k.g, 0, 0)).g, pal.Load(int3(k.b, 0, 0)).b);
-    }
-    o.a = clamp(floor(af * 128.0 + 0.5), 0.0, 255.0) / 255.0;
-    return o;
-#endif
-}
-struct BV { float4 p : POSITION; float4 c : COLOR; float4 t : TEXCOORD; };
-// A grown Z buffer: the old one's depths (t0), pixel for pixel, by a triangle over the viewport
-float4 depthvs(uint id : SV_VertexID) : SV_Position { float2 p = float2((id << 1) & 2, id & 2); return float4(p * float2(2, -2) + float2(-1, 1), 0, 1); }
-float depthps(float4 p : SV_Position) : SV_Depth { return tex.Load(int3(p.xy, 0)).r; }
-// (the same for another number of lines: RescaleDepth)
-float depthscaleps(float4 p : SV_Position, float2 uv : TEXCOORD) : SV_Depth { return tex.SampleLevel(samp, uv, 0).r; }
-// A Z buffer read as a texture of its own Z format, drawn into the Z buffer at FBP (ZCopy): the source
-// depth (t0) at the sample the UVs point at (m6.xy the texture target's GS size, m3.xy its samples per
-// GS pixel), point sampled as the copies are
-float zcopyps(P i) : SV_Depth {
-    uint w, h;
-    tex.GetDimensions(w, h);
-    int2 p = int2(floor(i.t.xy / i.t.z * m6.xy * m10.xy)); // (m10.xy: the depths' own samples a GS pixel; their buffer may be taller than the target)
-    return tex.Load(int3(clamp(p, int2(0, 0), int2(w, h) - 1), 0)).r;
-}
-// A readback's GS pixels: each one's first texel (m0.xy the scale, m0.zw the rectangle's corner),
-// as FinishReadbacks took them from a copy at the render scale
-float4 pickps(float4 p : SV_Position) : SV_Target { return tex.Load(int3(int2(floor(p.xy) * m0.xy + m0.zw + 0.01), 0)); }
-// A target drawn again with another number of lines (RescaleTarget): its colours and its alpha bytes
-Texture2D<float4> tex1b : register(t1);
-struct Two { float4 c : SV_Target0; float a : SV_Target1; };
-struct RV { float4 p : SV_Position; float2 uv : TEXCOORD; };
-RV rescalevs(uint id : SV_VertexID) { RV o; o.uv = float2((id << 1) & 2, id & 2); o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }
-Two rescaleps(RV i) { Two o; o.c = tex.SampleLevel(sampL, i.uv, 0); o.a = tex1b.SampleLevel(sampL, i.uv, 0).r; return o; }
-)" R"(
-// MSAA (MsSeed): a target's colours and alpha bytes into every sample of its multisampled copy
-Two msseedps(RV i) { Two o; o.c = tex.Load(int3(i.p.xy, 0)); o.a = tex1b.Load(int3(i.p.xy, 0)).r; return o; }
-#ifdef MSDEPTH
-// (MsDepthResolve) the nearest of a pixel's sample depths: GS depth grows towards the viewer
-Texture2DMS<float> msz : register(t0);
-float msdepthps(float4 p : SV_Position) : SV_Depth {
-    uint w, h, n;
-    msz.GetDimensions(w, h, n);
-    float d = 0.0;
-    for (uint k = 0; k < n; k++) d = max(d, msz.Load(int2(p.xy), k));
-    return d;
-}
-#endif
-// A target through the colour curves (CurvePass): t0 what it holds, t1 the 256 colours; m0: the rectangle, in its pixels
-float4 curvesps(float4 p : SV_Position) : SV_Target {
-    float4 c = tex.Load(int3(p.xy, 0));
-    if (p.x > m0.x && p.y > m0.y && p.x < m0.z && p.y < m0.w) {
-        const uint3 k = uint3(floor(c.rgb * 255.0 + 0.5));
-        c.rgb = float3(pal.Load(int3(k.r, 0, 0)).r, pal.Load(int3(k.g, 0, 0)).g, pal.Load(int3(k.b, 0, 0)).b);
-    }
-    return c;
-}
-P blitvs(BV i) { P o; o.p = i.p; o.c = i.c; o.t = i.t; return o; }
-// The shown rectangle (c: u0, v0, u1, v1) into the window. Point sampling at an uneven ratio drops
-// or doubles rows; this blends only across texel edges (sharp bilinear) when it magnifies, and
-// averages the samples under each window pixel when it minifies.
-float4 blitps(P i) : SV_Target {
-    if (i.t.w < 0.5)
-        return float4(tex.Sample(samp, i.t.xy).rgb, 1.0);
-    float w, h;
-    tex.GetDimensions(w, h);
-    float2 dim = float2(w, h), p = i.t.xy * dim;
-    float2 per = float2(abs(ddx(p.x)), abs(ddy(p.y))); // texels per window pixel
-    float2 lo = i.c.xy * dim + 0.5, hi = i.c.zw * dim - 0.5;
-    if (per.x <= 1.0 && per.y <= 1.0) {
-        float2 k = 1.0 / max(per, 1e-4), c = frac(p) - 0.5, r = 0.5 - 0.5 / k;
-        float2 q = floor(p) + (c - clamp(c, -r, r)) * k + 0.5;
-        return float4(tex.SampleLevel(sampL, clamp(q, lo, hi) / dim, 0).rgb, 1.0);
-    }
-    int2 n = int2(clamp(ceil(per - 0.01), 1.0, 4.0));
-    float3 acc = 0;
-    for (int y = 0; y < n.y; y++)
-        for (int x = 0; x < n.x; x++)
-            acc += tex.SampleLevel(sampL, clamp(p + ((float2(x, y) + 0.5) / float2(n) - 0.5) * per, lo, hi) / dim, 0).rgb;
-    return float4(acc / float(n.x * n.y), 1.0);
-}
-// UI upscale (UpscaledFor): a decoded texture (t0, m1.xy texels) drawn m0.x times larger, once. Mitchell-Netravali
-// over the 4 x 4 texels around (smooth, little ringing), held within the 2 x 2 the GS's bilinear reads. Where a
-// texel's 3 x 3 neighbourhood spans a wide range (a glyph's or a shape's edge) the edge is narrowed to about two
-// new pixels: one value drives it (alpha where alpha changes most, else luma), and every channel moves by the same
-// share of its own range, so colours stay together (channels snapped on their own left specks inside strokes).
-// The ranges are interpolated between texels, so outlines follow the art's curves rather than the texel grid;
-// gradients (narrow ranges) keep the smooth curve. Straight alpha, as the GS filters. m0.y: tint the result
-// (GT4_UI_UPSCALE_TINT, to see what is upscaled).
-float4 UpTexel(int2 p) { return tex.Load(int3(clamp(p, int2(0, 0), int2(m1.xy) - 1), 0)); }
-float Mitchell(float x) {
-    x = abs(x);
-    return x < 1.0 ? (7.0 * x * x * x - 12.0 * x * x + 16.0 / 3.0) / 6.0
-         : x < 2.0 ? (-7.0 / 3.0 * x * x * x + 12.0 * x * x - 20.0 * x + 32.0 / 3.0) / 6.0 : 0.0;
-}
-float4 MitchellW(float t) { return float4(Mitchell(t + 1.0), Mitchell(t), Mitchell(1.0 - t), Mitchell(2.0 - t)); }
-float Luma(float4 v) { return dot(v.rgb, float3(0.299, 0.587, 0.114)); }
-float4 upscaleps(float4 p : SV_Position) : SV_Target {
-    const float S = m0.x;
-    float2 f = p.xy / S - 0.5;
-    int2 i0 = int2(floor(f));
-    float2 t = f - float2(i0);
-    float4 q[4][4];
-    [unroll] for (int y = 0; y < 4; y++)
-        [unroll] for (int x = 0; x < 4; x++)
-            q[y][x] = UpTexel(i0 + int2(x - 1, y - 1));
-    float4 wx = MitchellW(t.x), wy = MitchellW(t.y);
-    float4 c = 0;
-    [unroll] for (int r = 0; r < 4; r++)
-        c += (q[r][0] * wx.x + q[r][1] * wx.y + q[r][2] * wx.z + q[r][3] * wx.w) * wy[r];
-    c = clamp(c, min(min(q[1][1], q[1][2]), min(q[2][1], q[2][2])), max(max(q[1][1], q[1][2]), max(q[2][1], q[2][2])));
-    float4 mn[2][2], mx[2][2];
-    [unroll] for (int cy = 0; cy < 2; cy++)
-        [unroll] for (int cx = 0; cx < 2; cx++) {
-            float4 a = q[cy][cx], b = q[cy][cx];
-            [unroll] for (int dy = 0; dy < 3; dy++)
-                [unroll] for (int dx = 0; dx < 3; dx++)
-                    a = min(a, q[cy + dy][cx + dx]), b = max(b, q[cy + dy][cx + dx]);
-            mn[cy][cx] = a, mx[cy][cx] = b;
-        }
-    float4 lo = lerp(lerp(mn[0][0], mn[0][1], t.x), lerp(mn[1][0], mn[1][1], t.x), t.y);
-    float4 hi = lerp(lerp(mx[0][0], mx[0][1], t.x), lerp(mx[1][0], mx[1][1], t.x), t.y);
-    float4 span = hi - lo;
-    const float sl = Luma(hi) - Luma(lo);
-    const bool byAlpha = span.a >= abs(sl);
-    const float ds = byAlpha ? span.a : abs(sl), dc = byAlpha ? c.a - lo.a : Luma(c) - Luma(lo);
-    const float u = saturate(dc / max(ds, 1e-4));
-    float ts = saturate((u - 0.5) * (S * 0.55) + 0.5);
-    ts = ts * ts * (3.0 - 2.0 * ts);
-    c = saturate(c + span * ((ts - u) * saturate((ds - 0.12) / 0.25)));
-    if (m0.y > 0.5)
-        c.rgb = lerp(c.rgb, float3(1.0, 0.0, 1.0), 0.4);
-    return c;
-}
-)";
+const char* kShader =
+#include "gs_shader_text.h"
+;
 
 struct Target
 {
@@ -1860,6 +893,9 @@ constexpr uint32_t kCacheMagic = 0x43535447, kCacheVersion = 105; // 'GTSC'
 
 std::wstring CachePath()
 {
+    wchar_t custom[MAX_PATH];
+    if (const DWORD cn = GetEnvironmentVariableW(L"GT4_SHADER_CACHE_FILE", custom, MAX_PATH); cn > 0 && cn < MAX_PATH)
+        return std::wstring(custom, cn);
     wchar_t path[MAX_PATH];
     const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
     std::wstring w(path, n);
@@ -2219,8 +1255,8 @@ void PrecompilePsos();
 size_t PsoKeyCount();
 UINT ScaleY();
 struct Grid { float x = 0, y = 0; bool operator==(const Grid&) const = default; }; // samples a GS pixel
-constexpr int kCurvePass = -3; // and: a whole target through the colour curves (CurvePass)
-constexpr int kDeadPrim = -1; // GsPrim::type: left out (taking it out of the list moves everything after it: some 300 bytes each)
+constexpr int kCurvePass = hal::GsPrim::kCurvePass; // and: a whole target through the colour curves (CurvePass)
+constexpr int kDeadPrim = hal::GsPrim::kDeadPrim; // GsPrim::type: left out (taking it out of the list moves everything after it: some 300 bytes each)
 struct PixelSize { UINT w = 0, h = 0; };
 struct PictureGrids { uint64_t at = ~0ull; Grid whole, scene, wide; };
 void AbSinkHolds(const PictureGrids& g);
@@ -2480,7 +1516,7 @@ bool Init()
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.rtvHeap));
     hd = { D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kUpRtvs };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.upRtvHeap));
-    hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvs, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
+    hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSrvCapacity, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.srvHeap));
     hd = { D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kDsvs };
     g_r.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_r.dsvHeap));
@@ -2588,94 +1624,7 @@ bool NativeNow()
     return g_native.h && (!turn || (int(hal::GameSeconds()) & 1));
 }
 
-// Retired textures' resources are released on a thread of their own: thousands of them at once
-// took the renderer ~450 ms, which held the game past its VBLANKs.
-void ReleaseLater(std::vector<ComPtr<ID3D12Resource>>&& dead)
-{
-    static std::mutex m;
-    static std::condition_variable cv;
-    static std::vector<ComPtr<ID3D12Resource>> pile;
-    static const bool started = [] {
-        std::thread([] {
-            for (;;)
-            {
-                std::vector<ComPtr<ID3D12Resource>> mine;
-                {
-                    std::unique_lock lock(m);
-                    cv.wait(lock, [] { return !pile.empty(); });
-                    mine.swap(pile);
-                }
-                mine.clear();
-            }
-        }).detach();
-        return true;
-    }();
-    (void)started;
-    {
-        std::lock_guard lock(m);
-        for (auto& r : dead)
-            pile.push_back(std::move(r));
-    }
-    cv.notify_one();
-}
-
-// A descriptor slot. When the heap is full, textures no frame in flight can still read are
-// retired (their slots were handed out again by a plain wrap before, which overwrote live
-// textures' and targets' views: a long-cached CLUT then read some other texture).
-UINT AllocSrv()
-{
-    if (g_r.freeSrv.empty() && g_r.nextSrv < kSrvs)
-        return g_r.nextSrv++;
-    if (g_r.freeSrv.empty())
-    {
-        std::vector<ComPtr<ID3D12Resource>> dead;
-        for (auto it = g_r.textures.begin(); it != g_r.textures.end();)
-            if (it->second.lastUse + kFrames < g_r.number)
-            {
-                g_r.freeSrv.push_back(it->second.srv);
-                dead.push_back(std::move(it->second.tex));
-                g_texBytes -= it->second.bytes;
-                it = g_r.textures.erase(it);
-            }
-            else
-                ++it;
-        ReleaseLater(std::move(dead));
-        Log("gs renderer: descriptor heap full, %zu textures retired, %zu kept", g_r.freeSrv.size(), g_r.textures.size());
-        if (g_r.freeSrv.empty())
-            Fatal("gs renderer: out of texture descriptors (%zu textures in use)", g_r.textures.size());
-    }
-    const UINT srv = g_r.freeSrv.back();
-    g_r.freeSrv.pop_back();
-    return srv;
-}
-
-// RTV and DSV slots: those of targets and Z buffers TrimTargets let go are used again (a view
-// is read when OMSetRenderTargets is recorded, so a slot is free at once). The heaps used to be
-// filled once over: at a high render scale with no trimming, a long session would run off the end.
-UINT AllocRtv()
-{
-    if (!g_r.freeRtv.empty())
-    {
-        const UINT i = g_r.freeRtv.back();
-        g_r.freeRtv.pop_back();
-        return i;
-    }
-    if (g_r.nextRtv >= kRtvs)
-        Fatal("gs renderer: out of render target views (%zu targets)", g_r.targets.size());
-    return g_r.nextRtv++;
-}
-UINT AllocDsv()
-{
-    if (!g_r.freeDsv.empty())
-    {
-        const UINT i = g_r.freeDsv.back();
-        g_r.freeDsv.pop_back();
-        return i;
-    }
-    if (g_r.nextDsv >= kDsvs)
-        Fatal("gs renderer: out of depth stencil views (%zu Z buffers)", g_r.depths.size());
-    return g_r.nextDsv++;
-}
+#include "renderer/descriptors.inl"
 
 void TransitionAt(ID3D12GraphicsCommandList* list, Target& t, D3D12_RESOURCE_STATES to, int line);
 #define GpuMark(target) PresenterGpuMark(uint32_t(__LINE__) << 16 | (uint32_t(target) & 0xFFFF))
@@ -2779,27 +1728,22 @@ bool PagesOn()
     static const bool on = !getenv("GT4_TARGET_PAGES") || atoi(getenv("GT4_TARGET_PAGES")) != 0;
     return on;
 }
-uint64_t g_pageAt[512]; // by GS page (8 KB): the last picture that drew into it
+renderer::PageHistory g_pageAt; // by GS page (8 KB): the last picture that drew into it
 // x (a Target or a Depth at page `first`) is used (written: drawn into) down to line h, `fbw` pages wide, in pixel format psm
 template <class X> void NotePages(X& x, uint32_t first, uint32_t fbw, uint32_t psm, UINT h, bool written = true)
 {
     const UINT rows = psm & 2 ? 64 : 32, n = std::max(1u, fbw) * ((h + rows - 1) / rows);
-    const uint32_t end = std::min(512u, first + n);
     if (x.pagesAt != g_r.number || x.pages < n)
         x.pages = x.pagesAt == g_r.number ? std::max(x.pages, n) : n, x.pagesAt = g_r.number;
-    if (written && end > first && (g_pageAt[first] != g_r.number || g_pageAt[end - 1] != g_r.number))
-        for (uint32_t i = first; i < end; i++)
-            g_pageAt[i] = g_r.number;
+    if (written)
+        g_pageAt.Write(first, n, g_r.number);
 }
 // (unused for a few pictures, too: in-between ones and other views draw what the first drew)
 template <class X> bool DrawnOver(const X& x, uint32_t first)
 {
     if (!PagesOn() || !x.pages || x.lastUse + 4 >= g_r.number)
         return false;
-    UINT over = 0, all = 0;
-    for (uint32_t i = first; i < std::min(512u, first + x.pages); i++)
-        all++, over += g_pageAt[i] > x.lastUse;
-    return all && over * 2 >= all;
+    return g_pageAt.MostlyReplaced(first, x.pages, x.lastUse);
 }
 
 // What the draws at an FBP asked of its target's grid (Target::tallAt and on), for the next target there
@@ -2879,7 +1823,7 @@ Target& RealTargetFor(uint32_t fbp, ID3D12GraphicsCommandList* list, UINT w = 0,
 void CopyWhole(ID3D12GraphicsCommandList* list, ID3D12Resource* to, ID3D12Resource* from)
 {
     const D3D12_RESOURCE_DESC a = from->GetDesc(), b = to->GetDesc();
-    if (a.Width != b.Width || a.Height != b.Height)
+    if (to == from || !renderer::MatchingSurfaces(a, b))
     {
         static int told = 0;
         if (told < 20)
@@ -4512,7 +3456,7 @@ Target& SelfCopy(Target& t, ID3D12GraphicsCommandList* list, const D3D12_BOX* bo
         }
         AbTransition(list, t, D3D12_RESOURCE_STATE_COPY_SOURCE);
         AbTransition(list, c, D3D12_RESOURCE_STATE_COPY_DEST);
-        g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyResource(c.ab.Get(), t.ab.Get());
+        CopyWhole(list, c.ab.Get(), t.ab.Get());
         AbTransition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
     c.w = t.w, c.h = t.h;
@@ -4690,428 +3634,11 @@ void SetConsts(ID3D12GraphicsCommandList* list, const float* c, UINT n, UINT at)
     map += 256, gpu += 256, left--;
 }
 
-// the copy of a texture's pixels into its new resource, from the ring
-struct MipPlan { UINT n = 0; struct { UINT w = 0, h = 0, pitch = 0; UINT64 at = 0; } l[8]; UINT64 bytes = 0; };
-void RecordUpload(ID3D12GraphicsCommandList* list, ID3D12Resource* tex, ID3D12Resource* from, UINT64 off, UINT tw, UINT th, UINT pitch, const MipPlan* plan = nullptr)
-{
-    FirstUse(list, tex);
-    for (UINT k = 1; plan && k < plan->n; k++)
-    {
-        D3D12_TEXTURE_COPY_LOCATION md{ tex, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX }, ms{ from, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
-        md.SubresourceIndex = k;
-        ms.PlacedFootprint.Offset = off + plan->l[k].at;
-        ms.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, plan->l[k].w, plan->l[k].h, 1, plan->l[k].pitch };
-        g_cnt.copies++, Noted(list, __LINE__)->CopyTextureRegion(&md, 0, 0, 0, &ms, nullptr);
-    }
-    D3D12_TEXTURE_COPY_LOCATION dst{ tex, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
-    D3D12_TEXTURE_COPY_LOCATION src{ from, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
-    src.PlacedFootprint.Offset = off;
-    src.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, tw, th, 1, pitch };
-    g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition.pResource = tex;
-    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-    b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &b);
-}
+#include "renderer/texture_upload.inl"
 
-// A texture for TEX0, decoded from local memory: 32/24/16-bit colour, and 8/4-bit indices through the CLUT.
-UINT TextureFor(const hal::GsTexture& tx, ID3D12GraphicsCommandList* list)
-{
-    // keyed by content: one frame can hold several snapshots of the same TEX0 (glyph caches)
-    const uint32_t tw = tx.w, th = tx.h;
-    const std::vector<uint32_t>& pixels = tx.pixels;
-    const uint64_t hash = tx.hash, key = tx.hash;
-    auto it = g_r.textures.find(key);
-    if (it != g_r.textures.end() && it->second.hash == hash)
-    {
-        it->second.lastUse = g_r.number;
-        g_texAlphaMin = it->second.alphaMin, g_texMips = it->second.mips, g_texCut = it->second.cutout;
-        return it->second.srv;
-    }
-    const auto texT0 = std::chrono::steady_clock::now();
-    struct TexTime { std::chrono::steady_clock::time_point t0; ~TexTime() { g_hitch.texMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); } } texTime{ texT0 };
-    Texture& t = g_r.textures[key];
-    g_hitch.textures++, g_hitch.uploadKb += tw * th * 4 / 1024;
-    t.hash = hash;
-    t.lastUse = g_r.number;
-    g_texAlphaMin = t.alphaMin = LeastAlpha(tx), g_texMips = t.mips = false, g_texCut = t.cutout = false;
-    const auto ms = [](std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); };
-    auto c0 = std::chrono::steady_clock::now();
-    t.tex = GsTexture2D(tw, th);
-    g_texBytes += uint64_t(tw) * th * 4 - t.bytes, t.bytes = tw * th * 4;
-    g_hitch.createMs += ms(c0);
-    if (!t.srv)
-        t.srv = AllocSrv();
-    MakeSrv(t.tex.Get(), t.srv);
-    const UINT pitch = (tw * 4 + 255) & ~255u;
-    c0 = std::chrono::steady_clock::now();
-    uint8_t* p;
-    const auto [from, off] = RingAlloc(UINT64(pitch) * th, p);
-    g_hitch.bufMs += ms(c0);
-    c0 = std::chrono::steady_clock::now();
-    for (uint32_t y = 0; y < th; y++)
-        memcpy(p + size_t(y) * pitch, &pixels[size_t(y) * tw], tw * 4);
-    g_hitch.copyMs += ms(c0);
-    RecordUpload(list, t.tex.Get(), from, off, tw, th, pitch);
-    return t.srv;
-}
+#include "renderer/texture_packs.inl"
 
-// Texture packs (hal/texpack.h): the pictures drawn in place of the game's textures. A picture is read, shrunk
-// and put into an upload buffer by two threads when a draw first wants it (the game's own texture shows until
-// then), copied to the card at the start of a later picture, and let go when the packs hold more than their
-// share of the video memory (the longest unseen first).
-struct PackPicture
-{
-    enum : uint8_t { kNone, kAsked, kLive, kBad } state = kNone;
-    ComPtr<ID3D12Resource> tex;
-    UINT srv = 0;
-    uint64_t lastUse = 0, bytes = 0;
-};
-std::vector<PackPicture> g_packs; // by hal::PackFile's numbers
-uint64_t g_packBytes = 0;         // in the live ones
-std::atomic<int64_t> g_packPending{ 0 }; // bytes read and not copied yet
-struct PackReady
-{
-    int picture = -1;
-    ComPtr<ID3D12Resource> tex, from;
-    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> at;
-    UINT levels = 0;
-    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-    uint64_t bytes = 0;
-};
-std::mutex g_packMutex;
-std::condition_variable g_packWork;
-std::deque<int> g_packAsked;
-std::vector<PackReady> g_packReady;
-
-// gt4.ini's texture_packs, and GT4_PACK_MB (test runs): the video memory they may hold
-uint64_t PackBudget()
-{
-    static const uint64_t budget = [] {
-        if (const char* e = getenv("GT4_PACK_MB"))
-            return uint64_t(std::max(1, atoi(e))) << 20;
-        const uint64_t b = PresenterVideoMemoryBudget();
-        const uint32_t mb = b ? uint32_t(b >> 20) : 2048;
-        Log("texture packs: %u MB of video memory for the game", mb);
-        return uint64_t(std::clamp(mb / 3, 256u, 4096u)) << 20;
-    }();
-    return budget;
-}
-
-void PackLoop()
-{
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    for (;;)
-    {
-        PackReady r;
-        {
-            std::unique_lock lock(g_packMutex);
-            // (what is read waits in this process's memory, 32-bit: no more than 96 MB of it)
-            g_packWork.wait(lock, [] { return !g_packAsked.empty() && g_packPending.load() < (96 << 20); });
-            r.picture = g_packAsked.back(), g_packAsked.pop_back(); // the newest first: it is on the screen now
-        }
-        const std::filesystem::path file = hal::PackFile(r.picture);
-        PackImage im;
-        const char* why = "";
-        bool ok = false;
-        try
-        {
-            ok = LoadPackImage(file, 2048, im, why);
-        }
-        catch (const std::bad_alloc&)
-        {
-            why = "no memory left for it";
-        }
-        if (ok)
-        {
-            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
-            D3D12_RESOURCE_DESC rd{};
-            rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            rd.Width = im.levels[0].w, rd.Height = im.levels[0].h;
-            rd.DepthOrArraySize = 1, rd.MipLevels = UINT16(im.levels.size());
-            rd.Format = im.format;
-            rd.SampleDesc.Count = 1;
-            r.levels = rd.MipLevels, r.format = im.format, r.at.resize(r.levels);
-            UINT64 size = 0;
-            g_r.device->GetCopyableFootprints(&rd, 0, r.levels, 0, r.at.data(), nullptr, nullptr, &size);
-            r.bytes = g_r.device->GetResourceAllocationInfo(0, 1, &rd).SizeInBytes;
-            ok = SUCCEEDED(g_r.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&r.tex)));
-            uint8_t* p = nullptr;
-            if (ok)
-                r.from = Buffer(size, D3D12_HEAP_TYPE_UPLOAD);
-            ok = ok && r.from && SUCCEEDED(r.from->Map(0, nullptr, reinterpret_cast<void**>(&p)));
-            if (ok)
-            {
-                for (UINT k = 0; k < r.levels; k++)
-                {
-                    const PackLevel& l = im.levels[k];
-                    for (UINT y = 0; y < l.rows; y++)
-                        memcpy(p + r.at[k].Offset + size_t(y) * r.at[k].Footprint.RowPitch, im.bytes.data() + l.at + size_t(y) * l.pitch, l.pitch);
-                }
-                r.from->Unmap(0, nullptr);
-            }
-            else
-                why = "no memory left for it";
-        }
-        if (!ok)
-        {
-            static std::atomic<int> told{ 0 };
-            if (told++ < 20)
-                Log("texture packs: %s left out: %s", file.filename().u8string().c_str(), why);
-            r.tex = nullptr, r.from = nullptr, r.bytes = 0;
-        }
-        std::lock_guard lock(g_packMutex);
-        g_packPending += int64_t(r.bytes);
-        g_packReady.push_back(std::move(r));
-    }
-}
-
-// Start of a picture: what the threads have read copied to the card, and the share of memory kept to
-void PackUploads(ID3D12GraphicsCommandList* list)
-{
-    static std::vector<PackReady> ready;
-    ready.clear();
-    if (g_packs.empty())
-        return;
-    {
-        std::lock_guard lock(g_packMutex);
-        uint64_t bytes = 0; // (32 MB a picture: more would hold it up)
-        size_t n = 0;
-        for (; n < g_packReady.size() && (n == 0 || bytes + g_packReady[n].bytes <= (32u << 20)); n++)
-            bytes += g_packReady[n].bytes, ready.push_back(std::move(g_packReady[n]));
-        g_packReady.erase(g_packReady.begin(), g_packReady.begin() + ptrdiff_t(n));
-        g_packPending -= int64_t(bytes);
-    }
-    if (!ready.empty())
-        g_packWork.notify_all();
-    for (PackReady& r : ready)
-    {
-        PackPicture& k = g_packs[size_t(r.picture)];
-        if (!r.tex)
-        {
-            k.state = PackPicture::kBad;
-            continue;
-        }
-        for (UINT n = 0; n < r.levels; n++)
-        {
-            D3D12_TEXTURE_COPY_LOCATION dst{ r.tex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
-            dst.SubresourceIndex = n;
-            D3D12_TEXTURE_COPY_LOCATION src{ r.from.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
-            src.PlacedFootprint = r.at[n];
-            g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-        }
-        D3D12_RESOURCE_BARRIER b{};
-        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition.pResource = r.tex.Get();
-        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &b);
-        g_r.uploads[g_r.frame].push_back(std::move(r.from));
-        k.srv = AllocSrv();
-        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
-        sd.Format = r.format;
-        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        sd.Texture2D.MipLevels = r.levels;
-        g_r.device->CreateShaderResourceView(r.tex.Get(), &sd, SrvCpu(k.srv));
-        k.tex = std::move(r.tex), k.bytes = r.bytes, k.lastUse = g_r.number, k.state = PackPicture::kLive;
-        g_packBytes += k.bytes;
-    }
-    // (no more than half the views either: the game's own textures need theirs)
-    static size_t live = 0;
-    for (const PackReady& r : ready)
-        live += g_packs[size_t(r.picture)].state == PackPicture::kLive;
-    if (g_packBytes <= PackBudget() && live <= kSrvs / 2)
-        return;
-    static std::vector<std::pair<uint64_t, uint32_t>> order;
-    order.clear();
-    for (size_t i = 0; i < g_packs.size(); i++)
-        if (g_packs[i].state == PackPicture::kLive && g_packs[i].lastUse + 120 < g_r.number)
-            order.push_back({ g_packs[i].lastUse, uint32_t(i) });
-    std::sort(order.begin(), order.end());
-    size_t gone = 0;
-    for (const auto& [use, i] : order)
-    {
-        if (g_packBytes <= PackBudget() * 3 / 4 && live <= kSrvs * 3 / 8)
-            break;
-        PackPicture& k = g_packs[i];
-        g_r.uploads[g_r.frame].push_back(std::move(k.tex));
-        g_r.deadSrv[g_r.frame].push_back(k.srv);
-        g_packBytes -= k.bytes, live--, gone++;
-        k = {};
-    }
-    static int told = 0;
-    if (gone && told < 20)
-        told++, Log("texture packs: %zu pictures let go, %zu kept (%llu MB)", gone, live, (unsigned long long)(g_packBytes >> 20));
-}
-
-// The pack picture for a texture the game draws (0: none, or not read yet), asked for the first time
-UINT PackFor(int n)
-{
-    if (!GetSettings().texturePacks)
-        return 0;
-    if (g_packs.empty())
-    {
-        g_packs.resize(size_t(hal::PackCount()));
-        Log("texture packs: up to %llu MB of video memory", (unsigned long long)(PackBudget() >> 20));
-        for (int k = 0; k < 2; k++)
-            std::thread(PackLoop).detach();
-    }
-    PackPicture& k = g_packs[size_t(n)];
-    k.lastUse = g_r.number;
-    if (k.state == PackPicture::kLive)
-        return k.srv;
-    // (its share full of what is on the screen: the rest stay the game's own)
-    if (k.state == PackPicture::kNone && g_packBytes < PackBudget())
-    {
-        k.state = PackPicture::kAsked;
-        std::lock_guard lock(g_packMutex);
-        g_packAsked.push_back(n);
-        g_packWork.notify_one();
-    }
-    return 0;
-}
-
-// The older upscaler: gt4.ini ui_upscale, or GT4_UI_UPSCALE (off, 1080p, 1440p, 2-4) over it
-UINT UiUpscale()
-{
-    static const UINT s = [] {
-        uint32_t v = GetSettings().uiUpscale;
-        if (const char* e = getenv("GT4_UI_UPSCALE"))
-            v = ParseUiUpscale(e);
-        v = std::clamp<uint32_t>(v, 1, 4);
-        if (v > 1)
-            Log("gs renderer: UI art drawn %ux larger (ui_upscale)", v);
-        return UINT(v);
-    }();
-    return s;
-}
-
-// Enhancements, Sharp UI: gt4.ini sharp_ui, or GT4_SHARP_HUD=0|1 over it
-bool SharpHud()
-{
-    static const char* const e = getenv("GT4_SHARP_HUD");
-    return e ? *e != '0' : GetSettings().sharpHud;
-}
-
-// A run drawing 2D art (menus, fonts, the race HUD): a texture decoded from local memory, magnified with the
-// bilinear filter, at a fixed Q (UV, or STQ with Q 1: no perspective). 3D textures (Q varies), the colour
-// passes' tables (point sampled, or read through the 8-bit index path) and render targets stay as they are.
-bool UiArt(const hal::GsPrim& p)
-{
-    if (p.type < 3 || p.type > 6 || !((p.tex1 >> 5) & 1))
-        return false;
-    if ((p.prim >> 8) & 1)
-        return true;
-    for (int n = 0; n < p.count; n++)
-        if (p.v[n].q != 1.0f)
-            return false;
-    return true;
-}
-
-// The UI texture tx drawn S times larger, made the first time it is drawn (upscaleps) from its decoded copy
-// (baseSrv, as TextureFor made it): kept by tx's content hash like the others, so a glyph cache's every
-// snapshot gets its own. 0: none (too large). The draw's UVs and CLAMP stay in GS texels (TexelHi), so
-// nothing moves; only the texels are finer.
-UINT UpscaledFor(const hal::GsTexture& tx, uint64_t tex0, UINT baseSrv, ID3D12GraphicsCommandList* list, UINT S)
-{
-    const uint64_t key = (tx.hash ^ (0xC2B2AE3D27D4EB4Full * S)) | 1; // (a key of its own beside the decoded texture's)
-    if (const auto it = g_r.textures.find(key); it != g_r.textures.end())
-    {
-        it->second.lastUse = g_r.number;
-        return it->second.srv;
-    }
-    const UINT w = tx.w * S, h = tx.h * S;
-    if (!g_r.psoUpscale || !baseSrv || w > 8192 || h > 8192)
-        return 0;
-    static const bool tint = getenv("GT4_UI_UPSCALE_TINT") != nullptr;
-    Texture& t = g_r.textures[key]; // (an unordered_map: other elements stay where they are, iterators may not)
-    // One of the same size that no picture in flight reads any more is drawn anew instead of a new one: HUD textures that
-    // change all the time (Hong Kong's) made a new one at about 2 ms each, several a picture. GT4_UP_REUSE=0: never.
-    static const bool reuse = !getenv("GT4_UP_REUSE") || atoi(getenv("GT4_UP_REUSE")) != 0;
-    auto old = g_r.textures.end();
-    for (auto it = g_r.textures.begin(); reuse && it != g_r.textures.end(); ++it)
-        if (it->first != key && it->second.upW == w && it->second.upH == h && it->second.tex && it->second.lastUse + kFrames + 2 < g_r.number &&
-            (old == g_r.textures.end() || it->second.lastUse < old->second.lastUse))
-            old = it;
-    if (old != g_r.textures.end())
-    {
-        t.tex = std::move(old->second.tex), t.srv = old->second.srv, t.bytes = old->second.bytes;
-        g_r.textures.erase(old);
-        D3D12_RESOURCE_BARRIER rb{};
-        rb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        rb.Transition.pResource = t.tex.Get();
-        rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        rb.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        rb.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-        NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &rb);
-    }
-    else
-    {
-        t.tex = PlacedTexture2D(g_rtHeaps, w, h, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
-        g_texBytes += uint64_t(w) * h * 4 - t.bytes, t.bytes = w * h * 4;
-        if (!t.srv)
-            t.srv = AllocSrv();
-        MakeSrv(t.tex.Get(), t.srv);
-    }
-    t.hash = key, t.upW = w, t.upH = h;
-    t.lastUse = g_r.number;
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_r.upRtvHeap->GetCPUDescriptorHandleForHeapStart();
-    rtv.ptr += SIZE_T(g_r.upRtvNext++ % kUpRtvs) * g_r.rtvStride;
-    g_r.device->CreateRenderTargetView(t.tex.Get(), nullptr, rtv);
-    FirstUse(list, t.tex.Get());
-    Noted(list, __LINE__)->DiscardResource(t.tex.Get(), nullptr); // (a placed target starts undefined: every texel is drawn)
-    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-    const D3D12_VIEWPORT vp{ 0, 0, float(w), float(h), 0, 1 };
-    const D3D12_RECT rect{ 0, 0, LONG(w), LONG(h) };
-    list->RSSetViewports(1, &vp);
-    list->RSSetScissorRects(1, &rect);
-    list->SetPipelineState(g_r.psoUpscale.Get());
-    g_bound.Forget();
-    list->SetGraphicsRootDescriptorTable(1, SrvGpu(baseSrv));
-    float c[kConsts] = {};
-    c[8] = float(S), c[9] = tint ? 1.0f : 0.0f; // m0
-    c[12] = float(tx.w), c[13] = float(tx.h);   // m1
-    SetConsts(list, c, kConsts, 0);
-    g_cnt.worked = true, g_cnt.draws++, Noted(list, __LINE__)->DrawInstanced(3, 1, 0, 0);
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition.pResource = t.tex.Get();
-    b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    // a glyph atlas the game drew text from, with a PC font (ui_font): its glyphs over the upscaled ones
-    uint64_t fontId = 0;
-    if (const std::vector<UiGlyphImage> glyphs = UiFontGlyphs(tex0, tx, S, fontId); !glyphs.empty())
-    {
-        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-        NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &b);
-        for (const UiGlyphImage& g : glyphs)
-        {
-            const UINT pitch = (g.w * 4 + 255) & ~255u;
-            uint8_t* p;
-            const auto [from, off] = RingAlloc(UINT64(pitch) * g.h, p);
-            for (uint32_t y = 0; y < g.h; y++)
-                memcpy(p + size_t(y) * pitch, &g.rgba[size_t(y) * g.w], g.w * 4);
-            D3D12_TEXTURE_COPY_LOCATION dst{ t.tex.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
-            D3D12_TEXTURE_COPY_LOCATION src{ from, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT };
-            src.PlacedFootprint.Offset = off;
-            src.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, g.w, g.h, 1, pitch };
-            g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyTextureRegion(&dst, g.x, g.y, 0, &src, nullptr);
-        }
-        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-        b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    }
-    NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &b);
-    g_hitch.textures++, g_hitch.uploadKb += w * h * 4 / 1024;
-    static unsigned told = 0;
-    if (told < 8)
-        told++, Log("gs renderer: UI texture %ux%u drawn %ux larger (%016llX)", tx.w, tx.h, S, (unsigned long long)tx.hash);
-    return t.srv;
-}
+#include "renderer/hud_upscale.inl"
 
 // the colour bytes as floats (MakeVertex): tables of the same divisions. (Out here, not a static
 // in the function: MSVC checks a function's statics through thread-local storage at every call.)
@@ -5260,7 +3787,7 @@ void TrimTextures()
     static std::vector<std::pair<uint64_t, uint64_t>> order; // lastUse, key
     order.clear();
     for (const auto& [key, t] : g_r.textures)
-        if (t.lastUse + kFrames < g_r.number)
+        if (renderer::CanRetire(t.srv, t.lastUse, g_r.number, kFrames))
             order.push_back({ t.lastUse, key });
     std::sort(order.begin(), order.end());
     std::vector<ComPtr<ID3D12Resource>> dead;
@@ -5698,9 +4225,8 @@ void PrepareTextures(const hal::GsFrame& f, ID3D12GraphicsCommandList* list)
     });
     for (Job& j : jobs)
     {
-        Texture& t = g_r.textures[j.tx->hash];
+        Texture& t = ReserveTexture(j.tx->hash);
         t.hash = j.tx->hash;
-        t.lastUse = g_r.number;
         t.alphaMin = j.alphaMin, t.cutout = j.cutout;
         if (t.tex) // (there without mipmaps: pictures in flight read it and its view)
         {
@@ -5733,1442 +4259,8 @@ struct VertexRun { float fbW, fbH, zmax, s, sy; bool textured, memAligned; float
 struct VertexJob { uint32_t prim, at, run; }; // (at: kShapeJob for a native shape, its constants)
 constexpr uint32_t kShapeJob = 0xFFFFFFFFu;
 
-// ---- native shapes (src/native) ----
-// PsoFor's key bits: a shape, and its culling (0 none, 1 back faces, 2 front faces)
-constexpr uint32_t kNativeBit = 1u << 24;
-inline uint32_t NativeKey(uint32_t cull) { return kNativeBit | cull << 25; }
-ComPtr<ID3D12Resource> g_meshRing;
-uint8_t* g_meshMirror = nullptr; // the same bytes for the CPU (the cars' triangles for the ray-traced shadows)
+#include "renderer/native_geometry.inl"
 
-// The meshes the VU1 thread has put in its ring since the last picture, into the GPU's copy of it
-void UploadMeshes(ID3D12GraphicsCommandList* list)
-{
-    static std::vector<native::MeshUpload> ups;
-    static std::vector<uint8_t> data;
-    constexpr D3D12_RESOURCE_STATES kRead = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDEX_BUFFER;
-    static D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COPY_DEST;
-    if (!g_meshRing)
-    {
-        D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
-        D3D12_RESOURCE_DESC rd{};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = native::kMeshRing + livery::kBytes; // (the decals' table and atlas after the meshes: livery.h)
-        rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
-        rd.SampleDesc.Count = 1;
-        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        if (FAILED(g_r.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_meshRing))))
-            return;
-        state = D3D12_RESOURCE_STATE_COMMON;
-    }
-    native::TakeUploads(ups, data);
-    const auto to = [&](D3D12_RESOURCE_STATES s) {
-        if (state == s)
-            return;
-        D3D12_RESOURCE_BARRIER b{};
-        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition = { g_meshRing.Get(), 0, state, s };
-        NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &b);
-        state = s;
-    };
-    if (!ups.empty())
-    {
-        uint8_t* at;
-        const auto [from, off] = RingAlloc(data.size(), at);
-        memcpy(at, data.data(), data.size());
-        if (!g_meshMirror)
-            g_meshMirror = static_cast<uint8_t*>(VirtualAlloc(nullptr, native::kMeshRing, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-        for (const native::MeshUpload& u : ups)
-            if (g_meshMirror)
-                memcpy(g_meshMirror + u.at, data.data() + u.from, u.bytes);
-        to(D3D12_RESOURCE_STATE_COPY_DEST);
-        for (const native::MeshUpload& u : ups)
-            g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), u.at, from, off + u.from, u.bytes);
-    }
-    // the livery's decals: the table when it changed, the atlas when its pictures did
-    static uint32_t liveryTable = 0, liveryAtlas = 0;
-    uint32_t tv = 0, av = 0;
-    if (livery::Blob(tv, av))
-        for (const bool atlas : { false, true })
-        {
-            uint32_t& seen = atlas ? liveryAtlas : liveryTable;
-            if ((atlas ? av : tv) == seen)
-                continue;
-            seen = atlas ? av : tv;
-            const size_t start = atlas ? livery::kHeaderBytes : 0, bytes = atlas ? livery::kBytes - livery::kHeaderBytes : livery::kHeaderBytes;
-            uint8_t* at;
-            const auto [from, off] = RingAlloc(bytes, at);
-            livery::Copy(at, start, bytes);
-            to(D3D12_RESOURCE_STATE_COPY_DEST);
-            g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, bytes);
-        }
-    // the paint faces painted on since the last picture (1 MB each)
-    for (uint64_t dirty = livery::TakePaintDirty(); dirty; dirty &= dirty - 1)
-    {
-        const size_t face = size_t(std::countr_zero(dirty));
-        // (its colours, and how metallic it is)
-        for (const auto& [start, bytes] : { std::pair{ livery::kPaintOffset + face * livery::kPaintFaceBytes, size_t(livery::kPaintFaceBytes) },
-                                            std::pair{ livery::kMetalOffset + face * livery::kMetalFaceBytes, size_t(livery::kMetalFaceBytes) } })
-        {
-            uint8_t* at;
-            const auto [from, off] = RingAlloc(bytes, at);
-            livery::Copy(at, start, bytes);
-            to(D3D12_RESOURCE_STATE_COPY_DEST);
-            g_cnt.worked = true, Noted(list, __LINE__)->CopyBufferRegion(g_meshRing.Get(), native::kMeshRing + start, from, off, bytes);
-        }
-    }
-    to(kRead);
-}
-
-// The frame's shape constants copied to the GPU's own memory first (recorded here, run once the picture's draws
-// have filled `from` in): every small draw reads its 256 bytes before it can start, and over PCIe that showed
-D3D12_GPU_VIRTUAL_ADDRESS ShapeConstants(ID3D12GraphicsCommandList* list, ID3D12Resource* from, UINT64 off, UINT64 bytes, int which = 0)
-{
-    static const bool direct = getenv("GT4_NATIVE_CB") && atoi(getenv("GT4_NATIVE_CB")) == 0; // (tests)
-    static struct { ComPtr<ID3D12Resource> buf; UINT64 size = 0; } own[2][kFrames]; // (which 1: the merged shapes' indices)
-    auto& o = own[which][g_r.frame];
-    if (direct)
-        return from->GetGPUVirtualAddress() + off;
-    if (o.size < bytes)
-    {
-        if (o.buf)
-            g_r.uploads[g_r.frame].push_back(o.buf);
-        o.size = std::max<UINT64>(bytes * 2, 1u << 20);
-        D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_DEFAULT };
-        D3D12_RESOURCE_DESC rd{};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-        rd.Width = o.size;
-        rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
-        rd.SampleDesc.Count = 1;
-        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-        o.buf.Reset();
-        if (FAILED(g_r.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&o.buf))))
-        {
-            o.size = 0;
-            return from->GetGPUVirtualAddress() + off;
-        }
-    }
-    // (a buffer: COMMON at the start of every command list, promoted to COPY_DEST by the copy)
-    Noted(list, __LINE__)->CopyBufferRegion(o.buf.Get(), 0, from, off, bytes);
-    D3D12_RESOURCE_BARRIER b{};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Transition = { o.buf.Get(), 0, D3D12_RESOURCE_STATE_COPY_DEST, which ? D3D12_RESOURCE_STATE_INDEX_BUFFER : D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE };
-    g_cnt.worked = true, NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &b);
-    return o.buf->GetGPUVirtualAddress();
-}
-
-constexpr size_t kShapeBytes = 512; // a shape's constants in the picture's upload memory (a constant buffer starts at a multiple of 256)
-// The livery (livery.h): which of the picture's shapes are a car body's paint, and that body's box. A car's body is a
-// run of shapes with one matrix, lit, with GT4's reflection layer among them, car-shaped; its wheels and the course
-// have matrices of their own. A body gets the livery made for its size (one car model). GT4_LIVERY_CAR=n: only the
-// n-th body of a picture (0: the first drawn).
-std::vector<uint8_t> g_liveryClass; // by GsFrame::shapes' index: what the shape is (LiveryClass)
-// The player's headlights' light in the colour painted on them (livery::HeadlightTint): the flare sprites (by prim) and GT4's
-// lamp glows (tint shapes, by GsFrame::shapes' index) at the front of the player's car, and the colour
-std::unordered_map<uint32_t, std::array<float, 3>> g_beamSprites, g_beamShapes;
-// A car body's shape's texture, for the livery: its mean colour and how busy it is (the mean change from a texel to the
-// next, in RGB summed): kept by the texture's hash. Untextured: none (busy 0, colour -1).
-// And the same of its solid part alone (texels that are not see-through, nor black), and how much of it that is; and of the
-// bright of those alone (vivid: a pillar on a sheet of dark glass).
-struct TexLook { float rgb[3] = { -1, -1, -1 }; float busy = 0; uint64_t hash = 0; float solidRgb[3] = {}, solidBusy = 0, solid = 0, black = 0, vividRgb[3] = {}, vividBusy = 0, vivid = 0; };
-static TexLook LiveryTexLook(const hal::GsFrame& f, const hal::GsPrim& p)
-{
-    if (!((p.prim >> 4) & 1) || p.tex < 0 || size_t(p.tex) >= f.textures.size() || !f.textures[size_t(p.tex)])
-        return {};
-    const hal::GsTexture& tx = *f.textures[size_t(p.tex)];
-    static std::unordered_map<uint64_t, TexLook> seen;
-    if (const auto it = seen.find(tx.hash); it != seen.end())
-        return it->second;
-    const size_t n = tx.pixels.size();
-    const uint32_t w = tx.w, h = std::min<uint32_t>(tx.h, w ? uint32_t(n / w) : 0);
-    double sum[3] = {}, busy = 0, count = 0, pairs = 0, solidSum[3] = {}, solidBusy = 0, solid = 0, solidPairs = 0, black = 0, vividSum[3] = {}, vivid = 0, vividBusy = 0, vividPairs = 0;
-    const auto opaque = [&](uint32_t x, uint32_t y) { // (alpha: 128 is solid, as the GS has it)
-        const uint32_t px = tx.pixels[size_t(y) * w + x];
-        return (px >> 24) >= 126;
-    };
-    const auto bright = [](const float* c) { return std::max({ c[0], c[1], c[2] }) > 0.08f; };
-    const auto strong = [](const float* c) { return std::max({ c[0], c[1], c[2] }) > 0.25f; };
-    const auto rgb = [&](uint32_t x, uint32_t y, float* o) {
-        const uint32_t px = tx.pixels[size_t(y) * w + x];
-        o[0] = float(px & 255) / 255.0f, o[1] = float((px >> 8) & 255) / 255.0f, o[2] = float((px >> 16) & 255) / 255.0f;
-    };
-    for (uint32_t y = 0; y < h; y++)
-        for (uint32_t x = 0; x < w; x++)
-        {
-            float c[3], r[3], d[3];
-            rgb(x, y, c);
-            for (int k = 0; k < 3; k++)
-                sum[k] += c[k];
-            count++;
-            const bool on = opaque(x, y) && bright(c);
-            if (on)
-            {
-                solid++;
-                for (int k = 0; k < 3; k++)
-                    solidSum[k] += c[k];
-                if (x + 1 < w && opaque(x + 1, y))
-                    if (rgb(x + 1, y, r); bright(r))
-                    {
-                        const double change = std::fabs(r[0] - c[0]) + std::fabs(r[1] - c[1]) + std::fabs(r[2] - c[2]);
-                        solidBusy += change, solidPairs++;
-                        if (strong(c) && strong(r))
-                            vividBusy += change, vividPairs++;
-                    }
-                if (strong(c))
-                {
-                    vivid++;
-                    for (int k = 0; k < 3; k++)
-                        vividSum[k] += c[k];
-                }
-            }
-            else if (opaque(x, y))
-                black++;
-            if (x + 1 < w)
-                rgb(x + 1, y, r), busy += std::fabs(r[0] - c[0]) + std::fabs(r[1] - c[1]) + std::fabs(r[2] - c[2]), pairs++;
-            if (y + 1 < h)
-                rgb(x, y + 1, d), busy += std::fabs(d[0] - c[0]) + std::fabs(d[1] - c[1]) + std::fabs(d[2] - c[2]), pairs++;
-        }
-    TexLook look;
-    look.hash = tx.hash;
-    if (count)
-        for (int k = 0; k < 3; k++)
-            look.rgb[k] = float(sum[k] / count);
-    look.busy = pairs ? float(busy / pairs) : 0.0f;
-    if (solid)
-        for (int k = 0; k < 3; k++)
-            look.solidRgb[k] = float(solidSum[k] / solid), look.vividRgb[k] = vivid ? float(vividSum[k] / vivid) : 0.0f;
-    look.vivid = count ? float(vivid / count) : 0.0f, look.vividBusy = vividPairs ? float(vividBusy / vividPairs) : 0.0f;
-    look.solidBusy = solidPairs ? float(solidBusy / solidPairs) : 0.0f, look.solid = count ? float(solid / count) : 0.0f, look.black = count ? float(black / count) : 0.0f;
-    if (static const char* dump = getenv("GT4_LIVERY_DUMP"); dump && count) // (tests: each car texture's picture, named by its numbers)
-    {
-        char name[512];
-        snprintf(name, sizeof name, "%s\\b%03d_c%03d-%03d-%03d_%ux%u_%016llx.pam", dump, int(look.busy * 1000), int(look.rgb[0] * 255), int(look.rgb[1] * 255),
-                 int(look.rgb[2] * 255), tx.w, h, (unsigned long long)tx.hash);
-        if (FILE* o = fopen(name, "wb"))
-        {
-            fprintf(o, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", w, h); // (alpha: 128 is full)
-            for (size_t i = 0; i < size_t(w) * h; i++)
-                for (int k = 0; k < 4; k++)
-                    fputc(int((tx.pixels[i] >> (8 * k)) & 255), o);
-            fclose(o);
-        }
-    }
-    if (seen.size() > 8192)
-        seen.clear();
-    return seen[tx.hash] = look;
-}
-// What a car body's shape is, for the livery: 0 paint, 1 lights and trim, 2 glass, 3 GT4's reflection layer (here: the
-// last two; LiveryBodies tells the paint from the rest)
-static uint8_t LiveryClass(const hal::GsFrame&, const hal::GsPrim& p, const native::ShapeDraw& sd)
-{
-    return sd.light == 6 || sd.light == 9 ? 3 : (p.prim >> 6) & 1 ? 2 : 1;
-}
-std::vector<float> g_liveryPaint;   // by GsFrame::shapes' index: its paint's brightness, 0: the body's (g_liveryBoxes')
-// a model-space point of a shape's vertex n
-static void ShapePoint(const native::ShapeDraw& sd, uint32_t n, float q[3])
-{
-    const uint8_t* at = g_meshMirror + sd.mesh + n * native::kVertexBytes;
-    if (sd.pre >= 1 && sd.pre <= 3)
-    {
-        int32_t iq[3];
-        memcpy(iq, at, 12);
-        q[0] = float(iq[0]), q[1] = float(iq[1]), q[2] = float(iq[2]);
-    }
-    else
-        memcpy(q, at, 12);
-}
-// The livery editor's click: where on the body (its run of prims, box lo..hi) the picture's point (u, v: 0..1) lands
-// (classes: the kinds of shape it may land on, bit LiveryClass)
-static uint8_t LiveryClass(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeDraw& sd);
-static void LiveryPick(const hal::GsFrame& f, const std::vector<size_t>& run, const float lo[3], const float hi[3], float u, float v, unsigned classes)
-{
-    float bestW = 1e30f, hit[3] = {}, nrm[3] = {};
-    for (const size_t k : run)
-    {
-        const hal::GsPrim& p = f.prims[k];
-        const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-        const uint8_t kind = p.v[2].rgba < g_liveryClass.size() ? g_liveryClass[p.v[2].rgba] : LiveryClass(f, p, sd); // (as LiveryBodies sorted them)
-        if (!((classes | (classes & 5u ? 1u << 5 : 0u) | (classes & 1u ? 3u << 6 : 0u)) >> kind & 1u)) // (5: paint and glass in one; 6, 7: paint too)
-            continue;
-        const float sx = float((p.scissor >> 16) & 0x7FF) + 1.0f, sy = float((p.scissor >> 48) & 0x7FF) + 1.0f;
-        const float mx = u * sx, my = v * sy;
-        const float ox = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
-        const uint32_t nv = std::min<uint32_t>(sd.verts, 128);
-        float sp[128][3], mq[128][3];
-        for (uint32_t n = 0; n < nv; n++)
-        {
-            ShapePoint(sd, n, mq[n]);
-            const float* q = mq[n];
-            const auto row = [&](int c) { return sd.k[0][c] * q[0] + sd.k[1][c] * q[1] + sd.k[2][c] * q[2] + sd.k[3][c]; };
-            const float w = row(3);
-            sp[n][2] = w;
-            if (w > 0.01f)
-                sp[n][0] = row(0) / w * sd.k[4][0] + sd.k[5][0] - ox, sp[n][1] = row(1) / w * sd.k[4][1] + sd.k[5][1] - oy;
-        }
-        const uint16_t* ix = reinterpret_cast<const uint16_t*>(g_meshMirror) + sd.index;
-        for (uint32_t n = 0; n + 2 < sd.indices; n += 3)
-        {
-            const uint16_t a = ix[n], b = ix[n + 1], c = ix[n + 2];
-            if (a >= nv || b >= nv || c >= nv || sp[a][2] <= 0.01f || sp[b][2] <= 0.01f || sp[c][2] <= 0.01f)
-                continue;
-            const float d = (sp[b][1] - sp[c][1]) * (sp[a][0] - sp[c][0]) + (sp[c][0] - sp[b][0]) * (sp[a][1] - sp[c][1]);
-            if (std::fabs(d) < 1e-6f)
-                continue;
-            const float l0 = ((sp[b][1] - sp[c][1]) * (mx - sp[c][0]) + (sp[c][0] - sp[b][0]) * (my - sp[c][1])) / d;
-            const float l1 = ((sp[c][1] - sp[a][1]) * (mx - sp[c][0]) + (sp[a][0] - sp[c][0]) * (my - sp[c][1])) / d, l2 = 1.0f - l0 - l1;
-            if (l0 < 0 || l1 < 0 || l2 < 0)
-                continue;
-            const float w = l0 * sp[a][2] + l1 * sp[b][2] + l2 * sp[c][2];
-            if (w >= bestW)
-                continue;
-            bestW = w;
-            for (int i = 0; i < 3; i++)
-                hit[i] = l0 * mq[a][i] + l1 * mq[b][i] + l2 * mq[c][i];
-            const float e1[3] = { mq[b][0] - mq[a][0], mq[b][1] - mq[a][1], mq[b][2] - mq[a][2] }, e2[3] = { mq[c][0] - mq[a][0], mq[c][1] - mq[a][1], mq[c][2] - mq[a][2] };
-            nrm[0] = e1[1] * e2[2] - e1[2] * e2[1], nrm[1] = e1[2] * e2[0] - e1[0] * e2[2], nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
-        }
-    }
-    if (bestW >= 1e30f)
-        return;
-    // in the shader's terms (livery.h): x 1 on the right, y up, z 1 at the front (GT4's cars face -z, their left at +x)
-    float b[3];
-    for (int i = 0; i < 3; i++)
-        b[i] = (hit[i] - (lo[i] + hi[i]) * 0.5f) / std::max((hi[i] - lo[i]) * 0.5f, 1.0f);
-    b[0] = -b[0], b[2] = -b[2];
-    const float ax = std::fabs(nrm[0]), ay = std::fabs(nrm[1]), az = std::fabs(nrm[2]);
-    if (ax >= ay && ax >= az)
-        livery::EditorPicked(b[0] > 0 ? 1 : 0, b[2], b[1]);
-    else if (ay >= az)
-        livery::EditorPicked(2, b[0], b[2]);
-    else
-        livery::EditorPicked(b[2] > 0 ? 3 : 4, b[0], b[1]);
-}
-// a 4x4 matrix's inverse (rows as k's: a point is [x y z 1] times it); false when it has none
-static bool Invert4(const float (*m)[4], double out[4][4])
-{
-    double a[4][8];
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 8; c++)
-            a[r][c] = c < 4 ? double(m[r][c]) : (c - 4 == r ? 1.0 : 0.0);
-    for (int c = 0; c < 4; c++)
-    {
-        int piv = c;
-        for (int r = c + 1; r < 4; r++)
-            if (std::fabs(a[r][c]) > std::fabs(a[piv][c]))
-                piv = r;
-        if (std::fabs(a[piv][c]) < 1e-30)
-            return false;
-        std::swap(a[c], a[piv]);
-        const double d = a[c][c];
-        for (int k = 0; k < 8; k++)
-            a[c][k] /= d;
-        for (int r = 0; r < 4; r++)
-            if (r != c)
-            {
-                const double x = a[r][c];
-                for (int k = 0; k < 8; k++)
-                    a[r][k] -= x * a[c][k];
-            }
-    }
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < 4; c++)
-            out[r][c] = a[r][c + 4];
-    return true;
-}
-// Which car body is the player's, from where the race's cars are in the world (telemetry, metres). The course's
-// shapes are drawn through the camera alone (and a scale): through the inverse of one of the most used of their
-// matrices, a body's middle comes out in the course's own units. GT4's courses use 500 to the metre, some pieces
-// metres themselves; a few scales are tried. The picture is some steps older than the last places (triple screens the
-// most: 3 m at 80 km/h): of the last steps, the one whose cars' places fit all the picture's bodies best is its own, and
-// the body at the player's place then is the player's. -1: it is not in the picture (or no race runs). off: each body's
-// distance from the player's place, if it is that car (a wet road's reflection of the car is as near as the car)
-static int LiveryPlayerBody(const hal::GsFrame& f, const std::vector<std::pair<size_t, std::array<float, 3>>>& bodies, const std::vector<livery::Places>& places, float& error, std::vector<float>& off)
-{
-    error = 1e30f;
-    off.assign(bodies.size(), 1e30f);
-    if (bodies.empty() || places.empty() || !places[0].count)
-        return -1;
-    std::unordered_map<std::string, std::pair<int, size_t>> counts;
-    for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape && f.shapes[f.prims[k].v[2].rgba].light == 0)
-        {
-            auto& c = counts[std::string(reinterpret_cast<const char*>(f.shapes[f.prims[k].v[2].rgba].k), 64)];
-            if (!c.first++)
-                c.second = k;
-        }
-    std::vector<std::pair<int, size_t>> top;
-    for (const auto& [key, c] : counts)
-        top.push_back(c);
-    std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
-    // (the course matrix and scale are the ones that put the bodies at the cars' places: another matrix or scale could put
-    // some one of them at one by chance)
-    static float lastScale = 500.0f, lastAge = 1.0f; // (the last picture's: tried first, and the age liked best)
-    const int steps = int(places.size()), cars = places[0].count, player = places[0].player;
-    float age = 0, fit = 1e30f;
-    float kScales[] = { lastScale, 500.0f, 1.0f, 1000.0f, 250.0f, 100.0f };
-    std::vector<std::array<double, 3>> found(bodies.size());
-    bool matched = false;
-    for (size_t i = 0; i < top.size() && i < 4; i++)
-    {
-        double inv[4][4];
-        if (!Invert4(f.shapes[f.prims[top[i].second].v[2].rgba].k, inv))
-            continue;
-        // (the camera alone, if the course's shapes were drawn through it as the cars are: then each car's matrix through its
-        // inverse is a car's place in the world, a turn and a move at one scale, with nothing of a perspective left; through
-        // another (the mirror's view, a piece of the course placed on its own) the cars come out in a row)
-        bool camera = true;
-        for (size_t b = 0; b < bodies.size() && camera; b++)
-        {
-            const native::ShapeDraw& bs = f.shapes[f.prims[bodies[b].first].v[2].rgba];
-            double w[4][4];
-            for (int r = 0; r < 4; r++)
-                for (int c = 0; c < 4; c++)
-                    w[r][c] = bs.k[r][0] * inv[0][c] + bs.k[r][1] * inv[1][c] + bs.k[r][2] * inv[2][c] + bs.k[r][3] * inv[3][c];
-            if (std::fabs(w[3][3]) < 1e-12)
-            {
-                camera = false;
-                break;
-            }
-            double lo = 1e300, hi = 0, persp = 0;
-            for (int r = 0; r < 3; r++)
-            {
-                const double n = std::sqrt(w[r][0] * w[r][0] + w[r][1] * w[r][1] + w[r][2] * w[r][2]) / std::fabs(w[3][3]);
-                lo = std::min(lo, n), hi = std::max(hi, n), persp = std::max(persp, std::fabs(w[r][3] / w[3][3]));
-            }
-            // (one scale within 5 %; the perspective over a car's length (4 m at 4096 to the metre) under 1 %)
-            camera = lo > 0 && hi / lo < 1.05 && persp * 16384.0 < 0.01;
-        }
-        if (!camera)
-            continue;
-        for (size_t b = 0; b < bodies.size(); b++)
-        {
-            const native::ShapeDraw& bs = f.shapes[f.prims[bodies[b].first].v[2].rgba];
-            const std::array<float, 3>& mid = bodies[b].second;
-            double clip[4], wp[4];
-            for (int c = 0; c < 4; c++)
-                clip[c] = bs.k[0][c] * mid[0] + bs.k[1][c] * mid[1] + bs.k[2][c] * mid[2] + bs.k[3][c];
-            for (int c = 0; c < 4; c++)
-                wp[c] = clip[0] * inv[0][c] + clip[1] * inv[1][c] + clip[2] * inv[2][c] + clip[3] * inv[3][c];
-            found[b] = { std::fabs(wp[3]) > 1e-12 ? wp[0] / wp[3] : 1e30, std::fabs(wp[3]) > 1e-12 ? wp[1] / wp[3] : 1e30, std::fabs(wp[3]) > 1e-12 ? wp[2] / wp[3] : 1e30 };
-        }
-        // (the most used matrix and the usual scale first; the bodies' mean distance from the nearest car, across the ground,
-        // 2 m at most each (a car may be missing, a reflection is a little below))
-        for (const float s : kScales)
-        {
-            for (int k = 0; k < steps * 4 - 3; k++) // (quarter steps: the uncapped pictures are between two)
-            {
-                const int at = std::min(k / 4, steps - 1), next = std::min(at + 1, steps - 1);
-                const float t = float(k % 4) * 0.25f;
-                double sum = 0;
-                for (size_t b = 0; b < bodies.size(); b++)
-                {
-                    double near2 = 4.0;
-                    for (int c = 0; c < cars; c++)
-                    {
-                        const float* p = places[size_t(at)].at[c];
-                        const float* q = places[size_t(next)].at[c];
-                        const double dx = found[b][0] / s - (p[0] + (q[0] - p[0]) * t), dy = found[b][1] / s - (p[1] + (q[1] - p[1]) * t), dz = found[b][2] / s - (p[2] + (q[2] - p[2]) * t);
-                        if (std::fabs(dy) < 2.5)
-                            near2 = std::min(near2, dx * dx + dz * dz);
-                    }
-                    sum += std::sqrt(near2);
-                }
-                // (a rival behind comes by where the player was: the age about the last picture's, all else alike)
-                const float score = float(sum / double(bodies.size())) + 0.06f * std::fabs(float(k) * 0.25f - lastAge);
-                if (score < fit)
-                    fit = score, age = float(k) * 0.25f, error = float(sum / double(bodies.size()));
-            }
-            if (error < 1.0f)
-            {
-                matched = true, lastScale = s, lastAge += (std::clamp(age, 0.0f, 12.0f) - lastAge) * 0.2f;
-                for (auto& p : found)
-                    p[0] /= s, p[1] /= s, p[2] /= s;
-                break;
-            }
-            fit = error = 1e30f;
-        }
-        if (matched)
-            break;
-    }
-    if (!matched)
-        return -1;
-    const int at = std::min(int(age), steps - 1), next = std::min(at + 1, steps - 1);
-    const float t = age - std::floor(age);
-    int best = -1;
-    for (size_t b = 0; b < bodies.size(); b++)
-    {
-        float nearest = 1.5f;
-        int which = -1;
-        for (int c = 0; c < cars; c++)
-        {
-            float d[3];
-            for (int k = 0; k < 3; k++)
-                d[k] = float(found[b][size_t(k)]) - (places[size_t(at)].at[c][k] + (places[size_t(next)].at[c][k] - places[size_t(at)].at[c][k]) * t);
-            if (const float e = std::hypot(d[0], d[2]); std::fabs(d[1]) < 2.5f && e < nearest)
-                nearest = e, which = c;
-        }
-        if (which == player)
-        {
-            off[b] = nearest;
-            if (best < 0 || nearest < off[size_t(best)])
-                best = int(b);
-        }
-    }
-    error = best >= 0 ? off[size_t(best)] : 1e30f;
-    if (static const bool log = getenv("GT4_LIVERY_LOG") != nullptr; log)
-        if (static ULONGLONG told = 0; GetTickCount64() - told > 2000)
-            told = GetTickCount64(), Log("livery place: %zu bodies, %d cars, %.2f steps old (%.2f), fit %.2f m, scale %.0f", bodies.size(), cars, double(age), double(lastAge), double(fit), double(lastScale));
-    return best;
-}
-// The car the eye is inside of (the cockpit view, src/game/runtime/cockpit.c; VR's head too): its shapes
-std::vector<size_t> g_insideRun;
-float g_insideEye[3] = {};
-static bool EyeOf(const native::ShapeDraw& s, double eye[3]) // (in the shape's space: where its clip x, y and w are all 0)
-{
-    double a[3], b[3], d[3];
-    for (int i = 0; i < 3; i++)
-        a[i] = s.k[i][0], b[i] = s.k[i][1], d[i] = s.k[i][3];
-    const auto cross = [](const double* u, const double* v, double* o) { o[0] = u[1] * v[2] - u[2] * v[1], o[1] = u[2] * v[0] - u[0] * v[2], o[2] = u[0] * v[1] - u[1] * v[0]; };
-    double bd[3], da[3], ab[3];
-    cross(b, d, bd), cross(d, a, da), cross(a, b, ab);
-    const double det = a[0] * bd[0] + a[1] * bd[1] + a[2] * bd[2];
-    if (det == 0)
-        return false;
-    for (int i = 0; i < 3; i++)
-        eye[i] = -(s.k[3][0] * bd[i] + s.k[3][1] * da[i] + s.k[3][3] * ab[i]) / det;
-    return true;
-}
-float g_insideLight = -1; // how light it is outside: 1 a sunny day; below 0: the cabin stays black, as GT4 has it
-static uint8_t InsideOf(uint32_t shape) { return shape < g_insideSkip.size() ? g_insideSkip[shape] : 0; }
-// How far straight ahead of a point of the car's space (metres, its front at -z) the car the eye is in has a surface; 0: none
-static float AheadOf(const hal::GsFrame& f, const std::vector<uint8_t>& turned, float x, float y, float z)
-{
-    float best = 0;
-    const uint16_t* all = reinterpret_cast<const uint16_t*>(g_meshMirror);
-    for (const size_t k : g_insideRun)
-    {
-        const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
-        const uint32_t nv = std::min<uint32_t>(sd.verts, 128);
-        const float way = turned[k] ? -1.0f / 4096 : 1.0f / 4096;
-        float q[128][3];
-        for (uint32_t n = 0; n < nv; n++)
-            ShapePoint(sd, n, q[n]), q[n][0] = q[n][0] * way - x, q[n][1] = q[n][1] / 4096 - y, q[n][2] = z - q[n][2] * way;
-        for (uint32_t t = 0; t + 2 < sd.indices; t += 3)
-        {
-            const uint16_t* ix = all + sd.index + t;
-            if (ix[0] >= nv || ix[1] >= nv || ix[2] >= nv)
-                continue;
-            const float *a = q[ix[0]], *b = q[ix[1]], *c = q[ix[2]];
-            const float l0 = b[0] * c[1] - b[1] * c[0], l1 = c[0] * a[1] - c[1] * a[0], l2 = a[0] * b[1] - a[1] * b[0], sum = l0 + l1 + l2;
-            if (std::fabs(sum) < 1e-7f || l0 * sum < 0 || l1 * sum < 0 || l2 * sum < 0)
-                continue;
-            const float d = (l0 * a[2] + l1 * b[2] + l2 * c[2]) / sum;
-            if (d > 0.05f && (best == 0 || d < best))
-                best = d;
-        }
-    }
-    return best;
-}
-// Where the windscreen is, for the cockpit's seat on triple screens (hal/cockpit_seat.h; once a car): from the driver's
-// eye the first surface ahead is its glass, and lower down it goes on in a straight line to its foot at the dashboard
-static void FindWindscreen(const hal::GsFrame& f, const std::vector<uint8_t>& turned)
-{
-    float moved[3];
-    if (f.view != 1 || !SeatWantsWindscreen(moved)) // (the middle screen's picture has it)
-        return;
-    const float x = g_insideEye[0] - moved[0], y = g_insideEye[1] - moved[1], z = g_insideEye[2] + moved[2];
-    float level = 0, foot = 0;
-    for (int side = -1; side <= 1; side++)
-    {
-        const float at = x + float(side) * 0.12f, d0 = AheadOf(f, turned, at, y, z), d1 = AheadOf(f, turned, at, y - 0.02f, z), d2 = AheadOf(f, turned, at, y - 0.04f, z);
-        // (glass: no steeper back than about 20 degrees off level, and straight)
-        if (!(d0 > 0.15f && d0 < 1.5f && d1 >= d0 - 0.005f && d1 < d0 + 0.06f && std::fabs(d2 - 2 * d1 + d0) < 0.01f))
-            continue;
-        float last = d2, step = (d2 - d0) / 2;
-        for (int down = 3; down <= 15; down++)
-        {
-            const float d = AheadOf(f, turned, at, y - 0.02f * float(down), z);
-            if (d == 0 || std::fabs(d - last - step) > 0.015f)
-                break;
-            step = step * 0.7f + (d - last) * 0.3f, last = d;
-        }
-        if (side == 0 || level == 0)
-            level = d0;
-        foot = std::max(foot, last);
-    }
-    SeatWindscreen(level, foot);
-}
-void InsideCar(const hal::GsFrame& f)
-{
-    g_insideRun.clear(), g_insideSkip.clear();
-    if (!g_meshMirror)
-        return;
-    // (most pieces with the eye at one place of their space; a car's are often drawn a few at a time, and a side
-    // screen's picture has only some of them)
-    struct Place { double eye[3]; size_t first, n; };
-    static std::vector<Place> places;
-    places.clear();
-    for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape)
-        {
-            const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
-            double eye[3];
-            if (sd.pre < 1 || sd.pre > 3 || !EyeOf(sd, eye) || !(std::fabs(eye[0]) < 1.2 * 4096 && eye[1] > 0 && eye[1] < 2.5 * 4096 && std::fabs(eye[2]) < 3.0 * 4096))
-                continue;
-            const auto at = std::find_if(places.begin(), places.end(), [&](const Place& p) { return std::fabs(p.eye[0] - eye[0]) + std::fabs(p.eye[1] - eye[1]) + std::fabs(p.eye[2] - eye[2]) < 0.02 * 4096; });
-            if (at != places.end())
-                at->n++;
-            else if (places.size() < 64)
-                places.push_back({ { eye[0], eye[1], eye[2] }, k, 1 });
-        }
-    const auto most = std::max_element(places.begin(), places.end(), [](const Place& a, const Place& b) { return a.n < b.n; });
-    if (most != places.end() && most->n >= (SeatViewShown() ? 4u : 12u))
-    {
-        g_insideRun.push_back(most->first);
-        for (int c = 0; c < 3; c++)
-            g_insideEye[c] = float(most->eye[c] / 4096.0);
-    }
-    if (g_insideRun.empty())
-        return;
-    // (some cars' pieces are drawn between with the car turned half round: the same eye, x and z the other way)
-    std::vector<uint8_t> turned(f.prims.size(), 0);
-    g_insideRun.clear();
-    for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape)
-        {
-            const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
-            double eye[3];
-            if (sd.pre < 1 || sd.pre > 3 || sd.light == 7 || !EyeOf(sd, eye))
-                continue;
-            const double x = eye[0] / 4096.0, y = eye[1] / 4096.0 - g_insideEye[1], z = eye[2] / 4096.0;
-            const bool same = std::fabs(x - g_insideEye[0]) + std::fabs(z - g_insideEye[2]) < 0.02, turn = std::fabs(x + g_insideEye[0]) + std::fabs(z + g_insideEye[2]) < 0.02;
-            if (std::fabs(y) < 0.02 && (same || turn))
-                g_insideRun.push_back(k), turned[k] = !same;
-        }
-    FindWindscreen(f, turned);
-    // Whose eyes these are: a closed car's driver is a flat dark figure about the head, an open one's helmet a model of its
-    // own, both placed by themselves (not the car's matrix). What is small and right at the eye is that
-    g_insideSkip.assign(f.shapes.size(), 0);
-    for (size_t k = 0; k < f.prims.size(); k++)
-        if (f.prims[k].type == native::kPrimShape)
-        {
-            const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
-            double eye[3];
-            const double unit = sd.pre >= 1 && sd.pre <= 3 ? 4096.0 : 1.0;
-            if (!EyeOf(sd, eye) || std::fabs(eye[0]) + std::fabs(eye[1]) + std::fabs(eye[2]) > 1.2 * unit)
-                continue;
-            float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
-            for (uint32_t v = 0; v < sd.verts; v++)
-            {
-                float q[3];
-                ShapePoint(sd, v, q);
-                for (int c = 0; c < 3; c++)
-                    lo[c] = std::min(lo[c], float(q[c] / unit)), hi[c] = std::max(hi[c], float(q[c] / unit));
-            }
-            double d2 = 0;
-            bool small_ = true;
-            for (int c = 0; c < 3; c++)
-            {
-                const double e = eye[c] / unit, off = std::max({ double(lo[c]) - e, e - double(hi[c]), 0.0 });
-                d2 += off * off, small_ = small_ && hi[c] - lo[c] < 1.1f;
-            }
-            if (small_ && d2 < 0.30 * 0.30)
-                g_insideSkip[f.prims[k].v[2].rgba] = 1;
-        }
-    static const bool plain = getenv("GT4_INSIDE_PLAIN") != nullptr; // (as GT4 draws it)
-    static std::vector<float> lights;
-    lights.clear();
-    for (const size_t k : g_insideRun)
-    {
-        const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
-        if (!plain && (!((f.prims[k].prim >> 6) & 1) || (sd.light != 6 && sd.light != 7 && sd.light != 9 && sd.light != 14 && f.prims[k].tex >= 0))) // (the solid, and frames drawn with their glass)
-            g_insideSkip[f.prims[k].v[2].rgba] = turned[k] ? 3 : 2;
-        if (sd.light == 4 || sd.light == 3) // (its ambient and first light: 20 and 64 on a sunny day, 10 and 30 under street lamps; a few shapes' ambient is their own glow)
-        {
-            const auto lum = [&](int row) { return 0.299f * sd.k[row][0] + 0.587f * sd.k[row][1] + 0.114f * sd.k[row][2]; };
-            lights.push_back(2.0f * lum(10) + (sd.light == 3 ? 2.0f : 1.0f) * lum(11));
-        }
-    }
-    if (!lights.empty()) // (the middle one: dark and glowing pieces do not count)
-        std::nth_element(lights.begin(), lights.begin() + ptrdiff_t(lights.size() / 2), lights.end());
-    const float bright = lights.empty() ? 0.6f : std::min(lights[lights.size() / 2] / 100.0f, 1.0f);
-    static const bool cabinLight = getenv("GT4_CABIN_LIGHT") != nullptr;
-    g_insideLight = cabinLight ? bright * bright * bright : -1.0f;
-    if (static const char* skip = getenv("GT4_INSIDE_SKIP"); skip && !g_insideRun.empty())
-    {
-        for (const char* c = skip; *c;)
-        {
-            char* e;
-            const size_t a = strtoul(c, &e, 10), b = *e == '-' ? strtoul(e + 1, &e, 10) : a;
-            for (size_t n = a; n <= b && n < g_insideRun.size(); n++)
-                g_insideSkip[f.prims[g_insideRun[n]].v[2].rgba] = 1;
-            c = *e ? e + 1 : e;
-        }
-    }
-    static const bool log = getenv("GT4_INSIDE_LOG") != nullptr;
-    static ULONGLONG at = 0;
-    if (log && !g_insideRun.empty() && GetTickCount64() - at > 4000)
-    {
-        at = GetTickCount64();
-        for (size_t k = 0; k < f.prims.size(); k++)
-            if (f.prims[k].type == native::kPrimShape && std::find(g_insideRun.begin(), g_insideRun.end(), k) == g_insideRun.end())
-            {
-                const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
-                double eye[3];
-                const double unit = sd.pre >= 1 && sd.pre <= 3 ? 4096.0 : 1.0;
-                if (!EyeOf(sd, eye) || std::fabs(eye[0]) + std::fabs(eye[1]) + std::fabs(eye[2]) > 4.0 * unit)
-                    continue;
-                float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
-                for (uint32_t v = 0; v < sd.verts && v < 128; v++)
-                {
-                    float q[3];
-                    ShapePoint(sd, v, q);
-                    for (int c = 0; c < 3; c++)
-                        lo[c] = std::min(lo[c], float(q[c] / unit)), hi[c] = std::max(hi[c], float(q[c] / unit));
-                }
-                Log("inside: near %zu light %u pre %u cull %u test %llx prim %x verts %u eye %.2f %.2f %.2f box %.2f %.2f %.2f .. %.2f %.2f %.2f tex %ux%u", k, sd.light, sd.pre, sd.cull, (unsigned long long)f.prims[k].test, f.prims[k].prim, sd.verts,
-                    eye[0] / unit, eye[1] / unit, eye[2] / unit, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], f.prims[k].tex >= 0 ? f.textures[size_t(f.prims[k].tex)]->w : 0, f.prims[k].tex >= 0 ? f.textures[size_t(f.prims[k].tex)]->h : 0);
-            }
-        Log("inside: eye %.3f %.3f %.3f, %zu shapes", double(g_insideEye[0]), double(g_insideEye[1]), double(g_insideEye[2]), g_insideRun.size());
-        for (const size_t& k : g_insideRun)
-        {
-            const hal::GsPrim& p = f.prims[k];
-            const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-            float lo[3] = { 1e9f, 1e9f, 1e9f }, hi[3] = { -1e9f, -1e9f, -1e9f };
-            for (uint32_t v = 0; v < sd.verts && v < 128; v++)
-            {
-                float q[3];
-                ShapePoint(sd, v, q);
-                for (int c = 0; c < 3; c++)
-                    lo[c] = std::min(lo[c], q[c] / 4096.0f), hi[c] = std::max(hi[c], q[c] / 4096.0f);
-            }
-            const TexLook look = LiveryTexLook(f, p);
-            Log("inside: shape %zu (%zu) light %u cull %u abe %u test %llx verts %u box %.2f %.2f %.2f .. %.2f %.2f %.2f tex %ux%u %016llx rgb %.2f %.2f %.2f solid %.2f black %.2f", k, size_t(&k - g_insideRun.data()), sd.light, sd.cull, (p.prim >> 6) & 1,
-                (unsigned long long)p.test, sd.verts, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], p.tex >= 0 ? f.textures[size_t(p.tex)]->w : 0, p.tex >= 0 ? f.textures[size_t(p.tex)]->h : 0,
-                (unsigned long long)look.hash, look.rgb[0], look.rgb[1], look.rgb[2], look.solid, look.black);
-        }
-    }
-}
-void LiveryBodies(const hal::GsFrame& f)
-{
-    g_liveryBody.assign(f.shapes.size(), -1);
-    g_liveryClass.assign(f.shapes.size(), 0), g_liveryPaint.assign(f.shapes.size(), 0.0f);
-    g_liveryBoxes.clear();
-    if (!g_meshMirror || !livery::On())
-        return;
-    static const int only = getenv("GT4_LIVERY_CAR") ? atoi(getenv("GT4_LIVERY_CAR")) : -1;
-    const bool editing = livery::EditorOpen();
-    struct Body { std::vector<size_t> run; float lo[3], hi[3], w, metre; }; // (metre: metres to the unit)
-    std::vector<Body> bodies;
-    std::vector<size_t> run;
-    const auto close = [&] {
-        if (run.size() >= 12)
-        {
-            // (lit: two, four or eight lights, the menus' paint among them; reflected: a sphere map or a box)
-            bool lit = false, reflected = false;
-            for (const size_t k : run)
-            {
-                const uint8_t l = f.shapes[f.prims[k].v[2].rgba].light;
-                lit |= (l >= 1 && l <= 5) || l >= 11, reflected |= l == 6 || l == 9;
-            }
-            if (lit && reflected)
-            {
-                Body b{ run, { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f }, 0, 1.0f };
-                // a race's cars have whole-number vertices, about 4096 to the metre; the menus' models are in metres
-                for (const size_t k : run)
-                    if (const uint8_t pre = f.shapes[f.prims[k].v[2].rgba].pre; pre >= 1 && pre <= 3)
-                        b.metre = 1.0f / livery::kUnitsPerMetre;
-                for (const size_t k : run)
-                {
-                    const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba];
-                    for (uint32_t n = 0; n < sd.verts && n < 128; n++)
-                    {
-                        float q[3];
-                        ShapePoint(sd, n, q);
-                        for (int c = 0; c < 3; c++)
-                            b.lo[c] = std::min(b.lo[c], q[c]), b.hi[c] = std::max(b.hi[c], q[c]);
-                    }
-                }
-                // a car's shape: about as wide to the left as to the right, longer than wide, not half as high again (an aerial counts)
-                const float w = b.hi[0] - b.lo[0], h = b.hi[1] - b.lo[1], l = b.hi[2] - b.lo[2];
-                if (w > 0 && std::fabs(b.hi[0] + b.lo[0]) < 0.1f * w && l > 1.3f * w && l < 4.0f * w && h < 1.5f * w)
-                {
-                    // (how far from the camera: the matrix's w at the body's middle)
-                    const native::ShapeDraw& s0 = f.shapes[f.prims[run[0]].v[2].rgba];
-                    b.w = s0.k[0][3] * (b.lo[0] + b.hi[0]) * 0.5f + s0.k[1][3] * (b.lo[1] + b.hi[1]) * 0.5f + s0.k[2][3] * (b.lo[2] + b.hi[2]) * 0.5f + s0.k[3][3];
-                    bodies.push_back(std::move(b));
-                }
-                else if (static const bool why = getenv("GT4_LIVERY_WHY") != nullptr; why) // (tests)
-                {
-                    static ULONGLONG at = 0;
-                    if (GetTickCount64() - at > 1000)
-                        at = GetTickCount64(), Log("livery why: no car: %zu shapes, x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f m", run.size(), b.lo[0] * b.metre, b.hi[0] * b.metre, b.lo[1] * b.metre,
-                                                   b.hi[1] * b.metre, b.lo[2] * b.metre, b.hi[2] * b.metre);
-                }
-            }
-        }
-        run.clear();
-    };
-    for (size_t k = 0; k < f.prims.size(); k++)
-    {
-        const hal::GsPrim& p = f.prims[k];
-        if (p.type != native::kPrimShape)
-            continue;
-        if (!run.empty() && memcmp(f.shapes[f.prims[run.back()].v[2].rgba].k, f.shapes[p.v[2].rgba].k, 64) != 0)
-            close();
-        run.push_back(k);
-    }
-    close();
-    // GT4_BEAM_LOG=1 (tests): a picture's shapes that are no body's, by lighting kind, every 3 s (the headlights' beams)
-    if (static const bool beams = getenv("GT4_BEAM_LOG") != nullptr; beams)
-    {
-        static ULONGLONG at = 0;
-        if (GetTickCount64() - at > 3000)
-        {
-            at = GetTickCount64();
-            for (size_t k = 0; k < f.prims.size(); k++)
-            {
-                const hal::GsPrim& p = f.prims[k];
-                if (p.type != native::kPrimShape)
-                    continue;
-                const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-                if (sd.light != 7 && sd.light != 8 && sd.light != 10 && sd.light != 5 && sd.light != 14)
-                    continue;
-                bool inBody = false;
-                for (const Body& b : bodies)
-                    inBody |= memcmp(f.shapes[f.prims[b.run[0]].v[2].rgba].k, sd.k, 64) == 0;
-                LiveryTexLook(f, p); // (GT4_LIVERY_DUMP: its texture's picture too)
-                Log("beam log: prim %zu light %u pre %u verts %u alpha %llx tex0 %llx prim %x zw %d inBody %d box %.0f %.0f .. %.0f %.0f", k, sd.light, sd.pre, sd.verts,
-                    (unsigned long long)p.alpha, (unsigned long long)p.tex0, p.prim, int(!((p.zbuf >> 32) & 1)), int(inBody), sd.box[0], sd.box[1], sd.box[2], sd.box[3]);
-            }
-        }
-    }
-    if (bodies.empty())
-        return;
-    // the player's car: by its place in the world; while the game gives none (the garage, the showroom), not known
-    std::vector<std::pair<size_t, std::array<float, 3>>> places;
-    for (const Body& b : bodies)
-        places.push_back({ b.run[0], { (b.lo[0] + b.hi[0]) * 0.5f, (b.lo[1] + b.hi[1]) * 0.5f, (b.lo[2] + b.hi[2]) * 0.5f } });
-    float error = 0;
-    static std::vector<livery::Places> race;
-    livery::RacePlaces(race);
-    const bool placeKnown = !race.empty();
-    std::vector<float> off;
-    const int player = LiveryPlayerBody(f, places, race, error, off);
-    int playerLivery = -1;
-    // GT4_LIVERY_LOG=1 (tests): which body is the player's, every 2 s
-    static const bool log = getenv("GT4_LIVERY_LOG") != nullptr;
-    static ULONGLONG logAt = 0;
-    if (log && GetTickCount64() - logAt > 2000)
-    {
-        logAt = GetTickCount64();
-        Log("livery: %zu bodies, player's place %s, player's body %d (%.2f m off), nearest %d", bodies.size(), placeKnown ? "known" : "unknown", player, error,
-            int(std::min_element(bodies.begin(), bodies.end(), [](const Body& a, const Body& b) { return (a.w > 0 ? a.w : 1e30f) < (b.w > 0 ? b.w : 1e30f); }) - bodies.begin()));
-        for (const Body& b : bodies)
-            Log("livery:   body %.2f x %.2f x %.2f m (%zu shapes, first light %u, w %.1f)", (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre,
-                (b.hi[2] - b.lo[2]) * b.metre, b.run.size(), f.shapes[f.prims[b.run[0]].v[2].rgba].light, b.w);
-    }
-    for (size_t i = 0; i < bodies.size(); i++)
-    {
-        const Body& b = bodies[i];
-        const float dims[3] = { (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre, (b.hi[2] - b.lo[2]) * b.metre };
-        // a livery for the player's car alone goes on the body found to be the player's in a race; elsewhere on a body of
-        // its size on the screens that show the player's own cars (not a dealer's: livery.cpp)
-        const int id = livery::Match(dims, !placeKnown ? 2 : player >= 0 && off[i] < 1.5f ? 1 : 0);
-        if (int(i) == player)
-            playerLivery = id;
-        if (id < 0 || (only >= 0 && only != int(i)))
-            continue;
-        const int32_t slot = int32_t(g_liveryBoxes.size() / 8);
-        for (int c = 0; c < 3; c++)
-            g_liveryBoxes.push_back((b.lo[c] + b.hi[c]) * 0.5f);
-        g_liveryBoxes.push_back(float(id));
-        for (int c = 0; c < 3; c++)
-            g_liveryBoxes.push_back((b.hi[c] - b.lo[c]) * 0.5f);
-        g_liveryBoxes.push_back(b.metre);
-        // (worked out once for a car at each of its levels of detail, known by its shapes' meshes, textures and lighting: it
-        // took a tenth of a millisecond a car each picture)
-        struct Sorted { std::vector<std::pair<uint8_t, float>> shapes; float box; };
-        static std::unordered_map<uint64_t, Sorted> sorted;
-        uint64_t look = 14695981039346656037ull;
-        {
-            const auto mix = [&](uint64_t v) { look = (look ^ v) * 1099511628211ull, look ^= look >> 29; };
-            mix(b.run.size());
-            for (const size_t k : b.run)
-            {
-                const hal::GsPrim& p = f.prims[k];
-                const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-                const bool textured = ((p.prim >> 4) & 1) && p.tex >= 0 && size_t(p.tex) < f.textures.size() && f.textures[size_t(p.tex)];
-                mix(textured ? f.textures[size_t(p.tex)]->hash : 0), mix(uint64_t(sd.mesh) << 32 | uint32_t(sd.index));
-                mix(uint64_t(sd.indices) << 32 | uint32_t(sd.verts) << 16 | uint32_t(sd.light) << 8 | uint32_t(p.prim & 0x50) | uint32_t(sd.pre & 15));
-                if (sd.verts)
-                    for (const uint32_t n : { 0u, std::min<uint32_t>(sd.verts, 128) - 1 })
-                    {
-                        float at[4] = {};
-                        ShapePoint(sd, n, at);
-                        uint64_t bits[2];
-                        memcpy(bits, at, 16), mix(bits[0]), mix(bits[1]);
-                    }
-            }
-        }
-        static const bool tests = getenv("GT4_LIVERY_WHY") || getenv("GT4_LIVERY_DUMP");
-        if (const auto known = sorted.find(look); known != sorted.end() && known->second.shapes.size() == b.run.size() && !tests)
-        {
-            g_liveryBoxes[size_t(slot) * 8 + 3] = float(id) + known->second.box;
-            for (size_t k = 0; k < b.run.size(); k++)
-            {
-                const size_t shape = f.prims[b.run[k]].v[2].rgba;
-                g_liveryBody[shape] = slot, g_liveryClass[shape] = known->second.shapes[k].first, g_liveryPaint[shape] = known->second.shapes[k].second;
-            }
-            continue;
-        }
-        // What each shape is. Glass is blended; GT4 draws its reflection layer over the paint (and over shiny lights and
-        // chrome), and lights the paint its own way (the shape's light number: on most cars not the lamps', the chrome's or
-        // the floor's). Body panels: lit the way most of the reflective surface is, under the reflection layer, and large
-        // (0.2 square metres of a texture) whatever is on them (stripes, a second colour, a racing car's logos); a smaller
-        // part only smooth (lights, badges and grilles are busy: measured 0.08-0.15) and of about the main colour. Not
-        // paint: what is far darker than it (black plastic, windows), and a grey busy part of a coloured car (chrome).
-        const double q = b.metre < 0.5f ? 1.0 : double(livery::kUnitsPerMetre); // (whole numbers, or metres to 1 / 4096)
-        const auto key = [&](const float* pt) {
-            return (uint64_t(int64_t(std::llround(pt[0] * q)) & 0x1FFFFF) << 42) | (uint64_t(int64_t(std::llround(pt[1] * q)) & 0x1FFFFF) << 21) |
-                   uint64_t(int64_t(std::llround(pt[2] * q)) & 0x1FFFFF);
-        };
-        std::unordered_set<uint64_t> shine, window; // (window: the windows' reflections', light 0)
-        for (const size_t k : b.run)
-            if (const native::ShapeDraw& sd = f.shapes[f.prims[k].v[2].rgba]; sd.light == 6 || sd.light == 9 || sd.light == 0)
-                for (uint32_t n = 0; n < sd.verts && n < 128; n++)
-                {
-                    float pt[3];
-                    ShapePoint(sd, n, pt);
-                    (sd.light == 0 ? window : shine).insert(key(pt));
-                }
-        struct Seen { uint8_t cls; bool candidate; TexLook look; uint32_t verts, shared, behind; float area, size, sheet, height, gloss, lo[3], hi[3], mid; bool second, window, mirror; }; // (sheet: its whole texture's brightness)
-        std::vector<Seen> seen(b.run.size());
-        for (size_t i = 0; i < b.run.size(); i++)
-        {
-            const hal::GsPrim& p = f.prims[b.run[i]];
-            const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-            Seen& s = seen[i];
-            s.cls = LiveryClass(f, p, sd), s.look = LiveryTexLook(f, p), s.verts = std::min<uint32_t>(sd.verts, 128), s.candidate = false, s.shared = s.behind = 0;
-            s.area = s.size = s.sheet = s.height = 0, s.gloss = 1, s.second = s.window = s.mirror = false;
-            if (s.cls == 3 || !s.verts)
-                continue;
-            // (its surface in square metres, and how far across it is: measured once per mesh, known by its place and two
-            // of its corners)
-            // (and the colour of the part of its texture it shows, black aside: many share one sheet, whose mean says little)
-            struct Measured { float area, size, rgb[3], height, gloss, lo[3], hi[3], mid; }; // (height: its surface's mean, in the model's units; gloss: its alpha's, half or more counted as 1; mid: its corner nearest the car's middle line)
-            static std::unordered_map<uint64_t, Measured> measured;
-            float first[3], last[3];
-            ShapePoint(sd, 0, first), ShapePoint(sd, s.verts - 1, last);
-            uint64_t mk = 14695981039346656037ull;
-            const auto mix = [&](uint32_t v) { mk = (mk ^ v) * 1099511628211ull; };
-            mix(uint32_t(s.look.hash)), mix(uint32_t(s.look.hash >> 32)), mix(sd.mesh), mix(uint32_t(sd.index)), mix(uint32_t(sd.indices)), mix(s.verts);
-            for (int c = 0; c < 3; c++)
-            {
-                uint32_t bits[2];
-                memcpy(&bits[0], &first[c], 4), memcpy(&bits[1], &last[c], 4);
-                mix(bits[0]), mix(bits[1]);
-            }
-            auto known = measured.find(mk);
-            if (known == measured.end())
-            {
-                if (measured.size() > 20000)
-                    measured.clear();
-                Measured m = {};
-                float pts[128][3], slo[3] = { 1e30f, 1e30f, 1e30f }, shi[3] = { -1e30f, -1e30f, -1e30f };
-                for (uint32_t n = 0; n < s.verts; n++)
-                {
-                    ShapePoint(sd, n, pts[n]);
-                    for (int c = 0; c < 3; c++)
-                        slo[c] = std::min(slo[c], pts[n][c]), shi[c] = std::max(shi[c], pts[n][c]);
-                }
-                memcpy(m.lo, slo, sizeof slo), memcpy(m.hi, shi, sizeof shi), m.mid = 1e30f;
-                for (uint32_t n = 0; n < s.verts; n++)
-                    m.mid = std::min(m.mid, std::fabs(pts[n][0] - (b.lo[0] + b.hi[0]) * 0.5f));
-                m.size = std::max({ shi[0] - slo[0], shi[1] - slo[1], shi[2] - slo[2] });
-                const uint16_t* ix = reinterpret_cast<const uint16_t*>(g_meshMirror) + sd.index;
-                const hal::GsTexture* tx = s.look.rgb[0] >= 0 && p.tex >= 0 && size_t(p.tex) < f.textures.size() ? f.textures[size_t(p.tex)].get() : nullptr;
-                if (tx && (!tx->w || !tx->h || tx->pixels.size() < size_t(tx->w) * tx->h))
-                    tx = nullptr;
-                const auto uv = [&](uint32_t n, float o[2]) { // (shape_math.inl: 4.12 whole numbers, or floats)
-                    const uint8_t* at = g_meshMirror + sd.mesh + n * native::kVertexBytes + 12;
-                    int32_t whole[2];
-                    if (sd.pre == 1 || sd.pre == 2)
-                        memcpy(whole, at, 8), o[0] = float(whole[0]) / 4096.0f, o[1] = float(whole[1]) / 4096.0f;
-                    else
-                        memcpy(o, at, 8);
-                };
-                double seenAll[3] = {}, seenLit[3] = {}, all = 0, lit = 0, alpha = 0;
-                for (uint32_t n = 0; n + 2 < sd.indices; n += 3)
-                    if (ix[n] < s.verts && ix[n + 1] < s.verts && ix[n + 2] < s.verts)
-                    {
-                        float e1[3], e2[3];
-                        for (int c = 0; c < 3; c++)
-                            e1[c] = pts[ix[n + 1]][c] - pts[ix[n]][c], e2[c] = pts[ix[n + 2]][c] - pts[ix[n]][c];
-                        const float piece = 0.5f * std::hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]);
-                        m.area += piece, m.height += piece * (pts[ix[n]][1] + pts[ix[n + 1]][1] + pts[ix[n + 2]][1]) / 3.0f;
-                        float a[2], b2[2], c2[2];
-                        if (!tx || !(piece > 0))
-                            continue;
-                        uv(ix[n], a), uv(ix[n + 1], b2), uv(ix[n + 2], c2);
-                        for (int u = 0; u < 6; u++)
-                            for (int v = 0; u + v < 6; v++) // (21 points across the triangle)
-                            {
-                                const float fu = (float(u) + 0.33f) / 6.0f, fv = (float(v) + 0.33f) / 6.0f;
-                                const float S = a[0] + (b2[0] - a[0]) * fu + (c2[0] - a[0]) * fv, T = a[1] + (b2[1] - a[1]) * fu + (c2[1] - a[1]) * fv;
-                                if (!(std::fabs(S) < 1000.0f && std::fabs(T) < 1000.0f))
-                                    continue;
-                                const uint32_t px = std::min(uint32_t((S - std::floor(S)) * float(tx->w)), uint32_t(tx->w) - 1), py = std::min(uint32_t((T - std::floor(T)) * float(tx->h)), uint32_t(tx->h) - 1);
-                                const uint32_t texel = tx->pixels[size_t(py) * tx->w + px];
-                                const float rgb[3] = { float(texel & 255) / 255.0f, float((texel >> 8) & 255) / 255.0f, float((texel >> 16) & 255) / 255.0f };
-                                const bool on = std::max({ rgb[0], rgb[1], rgb[2] }) > 0.04f;
-                                all += piece, lit += on ? piece : 0, alpha += piece * std::min(float(texel >> 24) / 128.0f, 1.0f);
-                                for (int c = 0; c < 3; c++)
-                                    seenAll[c] += piece * rgb[c], seenLit[c] += on ? piece * rgb[c] : 0;
-                            }
-                    }
-                for (int c = 0; c < 3; c++)
-                    m.rgb[c] = lit > 0.25 * all ? float(seenLit[c] / lit) : all > 0 ? float(seenAll[c] / all) : s.look.rgb[c];
-                m.height = m.area > 0 ? m.height / m.area : 0, m.gloss = all > 0 ? float(alpha / all) : 1.0f;
-                known = measured.emplace(mk, m).first;
-            }
-            s.area = known->second.area * b.metre * b.metre, s.size = known->second.size * b.metre;
-            s.height = (known->second.height - b.lo[1]) / std::max(b.hi[1] - b.lo[1], 1e-6f); // (0 the box's floor, 1 its top)
-            s.gloss = known->second.gloss, s.mid = known->second.mid * b.metre;
-            for (int c = 0; c < 3; c++)
-                s.lo[c] = (known->second.lo[c] - b.lo[c]) * b.metre, s.hi[c] = (b.hi[c] - known->second.hi[c]) * b.metre; // (from the box's sides, metres)
-            if (s.cls == 1 && s.look.rgb[0] >= 0)
-                s.sheet = 0.299f * s.look.rgb[0] + 0.587f * s.look.rgb[1] + 0.114f * s.look.rgb[2], memcpy(s.look.rgb, known->second.rgb, sizeof s.look.rgb);
-            uint32_t on = 0, behind = 0;
-            for (uint32_t n = 0; n < s.verts; n++)
-            {
-                float pt[3];
-                ShapePoint(sd, n, pt);
-                on += shine.count(key(pt)) != 0, behind += window.count(key(pt)) != 0;
-            }
-            s.shared = on, s.behind = behind, s.window = s.verts && behind * 10 >= s.verts * 9; // (the dark layer behind a window)
-        }
-        // (two colours alike: of about the same hue, and brightness within a factor of two: panels differ by their
-        // baked shading, not their hue; black plastic and a dark window are far darker than paint)
-        const auto alike = [](const TexLook& a, const TexLook& c, float within = 0.11f) {
-            if (a.rgb[0] < 0 || c.rgb[0] < 0)
-                return true; // (untextured: its colour is the lighting's)
-            const float sa = a.rgb[0] + a.rgb[1] + a.rgb[2] + 0.03f, sc = c.rgb[0] + c.rgb[1] + c.rgb[2] + 0.03f, ratio = sa / sc;
-            float hue = 0;
-            for (int k = 0; k < 3; k++)
-                hue = std::max(hue, std::fabs(a.rgb[k] / sa - c.rgb[k] / sc));
-            return hue < within && ratio > 0.5f && ratio < 2.0f;
-        };
-        // the way the paint is lit (the menus' eight-light kinds, 11 up, as one; 0 is the windows' reflections)
-        const auto lum = [](const TexLook& l) { return 0.299f * l.rgb[0] + 0.587f * l.rgb[1] + 0.114f * l.rgb[2]; };
-        const auto lightOf = [&](size_t i) { return std::min<uint32_t>(f.shapes[f.prims[b.run[i]].v[2].rgba].light, 11); };
-        const auto peak = [](const TexLook& l) { return std::max({ l.rgb[0], l.rgb[1], l.rgb[2] }); }; // (a dark red is not black plastic)
-        const auto deep = [&](const TexLook& l) { return peak(l) > 0.055f && std::min({ l.rgb[0], l.rgb[1], l.rgb[2] }) < 0.5f * peak(l); }; // (dark, but of a colour)
-        float byLight[12] = {};
-        std::unordered_map<uint64_t, float> byTexture; // (square metres)
-        const auto shiny = [&](const Seen& s) { return s.cls == 1 && !s.window && s.verts && s.shared * 2 >= s.verts; };
-        // (all of a panel is under the reflection layer; a floor or a cabin only where it meets one. Not the black of nothing)
-        const auto whole = [&](const Seen& s) { return shiny(s) && s.shared * 20 >= s.verts * 19 && (s.look.rgb[0] < 0 || peak(s.look) > 0.008f); };
-        for (size_t i = 0; i < seen.size(); i++)
-            if (const Seen& s = seen[i]; shiny(s))
-            {
-                byTexture[s.look.hash] += s.area;
-                if (whole(s))
-                    byLight[lightOf(i)] += s.area;
-            }
-        byLight[0] = 0;
-        const uint32_t paintLight = uint32_t(std::max_element(byLight, byLight + 12) - byLight);
-        const auto large = [&](const Seen& s) {
-            const auto it = byTexture.find(s.look.hash);
-            return s.look.rgb[0] >= 0 && s.size >= 0.25f && it != byTexture.end() && it->second >= 0.2f;
-        };
-        for (size_t i = 0; i < seen.size(); i++)
-            if (Seen& s = seen[i]; shiny(s) && lightOf(i) == paintLight)
-                // (not what only meets a panel and has no solid colour: the layer behind a windscreen, filled with red)
-                s.candidate = (s.look.busy < 0.07f || large(s)) && (whole(s) || s.look.rgb[0] < 0 || s.look.solid >= 0.01f || peak(s.look) < 0.1f);
-        // the body's main colour: the candidate's whose colour the most of the candidates' surface shares
-        const TexLook* main = nullptr;
-        float best = 0;
-        for (const Seen& s : seen)
-            if (s.candidate && whole(s) && s.look.rgb[0] >= 0)
-            {
-                float share = 0;
-                for (const Seen& o : seen)
-                    if (o.candidate && whole(o) && o.look.rgb[0] >= 0 && alike(o.look, s.look, 0.06f)) // (strictly: a blue and silver piece is like both)
-                        share += o.area;
-                if (share > best)
-                    best = share, main = &s.look;
-            }
-        const auto grey = [](const TexLook& l) {
-            const float hi = std::max({ l.rgb[0], l.rgb[1], l.rgb[2] }), lo = std::min({ l.rgb[0], l.rgb[1], l.rgb[2] });
-            return hi - lo < 0.15f * hi + 0.01f;
-        };
-        const auto vivid = [](const TexLook& l) {
-            TexLook v;
-            for (int k = 0; k < 3; k++)
-                v.rgb[k] = l.vividRgb[k];
-            return v;
-        };
-        // a car's other colour, or its roof, lit another way: whole, large and smooth, and no black plastic (darker, and grey)
-        if (main)
-            for (size_t i = 0; i < seen.size(); i++)
-                if (Seen& s = seen[i]; !s.candidate && whole(s) && lightOf(i) != 0 && large(s) && s.look.busy < 0.065f &&
-                                       (deep(s.look) || alike(s.look, *main) || peak(s.look) > peak(*main)))
-                    s.candidate = s.second = true;
-                // (a small one of the very paint's colour, not at the car's ends: its mirrors, its sills; not a red car's lamps)
-                else if (!s.candidate && whole(s) && lightOf(i) != 0 && s.look.rgb[0] >= 0 && s.look.busy < 0.05f && s.gloss > 0.4f && s.height > (s.look.vivid > 0.9f ? 0.1f : 0.5f) && std::min(s.lo[2], s.hi[2]) > 0.8f &&
-                         deep(vivid(s.look)) && s.look.vivid > 0.3f && alike(vivid(s.look), *main, 0.06f))
-                    s.candidate = s.second = s.mirror = true;
-        // (how far apart two colours' hues are, whatever their brightness)
-        const auto apart = [](const TexLook& a, const TexLook& c) {
-            const float sa = a.rgb[0] + a.rgb[1] + a.rgb[2] + 0.03f, sc = c.rgb[0] + c.rgb[1] + c.rgb[2] + 0.03f;
-            return std::max({ std::fabs(a.rgb[0] / sa - c.rgb[0] / sc), std::fabs(a.rgb[1] / sa - c.rgb[1] / sc), std::fabs(a.rgb[2] / sa - c.rgb[2] / sc) });
-        };
-        // a small piece in another shade of the paint's colour (a bumper's band, with lettering on it or not). Not a lamp: warm,
-        // at an end of the car
-        const auto shade = [&](const Seen& s) {
-            if (!main || !whole(s) || s.look.rgb[0] < 0 || s.look.busy > 0.15f || s.look.vivid < 0.5f || s.gloss < 0.8f || !deep(s.look) || !deep(*main) || apart(s.look, *main) > 0.2f)
-                return false;
-            return s.look.rgb[0] < 1.15f * std::max(s.look.rgb[1], s.look.rgb[2]) || std::min(s.lo[2], s.hi[2]) > 0.8f;
-        };
-        if (main)
-            for (size_t i = 0; i < seen.size(); i++)
-                if (Seen& s = seen[i]; s.cls == 1 && lightOf(i) == paintLight && shade(s))
-                    s.candidate = s.mirror = true;
-        const auto panel = [&](const Seen& s) {
-            if (!main || alike(s.look, *main))
-                return true;
-            return large(s) && !(peak(s.look) < 0.15f && peak(s.look) < 0.4f * peak(*main) && !deep(s.look)) && !(s.look.busy > 0.08f && s.sheet < 0.4f && grey(s.look) && !grey(*main));
-        };
-        // (the paint's own brightness, for lighting the livery as the paint is lit: in the box's livery number's fraction)
-        if (main && main->rgb[0] >= 0)
-            g_liveryBoxes[size_t(slot) * 8 + 3] = float(id) + std::clamp(std::max({ main->rgb[0], main->rgb[1], main->rgb[2] }), 0.004f, 0.98f);
-        // Body parts drawn with the windows (pillars, a window's surround, a closed car's roof panel): see-through shapes
-        // whose solid texels are smooth and of the main colour, next to a window's black edge; or large and smooth. Their
-        // solid texels are paint, the rest glass (kind 5). A lamp has neither (busy, or no black in it).
-        // (a soft top: the largest piece at the top of the car that GT4's reflection does not run over; what is of its colour
-        // and not of the paint's, as the cloth round its rear window, goes with it)
-        const Seen* top = nullptr;
-        for (const Seen& s : seen)
-            if (s.cls == 1 && s.height > 0.85f && s.area > 0.3f && s.shared * 2 < s.verts && s.look.rgb[0] >= 0 && peak(s.look) > 0.1f && (!top || s.area > top->area))
-                top = &s;
-        const auto cloth = [&](const TexLook& l) { return top && main && apart(l, top->look) < 0.03f && apart(l, top->look) < 0.6f * apart(l, *main); };
-        std::unordered_map<uint64_t, float> glassArea;
-        for (size_t i = 0; i < seen.size(); i++)
-            if (seen[i].cls == 2 && lightOf(i) == paintLight)
-                glassArea[seen[i].look.hash] += seen[i].area;
-        const auto pillar = [&](const Seen& s, bool sameLight) {
-            const TexLook& l = s.look;
-            if (!main || l.rgb[0] < 0 || l.solid < 0.03f)
-                return false;
-            TexLook solid;
-            for (int k = 0; k < 3; k++)
-                solid.rgb[k] = l.solidRgb[k];
-            if (cloth(l.vivid > 0.1f ? vivid(l) : solid))
-                return false;
-            // (a roof or a pillar of another colour: smooth, at a window's black edge, and longer than any lamp)
-            if (s.size > 0.8f && l.black >= 0.05f && l.solid >= 0.08f && l.solidBusy < 0.06f && (deep(solid) || peak(solid) > 0.6f * peak(*main)) &&
-                (peak(*main) > 0.12f || alike(solid, *main, 0.06f))) // (a near-black car: its soft top is as dark)
-                return true;
-            // (thin pillars, noisy for that: high on the car, long, in about its own colour)
-            if (s.size > 1.2f && s.height > 0.62f && l.black >= 0.05f && l.solid >= 0.05f && l.solidBusy < 0.22f && deep(solid) && alike(solid, *main, 0.2f))
-                return true;
-            // (on one sheet with dark glass: its bright texels alone)
-            // (of the paint's hue; its brightness may differ, a dark paint's frames are drawn lighter)
-            const TexLook bright = vivid(l);
-            float hue = 0;
-            for (int k = 0; k < 3; k++)
-                hue = std::max(hue, std::fabs(bright.rgb[k] / (bright.rgb[0] + bright.rgb[1] + bright.rgb[2] + 0.03f) - main->rgb[k] / (main->rgb[0] + main->rgb[1] + main->rgb[2] + 0.03f)));
-            if (s.size > 0.8f && s.height > 0.62f && l.vivid >= 0.03f && l.vividBusy < 0.12f && (deep(bright) ? hue < 0.22f : hue < 0.08f && !grey(bright)))
-                return true;
-            // (a roof with a picture on it: the very top of the car, nearly all solid)
-            if (s.height > 0.9f && s.area > 0.3f && l.solid > 0.7f && l.vivid > 0.5f && s.shared * 20 >= s.verts * 19 && !s.behind)
-                return true;
-            if (!sameLight)
-                return false;
-            const bool big = glassArea[l.hash] >= 0.2f;
-            if (alike(solid, *main))
-                return l.solidBusy < (big ? 0.07f : 0.035f) && (big || l.black >= 0.05f);
-            return big && l.solid > 0.5f && l.solidBusy < 0.06f && lum(solid) > 0.4f * lum(*main);
-        };
-        // a window's frame in one sheet with the dark behind the glass: wholly under the reflection layer, high on the car,
-        // its bright texels few, smooth and of a paint's colour
-        const auto frame = [&](const Seen& s) {
-            return main && s.look.rgb[0] >= 0 && s.size > 0.8f && s.height > 0.6f && s.look.vivid >= 0.03f && s.look.vividBusy < 0.12f && s.gloss < 0.6f && peak(s.look) < 0.6f * peak(*main) &&
-                   alike(vivid(s.look), *main, 0.2f);
-        };
-        // black paint (a black roof or bonnet, a two-tone car's lower half): wholly under the reflection layer, and glossy.
-        // A grille, a floor, a soft top and bare plastic are not
-        const auto blackPaint = [&](const Seen& s) {
-            return main && s.look.rgb[0] >= 0 && peak(s.look) > 0.025f && peak(s.look) < 0.16f && peak(s.look) < 0.5f * peak(*main) && s.gloss > 0.45f && s.area >= 0.08f &&
-                   s.size >= 0.4f && s.height > 0.15f && s.look.busy < 0.15f &&
-                   !(s.area < 0.3f && s.height < 0.65f && (s.lo[2] < 0.25f || s.hi[2] < 0.25f) && s.mid < 0.2f); // (a grille: at the middle of an end)
-        };
-        // stickers: see-through sheets lit as the paint, or as most cars' is (4), that meet neither a window nor the reflection layer, as they lie on
-        // the panels. Little of them in all: a road car's emblems and names
-        // (one on a window is glass, as it: most of its corners on a window's surface, to 3 cm; worked out once a sheet)
-        const auto onWindow = [&](size_t i) {
-            const native::ShapeDraw& sd = f.shapes[f.prims[b.run[i]].v[2].rgba];
-            float first[3];
-            ShapePoint(sd, 0, first);
-            uint64_t key = 14695981039346656037ull;
-            for (const uint32_t v : { uint32_t(seen[i].look.hash), uint32_t(seen[i].look.hash >> 32), uint32_t(sd.mesh), uint32_t(sd.index), uint32_t(std::lround(first[0] * 4)), uint32_t(std::lround(first[2] * 4)) })
-                key = (key ^ v) * 1099511628211ull;
-            static std::unordered_map<uint64_t, bool> known;
-            if (const auto it = known.find(key); it != known.end())
-                return it->second;
-            if (known.size() > 8192)
-                known.clear();
-            const float reach = 0.03f / b.metre;
-            const uint16_t* all = reinterpret_cast<const uint16_t*>(g_meshMirror);
-            uint32_t on = 0;
-            for (uint32_t n = 0; n < seen[i].verts; n++)
-            {
-                float q[3];
-                ShapePoint(sd, n, q);
-                bool hit = false;
-                for (size_t k = 0; k < seen.size() && !hit; k++)
-                {
-                    const native::ShapeDraw& w = f.shapes[f.prims[b.run[k]].v[2].rgba];
-                    if (w.light != 0 || seen[k].height < 0.55f)
-                        continue;
-                    for (uint32_t t = 0; t + 2 < w.indices && !hit; t += 3)
-                    {
-                        const uint16_t* ix = all + w.index + t;
-                        if (ix[0] >= seen[k].verts || ix[1] >= seen[k].verts || ix[2] >= seen[k].verts)
-                            continue;
-                        float A[3], B[3], C[3], e1[3], e2[3], d[3];
-                        ShapePoint(w, ix[0], A), ShapePoint(w, ix[1], B), ShapePoint(w, ix[2], C);
-                        for (int c = 0; c < 3; c++)
-                            e1[c] = B[c] - A[c], e2[c] = C[c] - A[c], d[c] = q[c] - A[c];
-                        const float nx = e1[1] * e2[2] - e1[2] * e2[1], ny = e1[2] * e2[0] - e1[0] * e2[2], nz = e1[0] * e2[1] - e1[1] * e2[0], len = std::sqrt(nx * nx + ny * ny + nz * nz);
-                        if (!(len > 0) || std::fabs(d[0] * nx + d[1] * ny + d[2] * nz) > reach * len)
-                            continue;
-                        const auto dot = [](const float* x, const float* y) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; };
-                        const float a = dot(e1, e1), m = dot(e1, e2), c = dot(e2, e2), u = dot(d, e1), v = dot(d, e2), det = a * c - m * m;
-                        const float bu = (c * u - m * v) / det, bv = (a * v - m * u) / det;
-                        hit = bu > -0.02f && bv > -0.02f && bu + bv < 1.02f;
-                    }
-                }
-                on += hit;
-            }
-            return known[key] = on * 2 > seen[i].verts;
-        };
-        const auto sticker = [&](size_t i) {
-            const Seen& s = seen[i];
-            if (s.cls != 2 || !s.verts || s.look.rgb[0] < 0 || (lightOf(i) != paintLight && lightOf(i) != 4) || s.shared * 2 >= s.verts || s.behind * 2 >= s.verts)
-                return false;
-            // (at an end of the car: a pair of lamps' covers, none of it near the middle; a grille's mesh, dark)
-            const float length = (b.hi[2] - b.lo[2]) * b.metre;
-            if (s.lo[2] > 0.88f * length || s.hi[2] > 0.88f * length)
-                if ((s.size > 0.8f && s.mid > 0.3f) || (s.look.vivid < 0.1f && s.look.solid > 0.5f))
-                    return false;
-            // (nor a solid piece drawn again see-through: a soft top)
-            for (const Seen& o : seen)
-                if (o.cls == 1 && o.look.hash == s.look.hash && o.verts == s.verts && std::fabs(o.area - s.area) < 0.01f * s.area)
-                    return false;
-            return !onWindow(i);
-        };
-        float stickers = 0;
-        std::vector<uint8_t> stuck(seen.size());
-        for (size_t i = 0; i < seen.size(); i++)
-            if (sticker(i))
-                stuck[i] = 1, stickers += seen[i].area;
-        // a racing car's (one with stickers) small panels in a team's other colour. A lamp is at an end, and not across its middle
-        const auto team = [&](const Seen& s) {
-            return main && stickers >= 0.3f && s.look.rgb[0] >= 0 && s.look.busy < 0.16f && s.look.vivid > 0.45f && s.gloss > 0.8f && s.size > 0.3f &&
-                   (std::min(s.lo[2], s.hi[2]) > 0.8f || (s.lo[2] < 0.8f && s.mid < 0.2f && s.size > 0.8f));
-        };
-        for (size_t i = 0; i < b.run.size(); i++)
-        {
-            Seen& s = seen[i];
-            float own = 0; // (its own paint's brightness, where it is not the main's)
-            if (stuck[i])
-                s.cls = stickers >= 0.3f ? 6 : 4;
-            else if (s.cls == 2 && lightOf(i) != 0 && pillar(s, lightOf(i) == paintLight))
-                s.cls = 5;
-            if (s.candidate)
-                s.cls = (!s.mirror && !panel(s)) || (!whole(s) && cloth(s.look)) ? 1 : whole(s) ? 0 : 7;
-            if (s.cls == 1 && !s.window && lightOf(i) != 0 && whole(s))
-            {
-                if (blackPaint(s) && s.gloss >= (frame(s) ? 0.6f : 0.0f))
-                    s.cls = 0, own = peak(s.look);
-                else if (frame(s))
-                    s.cls = 7, own = peak(vivid(s.look));
-                else if (lightOf(i) == paintLight && team(s))
-                    s.cls = 0, own = peak(s.look);
-            }
-            // a badge: a small piece of trim (under 25 cm), not of a lamp's warm colour (an indicator's amber, a tail lamp's
-            // red): left as it is unless asked for
-            if (s.cls == 1)
-            {
-                const float* rgb = s.look.rgb;
-                const bool warm = rgb[0] >= 0 && rgb[0] > 1.15f * rgb[1] && rgb[0] > 1.4f * rgb[2] && rgb[0] - rgb[2] > 0.08f;
-                if (s.verts && s.size < 0.25f && !warm)
-                    s.cls = 4;
-            }
-            const hal::GsPrim& p = f.prims[b.run[i]];
-            g_liveryBody[p.v[2].rgba] = slot, g_liveryClass[p.v[2].rgba] = s.cls;
-            // (the brightness its shading is taken against: the main paint's, or its own where it is of another colour, as
-            // beside a bright stripe a dark blue side would else pass for a shadow)
-            g_liveryPaint[p.v[2].rgba] = own > 0 ? std::clamp(std::min(own, peak(*main)), 0.004f, 0.98f) : (s.cls == 0 || s.cls == 7) && main && s.look.rgb[0] >= 0 && !alike(s.look, *main) ? std::clamp(std::min(peak(s.look), peak(*main)), 0.004f, 0.98f) : 0.0f;
-            // (never brighter than the main: GT4 fills what a window covers with any colour, bright green on one roof)
-            static const bool why = getenv("GT4_LIVERY_WHY") != nullptr; // (tests: each shape's numbers, once a picture every 3 s)
-            static ULONGLONG whyAt = 0;
-            if (why && (i > 0 || GetTickCount64() - whyAt > 3000))
-            {
-                if (i == 0)
-                    whyAt = GetTickCount64(), Log("livery why: main colour %.2f %.2f %.2f", main ? main->rgb[0] : -1.0f, main ? main->rgb[1] : -1.0f, main ? main->rgb[2] : -1.0f);
-                if (whyAt && GetTickCount64() - whyAt < 50)
-                    Log("livery why: shape %zu light %u verts %u shared %u class %u candidate %d busy %.3f rgb %.2f %.2f %.2f area %.3f size %.2f tex %016llx solid %.3f black %.3f of %.2f %.2f %.2f busy %.3f height %.2f gloss %.2f behind %u vivid %.3f of %.2f %.2f %.2f busy %.3f", i, f.shapes[p.v[2].rgba].light, s.verts,
-                        s.shared, s.cls, int(s.candidate), s.look.busy, s.look.rgb[0], s.look.rgb[1], s.look.rgb[2], s.area, s.size, (unsigned long long)s.look.hash, s.look.solid, s.look.black, s.look.solidRgb[0], s.look.solidRgb[1], s.look.solidRgb[2], s.look.solidBusy, s.height, s.gloss, s.behind, s.look.vivid, s.look.vividRgb[0], s.look.vividRgb[1], s.look.vividRgb[2], s.look.vividBusy);
-            }
-        }
-        if (sorted.size() > 512)
-            sorted.clear();
-        Sorted& keep = sorted[look];
-        keep.box = g_liveryBoxes[size_t(slot) * 8 + 3] - float(id), keep.shapes.clear();
-        for (const size_t k : b.run)
-            keep.shapes.push_back({ g_liveryClass[f.prims[k].v[2].rgba], g_liveryPaint[f.prims[k].v[2].rgba] });
-    }
-    // the player's headlights in the colour painted on them: the front fifth of the body's box on the picture (with room
-    // round it), and in it the additive flare sprites' middles and GT4's lamp glows (tint shapes outside any body)
-    g_beamSprites.clear(), g_beamShapes.clear();
-    float tint[3];
-    if (player >= 0 && playerLivery >= 0 && livery::HeadlightTint(playerLivery, tint))
-    {
-        const Body& b = bodies[size_t(player)];
-        const hal::GsPrim& p0 = f.prims[b.run[0]];
-        const native::ShapeDraw& s0 = f.shapes[p0.v[2].rgba];
-        const float ox = float(int32_t(p0.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p0.xyoffset >> 32) & 0xFFFF)) / 16.0f;
-        float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
-        bool seen = false;
-        for (int corner = 0; corner < 8; corner++)
-        {
-            const float q[3] = { corner & 1 ? b.hi[0] : b.lo[0], corner & 2 ? b.hi[1] : b.lo[1], b.lo[2] + (corner & 4 ? 0.2f : 0.0f) * (b.hi[2] - b.lo[2]) };
-            const auto row = [&](int c) { return s0.k[0][c] * q[0] + s0.k[1][c] * q[1] + s0.k[2][c] * q[2] + s0.k[3][c]; };
-            const float w = row(3);
-            if (w <= 0.01f)
-                continue;
-            const float gx = row(0) / w * s0.k[4][0] + s0.k[5][0] - ox, gy = row(1) / w * s0.k[4][1] + s0.k[5][1] - oy;
-            lo[0] = std::min(lo[0], gx), hi[0] = std::max(hi[0], gx), lo[1] = std::min(lo[1], gy), hi[1] = std::max(hi[1], gy), seen = true;
-        }
-        if (seen)
-        {
-            const float room = 0.5f * std::max(hi[0] - lo[0], hi[1] - lo[1]);
-            lo[0] -= room, lo[1] -= room, hi[0] += room, hi[1] += room;
-            const std::array<float, 3> colour = { tint[0], tint[1], tint[2] };
-            for (size_t k = 0; k < f.prims.size(); k++)
-            {
-                const hal::GsPrim& p = f.prims[k];
-                const bool additive = ((p.prim >> 6) & 1) && ((p.alpha >> 2) & 3) == 2 && ((p.alpha >> 6) & 3) == 1; // ((Cs - 0) * x + Cd)
-                if (p.type == 6 && additive)
-                {
-                    const float cx = (p.v[0].x + p.v[1].x) * 0.5f, cy = (p.v[0].y + p.v[1].y) * 0.5f;
-                    if (cx >= lo[0] && cx <= hi[0] && cy >= lo[1] && cy <= hi[1])
-                        g_beamSprites[uint32_t(k)] = colour;
-                }
-                else if (p.type == native::kPrimShape && f.shapes[p.v[2].rgba].light == 7 && g_liveryBody[p.v[2].rgba] < 0)
-                {
-                    const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
-                    const float px = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, py = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
-                    const float cx = (sd.box[0] + sd.box[2]) * 0.5f - px, cy = (sd.box[1] + sd.box[3]) * 0.5f - py;
-                    if (cx >= lo[0] && cx <= hi[0] && cy >= lo[1] && cy <= hi[1])
-                        g_beamShapes[p.v[2].rgba] = colour;
-                }
-            }
-        }
-    }
-    // the editor: the player's car, or where that is not known the one nearest the camera
-    if (editing)
-    {
-        int target = player;
-        if (target < 0 && !placeKnown)
-            for (size_t i = 0; i < bodies.size(); i++)
-                if (bodies[i].w > 0 && (target < 0 || bodies[i].w < bodies[size_t(target)].w))
-                    target = int(i);
-        if (target >= 0)
-        {
-            const Body& b = bodies[size_t(target)];
-            const float dims[3] = { (b.hi[0] - b.lo[0]) * b.metre, (b.hi[1] - b.lo[1]) * b.metre, (b.hi[2] - b.lo[2]) * b.metre };
-            livery::EditorTarget(dims, placeKnown);
-            float u, v;
-            if (livery::EditorTakeClick(u, v))
-                LiveryPick(f, b.run, b.lo, b.hi, u, v, livery::EditorPickClasses());
-        }
-    }
-}
-
-// A shape's constants for the vertex shader (vsn), into the picture's upload memory: PrimVertices' arithmetic on
-// the matrix instead of on each vertex
-void BakeShape(const hal::GsFrame& f, const hal::GsPrim& p, const native::ShapeDraw& s, const VertexRun& r, float* out)
-{
-    const bool textured = r.textured;
-    const float dy = (f.smode2 & 3) == 3 ? (float((p.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f;
-    const float ox = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
-    // (the GS's vertices are cut to 1/16 of a pixel: half of that off, as they are on average)
-    const float sx = 2.0f / float(kTargetW), sy = 2.0f / float(kTargetH), cut = 1.0f / 32.0f, iz = 1.0f / r.zmax;
-    const float xx = s.k[4][0] * sx, xw = (s.k[5][0] - ox + 0.5f - cut) * sx - 1.0f;
-    const float yy = -s.k[4][1] * sy, yw = 1.0f - (s.k[5][1] - oy + 0.5f - cut + dy) * sy;
-    const float zz = s.k[4][2] * iz, zw = s.k[5][2] * iz;
-    alignas(16) float k[27][4];
-    for (int i = 0; i < 4; i++)
-    {
-        const float* m = s.k[i];
-        k[i][0] = m[0] * xx + m[3] * xw, k[i][1] = m[1] * yy + m[3] * yw, k[i][2] = m[2] * zz + m[3] * zw, k[i][3] = m[3];
-        k[6][i] = m[2];
-    }
-    const float tw = float(1u << ((p.tex0 >> 26) & 0xF)), th = float(1u << ((p.tex0 >> 30) & 0xF));
-    k[4][0] = s.k[4][3], k[4][1] = s.k[5][3], k[4][2] = s.k[6][3], k[4][3] = s.k[6][0];
-    k[5][0] = r.fbW > 0 ? tw / r.fbW : 1.0f, k[5][1] = r.fbW > 0 ? th / r.fbH : 1.0f, memcpy(&k[5][2], &s.mesh, 4);
-    const uint32_t index = p.v[2].rgba;
-    const int32_t body = index < g_liveryBody.size() ? g_liveryBody[index] : -1;
-    const bool inside = index < g_insideSkip.size() && g_insideSkip[index] >= 2;
-    const uint32_t flags = s.pre | uint32_t(s.light) << 8 | uint32_t(s.clips) << 16 | ((p.prim >> 5) & 1) << 17 | uint32_t(s.verts & 127) << 18 | uint32_t(textured) << 25 |
-                           uint32_t(body >= 0) << 26 | uint32_t(body >= 0 ? g_liveryClass[index] & 7 : 0) << 27 | uint32_t(inside) << 30;
-    memcpy(&k[5][3], &flags, 4);
-    const size_t lights = s.light >= 11 ? 16 : 9; // (the routines with eight lights)
-    memcpy(k[7], s.k[7], lights * 16);
-    static_assert(sizeof k <= kShapeBytes);
-    // the player's headlights' glow in the colour painted on them: the tint's scale, limit and offset (rows 7-9) times it
-    if (s.light == 7 && !g_beamShapes.empty())
-        if (const auto it = g_beamShapes.find(index); it != g_beamShapes.end())
-            for (int r = 7; r <= 9; r++)
-                for (int c = 0; c < 3; c++)
-                    k[r][c] *= it->second[size_t(c)];
-    if (body >= 0) // (the livery: the body's box in rows 23 and 24, after the most lighting constants there are)
-    {
-        memcpy(k[23], &g_liveryBoxes[size_t(body) * 8], 32);
-        if (index < g_liveryPaint.size() && g_liveryPaint[index] > 0)
-            k[23][3] = std::floor(k[23][3] + 0.001f) + g_liveryPaint[index];
-        // where the eye is: the point whose clip x, y and w are all 0, in metres from the box's middle
-        const float* box = k[23];
-        double a[3], b[3], d[3], eye[3];
-        for (int i = 0; i < 3; i++)
-            a[i] = k[i][0], b[i] = k[i][1], d[i] = k[i][3];
-        const auto cross = [](const double* u, const double* v, double* o) { o[0] = u[1] * v[2] - u[2] * v[1], o[1] = u[2] * v[0] - u[0] * v[2], o[2] = u[0] * v[1] - u[1] * v[0]; };
-        double bd[3], da[3], ab[3];
-        cross(b, d, bd), cross(d, a, da), cross(a, b, ab);
-        const double det = a[0] * bd[0] + a[1] * bd[1] + a[2] * bd[2];
-        for (int i = 0; i < 3; i++)
-            eye[i] = det != 0 ? -(k[3][0] * bd[i] + k[3][1] * da[i] + k[3][3] * ab[i]) / det : 0, k[25][i] = float((eye[i] - box[i]) * k[24][3]);
-        const bool normals = (s.light >= 1 && s.light <= 4) || (s.light >= 11 && s.light <= 13);
-        const float l[3] = { k[7][0], k[8][0], k[9][0] }, len = normals ? std::sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]) : 0.0f;
-        k[25][3] = normals, k[26][3] = len > 1e-3f;
-        for (int i = 0; i < 3; i++)
-            k[26][i] = len > 1e-3f ? l[i] / len : 0.0f;
-        memcpy(out, k, 27 * 16);
-    }
-    else if (inside) // (the cabin: its points and the eye in metres, how light it is)
-    {
-        const float unit = s.pre >= 1 && s.pre <= 3 ? 1.0f / 4096.0f : 1.0f;
-        for (int i = 0; i < 4; i++)
-            k[23][i] = i == 3 ? g_insideLight : 0.0f, k[24][i] = unit, k[25][i] = i == 3 ? float((s.light >= 1 && s.light <= 4) || (s.light >= 11 && s.light <= 13)) : i == 1 || g_insideSkip[index] == 2 ? g_insideEye[i] : -g_insideEye[i], k[26][i] = i == 3 && ((p.prim >> 6) & 1) ? 1.0f : 0.0f;
-        k[26][0] = g_insideSkip[index] == 2 ? 1.0f : -1.0f; // (which way is ahead: -z, or turned)
-        memcpy(out, k, 27 * 16);
-    }
-    else
-        memcpy(out, k, (7 + lights) * 16);
-}
 void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& r, Vertex* vb)
 {
     const bool textured = r.textured;
@@ -7229,7 +4321,7 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             o.u *= su, o.v *= sv;
             o.z = U32ToFloat(b.z) * iz; // a sprite is flat, at its second corner's depth
             if (textured)
-                o.textured = 1.0f + float(p.regBits >> 16); // (a tile's page: BatchTiles)
+                o.textured = 1.0f + float(p.tilePage); // (a tile's page: BatchTiles)
             o.fog = fge ? float(b.fog) / 255.0f : -1.0f;
         }
         if (r.room > 0 && ab[0].u != ab[1].u && ab[0].v != ab[1].v)
@@ -7818,855 +4910,11 @@ void SyncReadbacksDone(const hal::GsFrame& f)
 
 void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t displayFb);
 
-// Ultrawide (src/hal/ultrawide.h): a race picture whose projection was widened is shown across the whole
-// window, so what is drawn over the world in the shown buffer (the HUD, the pause menu, messages) is
-// squeezed back by the same factor into the middle 16:9. Left as they are: the world's own buffers, the
-// passes that read a frame buffer back (the composite of the world into the shown buffer, the colour
-// passes' tiles), 3D drawn there (light flares: a perspective Q) and anything across the whole width (a
-// fade, a clear, a vignette: a primitive, or a VU1 batch as a whole). A small buffer the HUD is put together
-// in first (the tyre display's) is HUD too: only plain sprites were drawn into it.
-void UltrawideHud(hal::GsFrame& f)
-{
-    float k = 1.0f;
-    g_r.wide = UltrawidePicture(k);
-    if (!g_r.wide)
-        return;
-    const uint32_t fbp = uint32_t(f.displayFb & 0x1FF) * 32;
-    const uint64_t display = f.display;
-    const uint32_t magh = uint32_t((display >> 23) & 0xF) + 1, dw = uint32_t((display >> 32) & 0xFFF) + 1;
-    float w = float(dw) / float(magh);
-    if (w < 64 || w > 1024)
-        w = 640;
-    const float x0 = float((f.displayFb >> 32) & 0x7FF), c = x0 + w * 0.5f;
-    // a VU1 batch's extent as a whole: an overlay over the whole screen made of many pieces (the menus'
-    // and replays' vignette, a ring of triangles reaching past every edge) stays as wide as the window
-    static std::unordered_map<uint64_t, std::pair<float, float>> extent;
-    extent.clear();
-    for (const hal::GsPrim& p : f.prims)
-        if (p.batch && uint32_t(p.frame & 0x1FF) * 32 == fbp)
-        {
-            auto [it, fresh] = extent.try_emplace(p.batch, p.v[0].x, p.v[0].x);
-            for (int n = 0; n < p.count; n++)
-                it->second.first = std::min(it->second.first, p.v[n].x), it->second.second = std::max(it->second.second, p.v[n].x);
-        }
-    // a fill of the whole screen (a replay's fade) is sprites side by side, 64 pixels wide each: the
-    // last of those that together reach from edge to edge
-    size_t across = 0;
-    uint8_t drawn[512]{}; // by FBP, what this frame has drawn there so far: 1 sprites of the game's own textures, 2 anything else
-    const auto fill = [&](const hal::GsPrim& p) {
-        return p.type == 6 && p.count == 2 && !((p.prim >> 4) & 1) && uint32_t(p.frame & 0x1FF) * 32 == fbp;
-    };
-    for (size_t i = 0; i < f.prims.size(); i++)
-    {
-        hal::GsPrim& p = f.prims[i];
-        if (p.type == kDeadPrim)
-            continue;
-        const uint32_t into = uint32_t(p.frame & 0x1FF);
-        if (into * 32 != fbp)
-        {
-            drawn[into] |= p.type == 6 && p.fbTex < 0 && !p.Mem() ? 1 : 2;
-            continue;
-        }
-        if ((p.fbTex >= 0 && drawn[(uint32_t(p.fbTex) / 32) & 0x1FF] != 1) || p.Mem() || p.count < 1)
-            continue;
-        if (i >= across && fill(p) && p.v[0].x <= x0 + 1)
-        {
-            size_t e = i + 1;
-            while (e < f.prims.size() && fill(f.prims[e]) && std::abs(f.prims[e].v[0].x - f.prims[e - 1].v[1].x) < 1 && f.prims[e].v[0].y == p.v[0].y && f.prims[e].v[1].y == p.v[1].y)
-                e++;
-            if (f.prims[e - 1].v[1].x >= x0 + w - 1)
-                across = e;
-        }
-        if (i < across)
-            continue;
-        if (p.batch)
-            if (const auto& e = extent[p.batch]; e.first <= x0 + 1 && e.second >= x0 + w - 1)
-                continue;
-        // (wheel dust and smoke, drawn here after the composite at Q 1: tested against the world's depth,
-        // which nothing 2D is)
-        if (((p.test >> 16) & 1) && ((p.test >> 17) & 3) >= 2)
-            continue;
-        // 2D: UV addressing, or Q 1 at every vertex (the world's light flares, drawn here after the
-        // composite, carry their perspective Q even untextured)
-        float lo = p.v[0].x, hi = p.v[0].x;
-        bool perspective = false;
-        for (int n = 0; n < p.count; n++)
-            lo = std::min(lo, p.v[n].x), hi = std::max(hi, p.v[n].x), perspective = perspective || p.v[n].q != 1.0f;
-        if ((perspective && !((p.prim >> 8) & 1)) || (lo <= x0 + 1 && hi >= x0 + w - 1))
-            continue;
-        for (int n = 0; n < p.count; n++)
-            p.v[n].x = c + (p.v[n].x - c) * k;
-    }
-}
-// Triple screen (src/hal/triple.h): each race pass is a frame of its own, tagged with its screen. Its
-// picture goes into that screen's third of a wide picture (g_tri), presented once the right screen's is
-// in. The side screens get no HUD: what UltrawideHud would squeeze (2D drawn over the world in the shown
-// buffer) is left out of their frames.
-struct TripleState
-{
-    ComPtr<ID3D12Resource> tex; // the window's picture, a third per screen
-    UINT rtv = 0, srv = 0, w = 0, h = 0;
-    int view = -1;              // the screen of the last frame taken (-1: not a triple screen pass)
-    bool untagged = false;      // this frame is not a view's, while the views show: drawn, not shown
-    int otherRun = 0;           // frames in a row since the last view's that drew something (not a view's)
-    // A frame closed between two views' (a readback's: the game reading GS memory) takes the first part
-    // of the next view's drawing with it; what is left of that view's frame (a third of its primitives)
-    // made a wrong picture in its place. That view keeps its last picture for the step instead.
-    bool split = false;
-    int64_t at = 0;             // when the last screen's frame was taken (steady_clock ns)
-} g_tri;
-// GT4_SPLIT_KEEP=1: a view's frame after one closed between views keeps its last picture (A/B; the
-// frame between is drawn as ever, so the view's picture is whole without it)
-bool SplitKeeps() { static const bool on = getenv("GT4_SPLIT_KEEP") != nullptr; return on; }
-int g_drawView = -1; // the triple screen / VR view the picture being drawn is (-1: none)
-// Each view's own copy of the frame buffers the game reads back as last picture's (GT4's crash and
-// speed blur blends the last picture into the new one): with several views the buffer holds the
-// last pass's picture, another view's, and each screen showed the others' pictures blended in. Such
-// buffers are learnt when a view reads one another view drew (g_viewFeedback, with the picture that
-// last did), and copied for the view at the end of each of its pictures (ViewHistoryKeep).
-std::map<uint64_t, Target> g_viewHist;           // view << 32 | FBP
-std::map<uint32_t, uint64_t> g_viewFeedback;     // FBP -> the last picture that read it
-bool g_triSkipSlot = false; // this view's frame was split (TripleState::split): its slot keeps its last picture
-// VR (src/host/xr.h): the images the headset thread reads, a few of each so the next frame's drawing
-// waits for no read (they go on the same queue, in order)
-struct VrImage
-{
-    ComPtr<ID3D12Resource> tex;
-    UINT rtv = 0, w = 0, h = 0;
-};
-constexpr int kVrRing = 3;
-VrImage g_vrPair[kVrRing], g_vrFlat[kVrRing];
-int g_vrPairCur = 0, g_vrFlatCur = 0;
-OverlayPicture g_vrHudPage; // VR's F7 HUD adjust mode's panel (VrHudAdjustOpen), drawn into each eye
-float g_vrHudPageKey = 0;
-OverlayPicture g_vrSeatPage; // the cockpit seat's page likewise (hal/cockpit_seat.h)
-uint32_t g_vrSeatPageVersion = 0;
-bool g_vrPairBad = false; // an eye of the pair being drawn was left out (a split frame)
-int64_t TriNow() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-// the window shows the views' wide picture: from the first view's frame until the game draws something
-// else for a while (20 frames that drew and were no view's: a menu). A stall that draws nothing (the race
-// streaming its scenery) keeps it: it timed out after 100 ms before, and the GS buffer shown instead, one
-// pass's world without the HUD, flashed up in the middle.
-// VR stereo: the game draws its HUD over each eye's picture as over a flat screen, so it filled each eye's
-// whole field of view, and with the headset's lopsided eye fields (each narrower towards the nose) the same
-// pixel points a different way in each eye: the eyes converged on it as on something a hand's width away.
-// The HUD (what UltrawideHud squeezes: 2D in the shown buffer) is put on a panel locked to the head
-// instead, vr_hud_distance in front and vr_hud_size degrees wide, and drawn into each eye as that eye sees it.
-void VrHud(hal::GsFrame& f, int eye)
-{
-    XrEyePoses ps;
-    if (eye < 0 || eye > 1 || !XrPoses(f.pose, ps))
-        return;
-    const float tl = tanf(ps.fov[eye][0]), tr = tanf(ps.fov[eye][1]), tu = tanf(ps.fov[eye][2]), td = tanf(ps.fov[eye][3]);
-    if (tr <= tl || tu <= td)
-        return;
-    const float dx = ps.position[1][0] - ps.position[0][0], dy = ps.position[1][1] - ps.position[0][1], dz = ps.position[1][2] - ps.position[0][2];
-    const float ipd = std::clamp(sqrtf(dx * dx + dy * dy + dz * dz), 0.0f, 0.1f);
-    const VrSettings& vs = GetSettings().vr;
-    const float D = vs.hudDistance, ex = (eye ? 0.5f : -0.5f) * ipd;
-    const float hx = tanf(vs.hudFov * 0.5f * 3.14159265f / 180.0f), hy = hx / (MultiviewGameWide() ? 16.0f / 9.0f : 4.0f / 3.0f);
-    const uint32_t fbp = uint32_t(f.displayFb & 0x1FF) * 32;
-    const uint64_t display = f.display;
-    const uint32_t magh = uint32_t((display >> 23) & 0xF) + 1, magv = uint32_t((display >> 27) & 3) + 1;
-    float w = float(uint32_t((display >> 32) & 0xFFF) + 1) / float(magh), h = float(uint32_t((display >> 44) & 0x7FF) + 1) / float(magv);
-    if (w < 64 || w > 1024)
-        w = 640;
-    if ((f.smode2 & 3) == 3)
-        h *= 0.5f;
-    if (h < 64 || h > 1024)
-        h = 448;
-    const float x0 = float((f.displayFb >> 32) & 0x7FF), y0 = float((f.displayFb >> 43) & 0x7FF);
-    const float cx = x0 + w * 0.5f, cy = y0 + h * 0.5f;
-    static std::unordered_map<uint64_t, std::pair<float, float>> extent;
-    extent.clear();
-    for (const hal::GsPrim& p : f.prims)
-        if (p.batch && uint32_t(p.frame & 0x1FF) * 32 == fbp)
-        {
-            auto [it, fresh] = extent.try_emplace(p.batch, p.v[0].x, p.v[0].x);
-            for (int n = 0; n < p.count; n++)
-                it->second.first = std::min(it->second.first, p.v[n].x), it->second.second = std::max(it->second.second, p.v[n].x);
-        }
-    uint8_t drawn[512]{}; // (as UltrawideHud's: a small buffer of plain sprites, the tyre display's, is HUD too)
-    for (hal::GsPrim& p : f.prims)
-    {
-        if (p.type == kDeadPrim)
-            continue;
-        const uint32_t into = uint32_t(p.frame & 0x1FF);
-        if (into * 32 != fbp)
-        {
-            drawn[into] |= p.type == 6 && p.fbTex < 0 && !p.Mem() ? 1 : 2;
-            continue;
-        }
-        if ((p.fbTex >= 0 && drawn[(uint32_t(p.fbTex) / 32) & 0x1FF] != 1) || p.Mem() || p.count < 1)
-            continue;
-        if (p.batch)
-            if (const auto& e = extent[p.batch]; e.first <= x0 + 1 && e.second >= x0 + w - 1)
-                continue;
-        float lo = p.v[0].x, hi = p.v[0].x;
-        bool perspective = false;
-        for (int n = 0; n < p.count; n++)
-            lo = std::min(lo, p.v[n].x), hi = std::max(hi, p.v[n].x), perspective = perspective || p.v[n].q != 1.0f;
-        if ((perspective && !((p.prim >> 8) & 1)) || (lo <= x0 + 1 && hi >= x0 + w - 1))
-            continue;
-        // the interlaced field's quarter-line nudge (taken out again when drawn: DrawPicture's dy) is taken
-        // out before the panel's scaling and put back after, or a part of it was left: the HUD shook up and
-        // down a fraction of a line every frame
-        const float fd = (f.smode2 & 3) == 3 ? (float((p.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f;
-        for (int n = 0; n < p.count; n++)
-        {
-            // the panel's point (head space, y up), seen from this eye: its tangents, then the eye image's NDC
-            const float u = (p.v[n].x - cx) / (w * 0.5f), v = (p.v[n].y + fd - cy) / (h * 0.5f);
-            const float tx = (u * hx * D - ex) / D, ty = -v * hy;
-            const float nx = (2 * tx - (tr + tl)) / (tr - tl), ny = (2 * ty - (tu + td)) / (tu - td);
-            p.v[n].x = cx + nx * w * 0.5f, p.v[n].y = cy - ny * h * 0.5f - fd;
-        }
-        // what it is cut to moves with it (the position's numeral rolls inside a window of its own); a cut at
-        // the picture's own edge stays there
-        const auto px = [&](float x) { return cx + (2 * (((x - cx) / (w * 0.5f) * hx * D - ex) / D) - (tr + tl)) / (tr - tl) * w * 0.5f; };
-        const auto py = [&](float y) { return cy - (2 * (-(y - cy) / (h * 0.5f) * hy) - (tu + td)) / (tu - td) * h * 0.5f; };
-        float c[4] = { float(p.scissor & 0x7FF), float((p.scissor >> 16) & 0x7FF) + 1, float((p.scissor >> 32) & 0x7FF), float((p.scissor >> 48) & 0x7FF) + 1 };
-        if (c[0] > x0)
-            c[0] = floorf(px(c[0]));
-        if (c[1] < x0 + w)
-            c[1] = ceilf(px(c[1]));
-        if (c[2] > y0)
-            c[2] = floorf(py(c[2]));
-        if (c[3] < y0 + h)
-            c[3] = ceilf(py(c[3]));
-        const auto bits = [](float v) { return uint64_t(std::clamp(v, 0.0f, 2047.0f)); };
-        p.scissor = bits(c[0]) | bits(c[1] - 1) << 16 | bits(c[2]) << 32 | bits(c[3] - 1) << 48;
-    }
-}
+#include "renderer/multiview.inl"
 
-// A race picture's last two passes over the whole scene come one after the other: the sun's glare (a small target
-// stretched over it, added times the scene's own alpha) and a level taken off everything (Cd * 0x7F >> 7). Both
-// read the target and write all of it: done by one draw here, the second's arithmetic after the first's in the
-// shader (OWN_BLEND). The first's primitives carry it in memIdx: -2 - (FIX | alpha << 8). GT4_DARKEN=0: never, 2: every other second.
-void FoldDarken(hal::GsFrame& f)
-{
-    static const int mode = getenv("GT4_DARKEN") ? atoi(getenv("GT4_DARKEN")) : 1;
-    if (!mode || (mode == 2 && (int(hal::GameSeconds()) & 1)))
-        return;
-    std::vector<hal::GsPrim>& v = f.prims;
-    for (size_t i = 1; i < v.size(); i++)
-    {
-        const hal::GsPrim& d = v[i];
-        if (d.type != 6 || ((d.prim >> 4) & 5) != 4 || (d.alpha & 0xFF) != 0xA9) // a sprite, blended, no texture: (Cd - 0) * FIX + 0
-            continue;
-        size_t end = i + 1;
-        while (end < v.size() && v[end].type == 6 && v[end].prim == d.prim && v[end].alpha == d.alpha && v[end].frame == d.frame && v[end].test == d.test && v[end].scissor == d.scissor && v[end].v[1].rgba == d.v[1].rgba)
-            end++;
-        const hal::GsPrim& g = v[i - 1];
-        size_t from = i;
-        while (from > 0 && v[from - 1].type == 6 && v[from - 1].prim == g.prim && v[from - 1].tex0 == g.tex0 && v[from - 1].alpha == g.alpha && v[from - 1].frame == g.frame && v[from - 1].test == g.test &&
-               v[from - 1].scissor == g.scissor && v[from - 1].fbTex == g.fbTex)
-            from--;
-        const auto plain = [](const hal::GsPrim& p) { return !(p.test & 0x4001) && (!((p.test >> 16) & 1) || ((p.test >> 17) & 3) == 1) && ((p.zbuf >> 32) & 1); };
-        if (from < i && ((g.prim >> 4) & 5) == 5 && (g.alpha & 0xFF) == 0x58 && g.fbTex >= 0 && uint32_t(g.fbTex) != uint32_t(g.frame & 0x1FF) * 32 && g.frame == d.frame && !(g.frame >> 32) &&
-            ((g.frame >> 24) & 0x3F) == 0 && g.scissor == d.scissor && plain(g) && plain(d))
-        {
-            float a[2][4];
-            for (int w = 0; w < 2; w++)
-            {
-                float* o = a[w];
-                o[0] = o[1] = 1e9f, o[2] = o[3] = -1e9f;
-                for (size_t k = w ? i : from; k < (w ? end : i); k++)
-                    for (int c = 0; c < 2; c++)
-                        o[0] = std::min(o[0], v[k].v[c].x), o[1] = std::min(o[1], v[k].v[c].y), o[2] = std::max(o[2], v[k].v[c].x), o[3] = std::max(o[3], v[k].v[c].y);
-            }
-            if (!memcmp(a[0], a[1], sizeof a[0]))
-            {
-                const int carry = -2 - int(uint32_t((d.alpha >> 32) & 0xFF) | (d.v[1].rgba >> 24) << 8);
-                for (size_t k = from; k < i; k++)
-                    v[k].memIdx = carry;
-                v.erase(v.begin() + ptrdiff_t(i), v.begin() + ptrdiff_t(end));
-                static bool told = false;
-                if (!told)
-                    told = true, Log("gs renderer: the glare and the darkening after it in one pass");
-                i--;
-                continue;
-            }
-        }
-        i = end - 1;
-    }
-}
+#include "renderer/passes.inl"
+#include "renderer/command_replay.inl"
 
-// What a picture draws for nothing is left out:
-//  - the scene's depths, copied to a half and then a quarter of the size for the spray and the smoke to be tested against, on
-//    a track and at a moment with neither (nothing later in the picture uses the copy; the next picture makes its own);
-//  - a display buffer cleared, and what little is drawn there, before the finished scene is put over all of it.
-// GT4_DROP_DEAD=0: drawn, 2: in turn each second.
-void DropDead(hal::GsFrame& f)
-{
-    static const int mode = getenv("GT4_DROP_DEAD") ? atoi(getenv("GT4_DROP_DEAD")) : 1;
-    if (!mode || (mode == 2 && (int(hal::GameSeconds()) & 1)))
-        return;
-    std::vector<hal::GsPrim>& v = f.prims;
-    const auto fbpOf = [](const hal::GsPrim& p) { return uint32_t(p.frame & 0x1FF) * 32; };
-    const auto zbpOf = [](const hal::GsPrim& p) { return uint32_t(p.zbuf & 0x1FF) * 32; };
-    const auto usesZ = [](const hal::GsPrim& p) { return ((p.test >> 16) & 1) && (((p.test >> 17) & 3) != 1 || !((p.zbuf >> 32) & 1)); };
-    const auto reads = [](const hal::GsPrim& p, uint32_t b) { return uint32_t(p.fbTex) == b || uint32_t(p.memIdxFbp) == b || uint32_t(p.memClutFbp) == b; };
-    const auto zFormat = [](const hal::GsPrim& p) { return ((p.frame >> 24) & 0x30) == 0x30; };
-    static std::vector<uint8_t> dead;
-    size_t dropped = 0;
-    // from the end: the second copy goes first, and then nothing reads the first
-    for (size_t e = v.size(); e > 0;)
-    {
-        size_t a = e - 1;
-        const hal::GsPrim& p = v[a];
-        // (depths copied as depths; from a buffer nothing was drawn to as colours they come as a texture of local memory)
-        if (p.type != 6 || !zFormat(p) || !((p.prim >> 4) & 1) || ((p.tex0 >> 20) & 0x30) != 0x30 || p.Mem() || !((p.zbuf >> 32) & 1))
-        {
-            e = a;
-            continue;
-        }
-        while (a > 0 && v[a - 1].type == 6 && v[a - 1].frame == p.frame && ((v[a - 1].tex0 ^ p.tex0) & 0x3FFFFFF) == 0 && ((v[a - 1].prim ^ p.prim) & 0x7F0) == 0)
-            a--;
-        const uint32_t to = fbpOf(p);
-        bool used = false;
-        for (size_t k = e; k < v.size() && !used; k++)
-            used = (dead.size() != v.size() || !dead[k]) && (reads(v[k], to) || (usesZ(v[k]) && zbpOf(v[k]) == to) || (fbpOf(v[k]) == to && !zFormat(v[k]) && ((v[k].prim >> 6) & 1)));
-        if (!used)
-        {
-            if (dead.size() != v.size())
-                dead.assign(v.size(), 0);
-            std::fill(dead.begin() + ptrdiff_t(a), dead.begin() + ptrdiff_t(e), uint8_t(1)), dropped += e - a;
-        }
-        e = a;
-    }
-    // the picture's first run: a fill of the display buffer
-    if (!v.empty() && v[0].type == 6 && !((v[0].prim >> 4) & 1) && !((v[0].prim >> 6) & 1) && !((v[0].test >> 16) & 1) && !(v[0].test & 0x4001) && uint32_t(v[0].frame >> 32) == 0)
-    {
-        const uint32_t to = fbpOf(v[0]);
-        const auto boxOf = [&](size_t a, size_t e, float* o) {
-            o[0] = o[1] = 1e9f, o[2] = o[3] = -1e9f;
-            for (size_t k = a; k < e; k++)
-            {
-                const float dy = (f.smode2 & 3) == 3 ? (float((v[k].xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f; // (PrimVertices)
-                for (int c = 0; c < 2; c++)
-                    o[0] = std::min(o[0], v[k].v[c].x), o[1] = std::min(o[1], v[k].v[c].y + dy), o[2] = std::max(o[2], v[k].v[c].x), o[3] = std::max(o[3], v[k].v[c].y + dy);
-            }
-        };
-        size_t fill = 1;
-        while (fill < v.size() && v[fill].frame == v[0].frame && v[fill].type == 6 && v[fill].prim == v[0].prim)
-            fill++;
-        for (size_t k = fill; k < v.size(); k++)
-        {
-            // (a Z buffer at the same place is another texture here: GT4 keeps its depths in the display buffer not being drawn)
-            const bool read = reads(v[k], to) && ((v[k].tex0 >> 20) & 0x30) != 0x30;
-            if (!read && fbpOf(v[k]) != to)
-                continue;
-            if (read || (usesZ(v[k]) && !((v[k].zbuf >> 32) & 1)) || v[k].type != 6)
-            {
-                if (static int told = 0; getenv("GT4_DROP_LOG") && hal::GameSeconds() > 10 && told++ < 6)
-                    Log("dropdead: FBP %u stopped at %zu: read %d z %d type %d fbTex %d prim %llX zbuf %llX test %llX", to, k, read, usesZ(v[k]), v[k].type, v[k].fbTex, (unsigned long long)v[k].prim, (unsigned long long)v[k].zbuf, (unsigned long long)v[k].test);
-                break;
-            }
-            // (opaque, every pixel, the same channels: over it all)
-            if (v[k].memPal >= 0 && v[k].fbTex >= 0 && !((v[k].prim >> 6) & 1) && !(v[k].test & 0x4001) && ((v[k].frame ^ v[0].frame) & 0xFFFFFFFF3F000000ull) == 0)
-            {
-                size_t end = k + 1;
-                while (end < v.size() && v[end].frame == v[k].frame && v[end].type == 6 && v[end].fbTex == v[k].fbTex && v[end].memPal >= 0 && v[end].prim == v[k].prim)
-                    end++;
-                float a[4], b[4];
-                boxOf(0, fill, a), boxOf(k, end, b);
-                const uint64_t sc = v[k].scissor;
-                float area = 0;
-                for (size_t n = k; n < end; n++)
-                    area += (v[n].v[1].x - v[n].v[0].x) * (v[n].v[1].y - v[n].v[0].y);
-                if (b[0] <= a[0] + 0.01f && b[1] <= a[1] + 0.01f && b[2] >= a[2] - 0.01f && b[3] >= a[3] - 0.01f && std::fabs(area - (b[2] - b[0]) * (b[3] - b[1])) < 1.0f && (sc & 0x7FF) == 0 && ((sc >> 32) & 0x7FF) == 0 &&
-                    float((sc >> 16) & 0x7FF) + 0.51f >= a[2] && float((sc >> 48) & 0x7FF) + 0.51f >= a[3])
-                {
-                    if (dead.size() != v.size())
-                        dead.assign(v.size(), 0);
-                    for (size_t n = 0; n < k; n++)
-                        if (fbpOf(v[n]) == to && !zFormat(v[n]) && !dead[n])
-                            dead[n] = 1, dropped++;
-                }
-                else if (static int told = 0; getenv("GT4_DROP_LOG") && hal::GameSeconds() > 10 && told++ < 6)
-                    Log("dropdead: FBP %u fill %.3f,%.3f-%.3f,%.3f scene %.3f,%.3f-%.3f,%.3f area %.1f scissor %llX, %zu between", to, a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], area, (unsigned long long)sc, k - fill);
-                break;
-            }
-        }
-    }
-    if (dropped)
-    {
-        for (size_t k = 0; k < v.size(); k++)
-            if (dead[k])
-                v[k].type = kDeadPrim;
-        static int told = 0;
-        if (told < 3)
-            told++, Log("gs renderer: %zu primitives whose results nothing uses left out of a picture", dropped);
-    }
-    dead.clear();
-}
-
-// The glare and the darkening (FoldDarken) are the last thing done to the scene; then it is copied into the display buffer,
-// through the colour curves (FoldCurves). With the window's own lines a pixel of the one is a pixel of the other, so one
-// pass does all of it: the glare's draw, into the display buffer, reading the scene. The scene itself stays without its
-// glare, which nothing sees: the next picture starts it afresh. The glare's primitives carry the scene (memIdxFbw: its FBP / 32 +
-// 1) and the copy's colour (memClutFbw). GT4_FOLD_SCENE=0: never, 2: every other second.
-bool SameGrids(uint32_t scene, uint32_t display);
-void FoldScene(hal::GsFrame& f)
-{
-    static const int mode = getenv("GT4_FOLD_SCENE") ? atoi(getenv("GT4_FOLD_SCENE")) : 1;
-    if (!mode || (mode == 2 && (int(hal::GameSeconds()) & 1)) || GetSettings().frameInterpolation || GetSettings().ssLighting)
-        return;
-    std::vector<hal::GsPrim>& v = f.prims;
-    const auto no = [&](int why, size_t at) { static const bool log = getenv("GT4_DROP_LOG") != nullptr; static int told = 0; if (log && hal::GameSeconds() > 10 && told++ < 30) Log("foldscene: not, %d at %zu of %zu (view %d)", why, at, f.prims.size(), int(f.view)); };
-    const auto fbpOf = [](const hal::GsPrim& p) { return uint32_t(p.frame & 0x1FF) * 32; };
-    const auto dyOf = [&](const hal::GsPrim& p) { return (f.smode2 & 3) == 3 ? (float((p.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f; }; // (PrimVertices)
-    size_t g = 0;
-    while (g < v.size() && !(v[g].type == 6 && v[g].memIdx < -1 && !v[g].memIdxFbw))
-        g++;
-    if (g == v.size())
-        return;
-    const uint32_t scene = fbpOf(v[g]);
-    size_t gEnd = g;
-    while (gEnd < v.size() && v[gEnd].type == 6 && v[gEnd].memIdx == v[g].memIdx && v[gEnd].frame == v[g].frame)
-        gEnd++;
-    size_t c = gEnd;
-    const auto reads = [](const hal::GsPrim& p, uint32_t b) { return (((p.prim >> 4) & 1) && uint32_t(p.fbTex) == b && ((p.tex0 >> 20) & 0x30) != 0x30) || uint32_t(p.memIdxFbp) == b || uint32_t(p.memClutFbp) == b; };
-    while (c < v.size() && (v[c].type == kDeadPrim || (!reads(v[c], scene) && fbpOf(v[c]) != scene)))
-        c++;
-    if (c == v.size() || v[c].type != 6 || uint32_t(v[c].fbTex) != scene || v[c].memPal < 0 || ((v[c].prim >> 5) & 3) || (v[c].test & 0x4001) || !((v[c].zbuf >> 32) & 1) || ((v[c].tex0 >> 35) & 3) != 0 ||
-        ((v[c].frame >> 24) & 0xF) != 1 || (v[c].frame >> 32) || fbpOf(v[c]) == scene)
-        return no(1, c);
-    size_t cEnd = c;
-    float box[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, area = 0;
-    for (; cEnd < v.size() && v[cEnd].type == 6 && v[cEnd].frame == v[c].frame && uint32_t(v[cEnd].fbTex) == scene && v[cEnd].memPal == v[c].memPal && v[cEnd].prim == v[c].prim; cEnd++)
-    {
-        const hal::GsPrim& p = v[cEnd];
-        const float dy = dyOf(p), tw = float(1u << ((p.tex0 >> 26) & 0xF)), th = float(1u << ((p.tex0 >> 30) & 0xF));
-        for (int n = 0; n < 2; n++)
-        {
-            // (texel under pixel: straight across, two lines to one)
-            const bool fst = (p.prim >> 8) & 1; // (UVs: texels already)
-            const float q = !fst && p.v[n].q ? p.v[n].q : 1.0f, u = p.v[n].s * (fst ? 1.0f : tw) / q, w = p.v[n].t * (fst ? 1.0f : th) / q;
-            if (std::fabs(u - (p.v[n].x + 0.5f)) > 0.02f || std::fabs(w - 2.0f * (p.v[n].y + 0.5f + dy)) > 0.02f || (p.v[n].rgba & 0xFFFFFF) != (v[c].v[1].rgba & 0xFFFFFF))
-            {
-                if (static int told = 0; told++ < 2)
-                    Log("gs renderer: the scene's copy not folded: texel %.3f,%.3f at pixel %.3f,%.3f (dy %.3f)", u, w, p.v[n].x, p.v[n].y, dy);
-                return no(2, c);
-            }
-            box[0] = std::min(box[0], p.v[n].x), box[1] = std::min(box[1], p.v[n].y + dy), box[2] = std::max(box[2], p.v[n].x), box[3] = std::max(box[3], p.v[n].y + dy);
-        }
-        area += (p.v[1].x - p.v[0].x) * (p.v[1].y - p.v[0].y);
-    }
-    for (size_t k = cEnd; k < v.size(); k++) // (the scene read again, or drawn on)
-        if (v[k].type != kDeadPrim && (reads(v[k], scene) || fbpOf(v[k]) == scene))
-            return no(3, c);
-    const uint32_t display = fbpOf(v[c]);
-    for (const hal::GsPrim& p : v)
-        if (p.memIdxFbp == int(scene) || p.memClutFbp == int(scene) || p.memIdxFbp == int(display) || p.memClutFbp == int(display))
-            return no(4, c); // (whole samples then: not pixel for pixel)
-    float gb[4] = { 1e9f, 1e9f, -1e9f, -1e9f }, gArea = 0;
-    for (size_t k = g; k < gEnd; k++)
-    {
-        const float dy = dyOf(v[k]);
-        for (int n = 0; n < 2; n++)
-            gb[0] = std::min(gb[0], v[k].v[n].x), gb[1] = std::min(gb[1], v[k].v[n].y + dy), gb[2] = std::max(gb[2], v[k].v[n].x), gb[3] = std::max(gb[3], v[k].v[n].y + dy);
-        gArea += (v[k].v[1].x - v[k].v[0].x) * (v[k].v[1].y - v[k].v[0].y);
-    }
-    const auto line = [](float y) { return (y + 0.5f) * 0.5f - 0.5f; }; // a scene line's place in the display buffer
-    if (std::fabs(gb[0] - box[0]) > 0.01f || std::fabs(line(gb[1]) - box[1]) > 0.01f || std::fabs(gb[2] - box[2]) > 0.01f || std::fabs(line(gb[3]) - box[3]) > 0.01f ||
-        std::fabs(area - (box[2] - box[0]) * (box[3] - box[1])) > 1.0f || std::fabs(gArea - (gb[2] - gb[0]) * (gb[3] - gb[1])) > 1.0f || !SameGrids(scene, display))
-        return no(5, c);
-    static std::vector<hal::GsPrim> moved;
-    moved.assign(v.begin() + ptrdiff_t(g), v.begin() + ptrdiff_t(gEnd));
-    const hal::GsPrim to = v[c];
-    for (hal::GsPrim& p : moved)
-    {
-        const float dy = dyOf(p), dt = dyOf(to);
-        for (int n = 0; n < 2; n++)
-            p.v[n].y = line(p.v[n].y + dy) - dt;
-        p.frame = to.frame, p.zbuf = to.zbuf, p.xyoffset = to.xyoffset, p.scissor = to.scissor, p.test = to.test, p.memPal = to.memPal;
-        p.memIdxFbw = scene / 32 + 1, p.memClutFbw = to.v[1].rgba & 0xFFFFFF;
-    }
-    // the copy's place taken by the glare's draw, the glare's own left out
-    for (size_t k = g; k < gEnd; k++)
-        v[k].type = kDeadPrim;
-    const size_t n = std::min(moved.size(), cEnd - c);
-    std::copy(moved.begin(), moved.begin() + ptrdiff_t(n), v.begin() + ptrdiff_t(c));
-    if (n < moved.size())
-        v.insert(v.begin() + ptrdiff_t(c + n), moved.begin() + ptrdiff_t(n), moved.end());
-    for (size_t k = c + n; k < cEnd; k++)
-        v[k].type = kDeadPrim;
-    static bool told = false;
-    if (!std::exchange(told, true))
-        Log("gs renderer: the glare, the darkening and the colour curves in the one pass that puts the scene (FBP %u) into the display buffer", scene);
-}
-
-// The curves below come straight after the draw that puts the finished scene into the display buffer: that draw
-// can send its colours through them itself (the pixel shader's IS_CURVED), and the eleven full-screen passes of
-// the tiles are gone. Only as GT4 does it in a race: the whole picture, each channel its own curve of one CLUT,
-// nothing in between but the flicker filter's second pass (left out anyway with deflicker off), and nothing
-// reading the tiles' buffer after. Returns the primitives taken out before `at` (+ 1; 0: not folded).
-// GT4_CURVES=0: never, 2: every other second.
-// (present: the tiles that are there, fewer than `tiles` when only the first came (TileSets); box: then what they all cover.
-// told, when asked for: what a fold went by)
-struct FoldedTiles { size_t tiles = 0, nIn = 0, nOut = 0; uint32_t picture = 0, buffer = 0; float box[4] = {}; uint64_t number = 0; unsigned count = 0; } g_folded;
-size_t FoldCurves(hal::GsFrame& f, size_t at, size_t tiles, size_t nIn, size_t nOut, uint32_t picture, uint32_t buffer, size_t present = 0, const float* covers = nullptr)
-{
-    if (!present)
-        present = tiles;
-    static const int mode = getenv("GT4_CURVES") ? atoi(getenv("GT4_CURVES")) : 1;
-    if (!mode || (mode == 2 && (int(hal::GameSeconds()) & 1)) || GetSettings().deflicker)
-        return 0;
-    std::vector<hal::GsPrim>& v = f.prims; const auto why = [&](int k) { static int told = 0; if (told < 12) told++, Log("gs renderer: colour curves not folded: %d (%zu tiles, in %zu out %zu, picture %u)", k, tiles, nIn, nOut, picture); return size_t(0); };
-    const size_t n = nIn + nOut, end = at + present * n;
-    if (nIn % 3 || nIn < 3)
-        return why(1);
-    // red, blue, green: which byte of the pixel each third reads, and where it writes (its one channel, alone)
-    const size_t third = nIn / 3;
-    const hal::GsPrim &r = v[at], &b = v[at + third], &g = v[at + 2 * third];
-    const auto rgb = [](const hal::GsPrim& p) { return p.v[1].rgba & 0xFFFFFF; };
-    const auto samePal = [&](int k) {
-        if (k == r.memPal || k < 0 || r.memPal < 0)
-            return k == r.memPal;
-        const hal::GsTexture &x = *f.textures[size_t(r.memPal)], &y = *f.textures[size_t(k)];
-        return &x == &y || (x.hash && x.hash == y.hash && x.w == y.w && x.h == y.h);
-    };
-    if (rgb(r) != 0x80 || rgb(b) != 0x800000 || rgb(g) != 0x8000 || r.memPal < 0 || !samePal(b.memPal) || !samePal(g.memPal))
-        return why(2);
-    for (size_t t = 0; t < present; t++) // (one CLUT for them all)
-        if (!samePal(v[at + t * n].memPal))
-            return why(3);
-    const auto box = [&](size_t a, size_t e, size_t step, size_t from, float* o) {
-        o[0] = o[1] = 1e9f, o[2] = o[3] = -1e9f;
-        for (size_t k = a; k < e; k++)
-            if (step == 0 || (k - a) % step >= from)
-                for (int c = 0; c < 2; c++)
-                    o[0] = std::min(o[0], v[k].v[c].x), o[1] = std::min(o[1], v[k].v[c].y), o[2] = std::max(o[2], v[k].v[c].x), o[3] = std::max(o[3], v[k].v[c].y);
-    };
-    const auto readLater = [&] { // the tiles' buffer, after them
-        for (size_t k = end; k < v.size(); k++)
-        {
-            if (uint32_t(v[k].frame & 0x1FF) * 32 == buffer && v[k].type == 6 && v[k].fbTex < 0)
-                break;
-            if (v[k].fbTex == int(buffer) || v[k].memIdxFbp == int(buffer) || v[k].memClutFbp == int(buffer))
-                return true;
-        }
-        return false;
-    };
-    // Something was drawn over the scene's copy (a wet track's spray, a night track's lights): the curves go over all of the
-    // picture then, as one pass of their own in place of the tiles (kCurvePass). GT4_CURVE_PASS=0: the tiles, 2: every
-    // other second.
-    const auto pass = [&](int k) -> size_t {
-        static const int on = getenv("GT4_CURVE_PASS") ? atoi(getenv("GT4_CURVE_PASS")) : 1;
-        float c[4];
-        if (covers)
-            memcpy(c, covers, sizeof c);
-        else
-            box(at, end, n, nIn, c);
-        if (!on || (on == 2 && (int(hal::GameSeconds()) & 1)) || GetSettings().frameInterpolation || float(tiles) * 2048.0f != (c[2] - c[0]) * (c[3] - c[1]) || readLater() || (uint32_t(v[at + nIn].frame >> 32) & 0xFFFFFF))
-            return why(k);
-        hal::GsPrim p = v[at + nIn];
-        p.type = kCurvePass, p.count = 2, p.prim = (p.prim & ~0x7F7u) | 0x16, p.test = 0, p.zbuf |= 1ull << 32;
-        p.tex = p.memIdx = p.memIdxFbp = p.memClutFbp = -1, p.memIdxFbw = p.memClutFbw = 0, p.fbTex = int(picture), p.memPal = r.memPal;
-        p.v[0].x = c[0], p.v[0].y = c[1], p.v[1].x = c[2], p.v[1].y = c[3];
-        g_folded = { tiles, nIn, nOut, picture, buffer, { c[0], c[1], c[2], c[3] }, g_r.number, g_folded.count + 1 };
-        v[at] = p;
-        if (present < tiles)
-            for (size_t d = at + 1; d < end; d++)
-                v[d].type = kDeadPrim;
-        else
-            v.erase(v.begin() + ptrdiff_t(at + 1), v.begin() + ptrdiff_t(end));
-        static bool toldPass = false;
-        if (!toldPass)
-            toldPass = true, Log("gs renderer: the colour curves (FBP %u through %u, %zu tiles) as one pass over the picture", picture, buffer, tiles);
-        return 1;
-    };
-    // the picture's own draw before them
-    const auto runBefore = [&](size_t e) {
-        size_t a = e;
-        while (a > 0 && uint32_t(v[a - 1].frame & 0x1FF) * 32 == picture && v[a - 1].type == 6 && v[a - 1].fbTex >= 0 && v[a - 1].alpha == v[e - 1].alpha && v[a - 1].prim == v[e - 1].prim &&
-               v[a - 1].fbTex == v[e - 1].fbTex && v[a - 1].frame == v[e - 1].frame)
-            a--;
-        return a;
-    };
-    size_t drawEnd = at, draw = runBefore(drawEnd);
-    if (draw < drawEnd && ((v[draw].prim >> 6) & 1))
-    {
-        if (v[draw].alpha != 0x4000000064ull)
-            return pass(4);
-        drawEnd = draw, draw = runBefore(drawEnd);
-    }
-    if (draw == drawEnd || ((v[draw].prim >> 6) & 1) || !((v[draw].prim >> 4) & 1) || uint32_t(v[draw].fbTex) == picture || (v[draw].test & 0x4001) || !((v[draw].zbuf >> 32) & 1))
-        return pass(5);
-    // both over the same rectangle
-    float d[4], c[4];
-    box(draw, drawEnd, 0, 0, d), box(at, end, n, nIn, c);
-    if (covers)
-        memcpy(c, covers, sizeof c);
-    if (std::fabs(d[0] - c[0]) > 0.75f || std::fabs(d[1] - c[1]) > 0.75f || std::fabs(d[2] - c[2]) > 0.75f || std::fabs(d[3] - c[3]) > 0.75f || float(tiles) * 2048.0f != (c[2] - c[0]) * (c[3] - c[1]))
-        return pass(6);
-    if (readLater())
-        return why(7);
-    const int pal = r.memPal;
-    for (size_t k = draw; k < drawEnd; k++)
-        v[k].memPal = pal; // (a CLUT without 8-bit reads, GsPrim::Mem: the curves)
-    g_folded = { tiles, nIn, nOut, picture, buffer, { c[0], c[1], c[2], c[3] }, g_r.number, g_folded.count + 1 };
-    const size_t cut = at - drawEnd;
-    if (present < tiles)
-        for (size_t k = drawEnd; k < end; k++)
-            v[k].type = kDeadPrim;
-    else
-        v.erase(v.begin() + ptrdiff_t(drawEnd), v.begin() + ptrdiff_t(end));
-    static bool told = false;
-    if (!told)
-        told = true, Log("gs renderer: the colour curves (FBP %u through %u, %zu tiles) applied by the scene's own copy", picture, buffer, tiles);
-    return cut + 1;
-}
-// GT4's colour curves are drawn tile by tile: a 64 x 32 tile of the picture (a page of GS memory) has its
-// channels, read as 8-bit indices through the curve's CLUT, written side by side into a page-sized buffer (three
-// runs of sprites), and is then written back from there (eight strips, the buffer their CLUT); the next tile does
-// the same through the same buffer. Seventy tiles a race picture, the GPU finishing each half before the other
-// starts and each strip a draw of its own: 770 draws and 140 waits, a third of the picture's GPU time.
-// A tile reads and writes its own page of the picture only, so here each gets a page of the buffer to itself and
-// the halves go together: all tiles' first run, the second, ... (eleven draws, two waits), the same texels read
-// and written. Which tile a sprite is of goes with it as a page number (regBits' upper half; the shader's g_page).
-// The last tile takes the buffer's first page, where the game's own order leaves it.
-void BatchTiles(hal::GsFrame& f);
-// The sets of tiles a picture came with (hal::GsTileSet): one seen for the first time is kept, and once its picture has
-// been drawn without the tiles (FoldCurves) a few times the GS side is told; from then on the first tile comes alone, and is
-// folded by what was found about the whole set. Where that does not go (a picture put together differently), the others
-// are made from the ones kept, and all is as if they had come.
-void TileSets(hal::GsFrame& f)
-{
-    struct Kept { std::vector<hal::GsPrim> prims; FoldedTiles how; unsigned folded = 0; };
-    static std::map<uint64_t, Kept> kept;
-    std::vector<hal::GsPrim>& v = f.prims;
-    static const bool plain = (!getenv("GT4_TILES") || atoi(getenv("GT4_TILES")) == 1) && (!getenv("GT4_CURVES") || atoi(getenv("GT4_CURVES")) == 1);
-    for (size_t s = f.tileSets.size(); s-- > 0;)
-    {
-        const hal::GsTileSet& t = f.tileSets[s];
-        if (!t.first || t.end > v.size() || t.begin >= t.end)
-            continue;
-        const auto k = kept.find(t.hash);
-        if (k == kept.end() || k->second.prims.size() != size_t(t.end - t.begin) * t.count)
-        {
-            static int told = 0;
-            if (told < 5)
-                told++, Log("gs renderer: the colour curves' other tiles are not there (%u of %u)", t.end - t.begin, t.count);
-            continue;
-        }
-        const Kept& whole = k->second;
-        const FoldedTiles& h = whole.how;
-        const size_t n = t.end - t.begin;
-        // (the buffers may be elsewhere now; all else about the first tile is as it was)
-        bool alike = h.nIn + h.nOut == n;
-        for (size_t p = 0; p < n && alike; p++)
-        {
-            const hal::GsPrim &a = whole.prims[p], &b = v[t.begin + p];
-            alike = a.type == b.type && a.prim == b.prim && a.count == b.count && a.tex1 == b.tex1 && a.clamp == b.clamp && a.alpha == b.alpha && a.test == b.test && ((a.frame ^ b.frame) & ~0x1FFull) == 0 && a.scissor == b.scissor &&
-                    a.texa == b.texa && a.v[0].x == b.v[0].x && a.v[0].y == b.v[0].y && a.v[1].x == b.v[1].x && a.v[1].y == b.v[1].y && (a.memIdxFbp >= 0) == (b.memIdxFbp >= 0) && (a.memClutFbp >= 0) == (b.memClutFbp >= 0) &&
-                    a.memIdxFbw == b.memIdxFbw && a.memClutFbw == b.memClutFbw && (a.memPal >= 0) == (b.memPal >= 0);
-        }
-        const uint32_t picture = alike ? uint32_t(v[t.begin].memIdxFbp) : 0, buffer = uint32_t(v[t.begin].frame & 0x1FF) * 32;
-        alike = alike && v[t.begin].memIdxFbp >= 0 && uint32_t(v[t.begin].tex0 & 0x3FFF) - picture == uint32_t(whole.prims[0].tex0 & 0x3FFF) - h.picture && uint32_t(v[t.begin + h.nIn].frame & 0x1FF) * 32 == picture;
-        static const bool make = getenv("GT4_TILE_SETS") && atoi(getenv("GT4_TILE_SETS")) == 2; // (to check the making of them)
-        static const bool turns = getenv("GT4_TILE_SETS") && atoi(getenv("GT4_TILE_SETS")) == 4;
-        if (plain && alike && !make && !(turns && (int(hal::GameSeconds()) & 1)) && FoldCurves(f, t.begin, h.tiles, h.nIn, h.nOut, picture, buffer, 1, h.box))
-            continue;
-        std::vector<hal::GsPrim> rest(whole.prims.begin() + ptrdiff_t(n), whole.prims.end());
-        for (size_t p = 0; p < rest.size(); p++)
-        {
-            // (the first tile's draw of now, at the kept one's place in the picture)
-            const hal::GsPrim was = rest[p], &first = whole.prims[p % n];
-            hal::GsPrim& q = rest[p];
-            q = v[t.begin + p % n];
-            for (int c = 0; c < 2; c++)
-                q.v[c].x += was.v[c].x - first.v[c].x, q.v[c].y += was.v[c].y - first.v[c].y, q.v[c].s = was.v[c].s, q.v[c].t = was.v[c].t;
-            q.tex0 = (q.tex0 & ~0x3FFFull) | ((q.tex0 + (was.tex0 & 0x3FFF) - (first.tex0 & 0x3FFF)) & 0x3FFF);
-        }
-        v.insert(v.begin() + ptrdiff_t(t.end), rest.begin(), rest.end());
-        static int told = 0;
-        if (told < 5)
-            told++, Log("gs renderer: the colour curves' other %zu tiles made from the ones kept", t.count - size_t(1));
-    }
-    // (a picture with one whole set of them)
-    const hal::GsTileSet* set = plain && f.tileSets.size() == 1 && !f.tileSets[0].first ? &f.tileSets[0] : nullptr;
-    const unsigned before = g_folded.count;
-    static std::vector<hal::GsPrim> copy;
-    if (set && set->end <= v.size() && set->begin < set->end && (set->end - set->begin) % set->count == 0)
-    {
-        if (kept.size() >= 16) // (about 1 MB each, never let go: one the GS side was told of must stay. A race has one or two)
-            set = nullptr;
-        else if (!kept.count(set->hash))
-            copy.assign(v.begin() + set->begin, v.begin() + set->end);
-    }
-    else
-        set = nullptr;
-    BatchTiles(f);
-    if (set && g_folded.count == before + 1 && g_folded.tiles == set->count && (g_folded.nIn + g_folded.nOut) * g_folded.tiles == set->end - set->begin)
-    {
-        Kept& k = kept[set->hash];
-        if (k.prims.empty())
-            k.prims = std::move(copy), copy.clear(), k.how = g_folded; // (both of the one picture: its buffers are in them)
-        if (++k.folded == 3)
-            hal::TilesLearned(set->hash), Log("gs renderer: the colour curves' tiles known (%016llX): the first will do", (unsigned long long)set->hash);
-    }
-}
-void BatchTiles(hal::GsFrame& f)
-{
-    static const int mode = getenv("GT4_TILES") ? atoi(getenv("GT4_TILES")) : 1; // 0: off; 2: off every other second (tests)
-    if (!mode || (mode == 2 && (int(hal::GameSeconds()) & 1)))
-        return;
-    std::vector<hal::GsPrim>& v = f.prims;
-    const auto fbpOf = [](const hal::GsPrim& p) { return uint32_t(p.frame & 0x1FF) * 32; };
-    // the first half's sprites: indices from a target, the CLUT from local memory, into another buffer
-    const auto isIn = [&](const hal::GsPrim& p) { return p.type == 6 && p.count == 2 && p.memIdxFbp >= 0 && p.memClutFbp < 0 && uint32_t(p.memIdxFbp) != fbpOf(p); };
-    const auto same = [](const hal::GsPrim& a, const hal::GsPrim& b, uint64_t tex0Mask) {
-        return ((a.tex0 ^ b.tex0) & tex0Mask) == 0 && a.prim == b.prim && a.type == b.type && a.count == b.count && a.tex1 == b.tex1 && a.clamp == b.clamp && a.alpha == b.alpha && a.test == b.test &&
-               a.frame == b.frame && a.zbuf == b.zbuf && a.scissor == b.scissor && a.texa == b.texa && a.fogcol == b.fogcol && a.xyoffset == b.xyoffset && a.regBits == b.regBits && a.memIdxFbp == b.memIdxFbp &&
-               a.memClutFbp == b.memClutFbp && a.memIdxFbw == b.memIdxFbw && a.memClutFbw == b.memClutFbw;
-    };
-    const auto sameTexture = [&](int a, int b) {
-        if (a == b)
-            return true;
-        if (a < 0 || b < 0)
-            return false;
-        const hal::GsTexture &x = *f.textures[size_t(a)], &y = *f.textures[size_t(b)];
-        return &x == &y || (x.hash && x.hash == y.hash && x.w == y.w && x.h == y.h);
-    };
-    const auto inside = [](const hal::GsPrim& p, float x0, float y0, float x1, float y1) {
-        for (int n = 0; n < 2; n++)
-            if (p.v[n].x < x0 || p.v[n].x > x1 || p.v[n].y < y0 || p.v[n].y > y1)
-                return false;
-        return true;
-    };
-    constexpr uint64_t kTbp = 0x3FFF, kAll = ~0ull;
-    static std::vector<uint32_t> pages;
-    static std::vector<hal::GsPrim> out;
-    for (size_t i = 0; i < v.size(); i++)
-    {
-        if (!isIn(v[i]))
-            continue;
-        const hal::GsPrim& p0 = v[i];
-        const uint32_t buffer = fbpOf(p0), picture = uint32_t(p0.memIdxFbp), bufferW = uint32_t(p0.frame >> 16) & 0x3F;
-        // a tile: nIn sprites in, nOut out
-        size_t nIn = 0, nOut = 0;
-        while (i + nIn < v.size() && isIn(v[i + nIn]) && fbpOf(v[i + nIn]) == buffer && uint32_t(v[i + nIn].memIdxFbp) == picture && (v[i + nIn].tex0 & kTbp) == (p0.tex0 & kTbp))
-            nIn++;
-        const auto isOut = [&](const hal::GsPrim& p) { return p.type == 6 && p.count == 2 && p.memIdxFbp < 0 && p.memClutFbp >= 0 && uint32_t(p.memClutFbp) == buffer && fbpOf(p) == picture; };
-        while (i + nIn + nOut < v.size() && isOut(v[i + nIn + nOut]))
-            nOut++;
-        const size_t n = nIn + nOut;
-        const uint32_t pictureW = nOut ? uint32_t(v[i + nIn].frame >> 16) & 0x3F : 0;
-        size_t tiles = 0;
-        pages.clear();
-        if (nIn >= 1 && nOut >= 1 && n <= 256 && bufferW && pictureW && p0.memIdxFbw == pictureW && v[i + nIn].memClutFbw == bufferW && !((p0.prim >> 6) & 1))
-            for (size_t at = i; at + n <= v.size() && tiles < 128; at += n, tiles++)
-            {
-                const uint32_t off = uint32_t(v[at].tex0 & kTbp) - picture, page = off / 32;
-                if (uint32_t(v[at].tex0 & kTbp) < picture || off % 32 || page >= 512 || std::find(pages.begin(), pages.end(), page) != pages.end())
-                    break;
-                const float px = float(page % pictureW * 64), py = float(page / pictureW * 32);
-                bool ok = true;
-                for (size_t k = 0; k < n && ok; k++)
-                {
-                    const hal::GsPrim &a = v[i + k], &b = v[at + k];
-                    const uint32_t test = uint32_t(b.test);
-                    // (nothing that depends on depth or on the target as it was)
-                    ok = ((b.zbuf >> 32) & 1) && (!((test >> 16) & 1) || ((test >> 17) & 3) == 1) && !((test >> 14) & 1) && (b.regBits >> 16) == 0;
-                    if (!ok)
-                        break;
-                    if (k < nIn)
-                        ok = isIn(b) && same(a, b, ~kTbp) && (b.tex0 & kTbp) == (v[at].tex0 & kTbp) && sameTexture(a.memPal, b.memPal) && ((b.tex0 >> 20) & 0x3F) == 0x13 && ((b.tex0 >> 14) & 0x3F) == 2 &&
-                             ((b.tex0 >> 26) & 0xF) <= 7 && ((b.tex0 >> 30) & 0xF) <= 6 && ((b.clamp >> 2) & 3) == 0 && ((b.clamp & 3) == 0 || (b.clamp & 3) == 3) && inside(b, 0, 0, 64, 32);
-                    else
-                    {
-                        const uint32_t cbp = uint32_t((b.tex0 >> 37) & 0x3FFF);
-                        ok = isOut(b) && same(a, b, kAll) && sameTexture(a.memIdx, b.memIdx) && cbp >= buffer && cbp + 4 <= buffer + 32 && !((b.prim >> 6) & 1) && inside(b, px, py, px + 64, py + 32);
-                    }
-                }
-                if (!ok)
-                    break;
-                pages.push_back(page);
-            }
-        if (tiles < 2)
-        {
-            i += nIn ? nIn - 1 : 0;
-            continue;
-        }
-        if (const size_t cut = FoldCurves(f, i, tiles, nIn, nOut, picture, buffer))
-        {
-            i -= cut; // (the tiles are gone, and the flicker filter's pass before them)
-            continue;
-        }
-        // run by run (GsPrims alike one after the other), each with every tile's sprites
-        out.clear();
-        const auto alike = [&](const hal::GsPrim& a, const hal::GsPrim& b) { return same(a, b, kAll) && a.memIdx == b.memIdx && a.memPal == b.memPal; };
-        for (size_t from = 0; from < n;)
-        {
-            size_t to = from + 1;
-            while (to < n && to != nIn && alike(v[i + from], v[i + to]))
-                to++;
-            for (size_t t = 0; t < tiles; t++)
-            {
-                const uint32_t place = uint32_t(tiles - 1 - t);
-                for (size_t k = from; k < to; k++)
-                {
-                    hal::GsPrim p = v[i + t * n + k];
-                    p.memIdx = v[i + from].memIdx, p.memPal = v[i + from].memPal;
-                    if (k < nIn)
-                    {
-                        p.tex0 = (p.tex0 & ~kTbp) | picture;
-                        p.regBits |= pages[t] << 16;
-                        for (int c = 0; c < 2; c++)
-                            p.v[c].x += float(place % bufferW * 64), p.v[c].y += float(place / bufferW * 32);
-                    }
-                    else
-                        p.regBits |= place << 16;
-                    out.push_back(p);
-                }
-            }
-            from = to;
-        }
-        std::copy(out.begin(), out.end(), v.begin() + ptrdiff_t(i));
-        static bool told = false;
-        if (!told)
-            told = true, Log("gs renderer: the colour curves' %zu tiles (FBP %u through %u, %zu sprites each) drawn together", tiles, picture, buffer, n);
-        i += tiles * n - 1;
-    }
-}
-bool TripleShowing() { return MultiviewCount() > 1 && g_tri.at && g_tri.otherRun < 20; }
-void TripleHud(hal::GsFrame& f)
-{
-    const uint32_t fbp = uint32_t(f.displayFb & 0x1FF) * 32;
-    const uint64_t display = f.display;
-    const uint32_t magh = uint32_t((display >> 23) & 0xF) + 1, dw = uint32_t((display >> 32) & 0xFFF) + 1;
-    float w = float(dw) / float(magh);
-    if (w < 64 || w > 1024)
-        w = 640;
-    const float x0 = float((f.displayFb >> 32) & 0x7FF);
-    size_t dropped = 0;
-    uint8_t drawn[512]{}; // (as UltrawideHud's: a small buffer of plain sprites, the tyre display's, is HUD too)
-    std::erase_if(f.prims, [&](const hal::GsPrim& p) {
-        if (p.type == kDeadPrim)
-            return false;
-        const uint32_t into = uint32_t(p.frame & 0x1FF);
-        if (into * 32 != fbp)
-        {
-            drawn[into] |= p.type == 6 && p.fbTex < 0 && !p.Mem() ? 1 : 2;
-            return false;
-        }
-        if ((p.fbTex >= 0 && drawn[(uint32_t(p.fbTex) / 32) & 0x1FF] != 1) || p.Mem() || p.count < 1)
-            return false;
-        float lo = p.v[0].x, hi = p.v[0].x;
-        bool perspective = false;
-        for (int n = 0; n < p.count; n++)
-            lo = std::min(lo, p.v[n].x), hi = std::max(hi, p.v[n].x), perspective = perspective || p.v[n].q != 1.0f;
-        if ((perspective && !((p.prim >> 8) & 1)) || (lo <= x0 + 1 && hi >= x0 + w - 1))
-            return false;
-        dropped++;
-        return true;
-    });
-    static int told = 0;
-    if (told < 2 && dropped)
-        told++, Log("triple: side screen frame: %zu HUD primitives left out", dropped);
-}
 void NoteCost(std::chrono::steady_clock::duration d);
 int InBetweenPlan(hal::GsFrame& f, std::chrono::steady_clock::time_point takenAt);
 bool ShapesInBetween(); // InBetweenOn, for DrawPicture
@@ -8819,7 +5067,14 @@ void GsRendererFrame()
         InBetweenPictures(f, false);
     const auto t0 = std::chrono::steady_clock::now();
     const int64_t paced0 = PresenterPacedNs();
-    g_r.snapshot = plan == 2 || hold;
+    std::unique_ptr<CommandReplay> replay;
+    if (have && !hold && !plan && CaptureCommands(f))
+    {
+        replay = std::make_unique<CommandReplay>();
+        replay->Capture(f);
+        g_commandReplay = replay.get();
+    }
+    g_r.snapshot = plan == 2 || hold || replay != nullptr;
     g_r.snapGen++;
     if (have) // (a picture with no new frame goes on showing what the last one showed)
         g_r.heldGen = hold ? g_r.snapGen : 0;
@@ -8833,10 +5088,16 @@ void GsRendererFrame()
         l.taken = std::chrono::duration_cast<std::chrono::nanoseconds>(takenAt.time_since_epoch()).count();
         PresenterFrameLog(l);
     }
+    host::AutomationNoteRenderFrame(uint32_t(f.prims.size()), f.merged);
     DrawPicture(f, have, false, f.displayFb);
     g_drawView = -1;
     g_triSkipSlot = false;
     g_r.snapshot = false;
+    if (replay)
+    {
+        replay->Replay();
+        g_commandReplay = nullptr;
+    }
     if (have)
         NoteCost(std::chrono::steady_clock::now() - t0 - std::chrono::nanoseconds(PresenterPacedNs() - paced0));
     static const bool timing = getenv("GT4_INB_TIMING") != nullptr;
@@ -8939,7 +5200,7 @@ SsLightPlan PlanSsLight(const hal::GsFrame& f)
                 continue;
             counts[used++] = { key, 0, 0 };
         }
-        counts[c].n += p.type == native::kPrimShape ? f.shapes[p.v[2].rgba].indices / 3 : 1, counts[c].last = k;
+        counts[c].n += p.type == native::kPrimShape ? f.shapes[p.shapeIndex].indices / 3 : 1, counts[c].last = k;
     }
     int best = -1;
     for (int c = 0; c < used; c++)
@@ -9082,8 +5343,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     PackUploads(list);
     PrepareTextures(f, list);
     PhaseMark("textures");
-    native::Allow(!ShapesInBetween()); // (the in-between pictures of menus still need triangles)
     UploadMeshes(list);
+    native::Allow(g_meshRing && !ShapesInBetween()); // keep VU1 active until the buffer exists
     uint8_t* shapeMem = nullptr; // the constants of the frame's shapes, kShapeBytes each, filled in as their runs are recorded
     D3D12_GPU_VIRTUAL_ADDRESS shapeGpu = 0;
     if (have && !f.shapes.empty())
@@ -9286,7 +5547,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 if (p.type == native::kPrimShape && g_meshMirror)
                 {
                     // a native shape: its vertices through its matrix, in view space as below (w is the distance)
-                    const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+                    const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
                     const float ox = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
                     float view[128][3];
                     bool front[128];
@@ -9380,7 +5641,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                     uint32_t cull = ~0u;
                                     for (size_t k = gr.from; k < gr.to; k++)
                                     {
-                                        const uint32_t at = f.prims[k].v[2].rgba;
+                                        const uint32_t at = f.prims[k].shapeIndex;
                                         const native::ShapeDraw& sd = f.shapes[at];
                                         if (sd.cull != cull)
                                             cull = sd.cull, list->SetPipelineState(PsoFor(0, gr.ztst, true, 0, NativeKey(cull)));
@@ -9416,6 +5677,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
         PhaseMark("draw prep");
         InsideCar(f);
         LiveryBodies(f); // (the draws choose their shaders by it, BakeShape reads it)
+        const bool original = GetSettings().profile == Profile::Original;
         const bool depthFirst = g_native.h && !shadow && g_depthFirst.On();
         g_depthFirst.Close();
         size_t segEnd = 0;     // the primitives from i drawn into one frame buffer in a row end here
@@ -9430,6 +5692,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             }
             if (p0.IsLocalCopy())
             {
+                g_depthFirst.Close();
                 RunLocalCopy(p0, list);
                 segEnd = ++i; // (the next draws' extent from them)
                 continue;
@@ -9461,7 +5724,11 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 GpuMark(fbp);
             // (full width, or smaller and drawn against depths: the spray's, whose depths are a copy of the scene's)
             const bool wideNow = needW >= 512 || (needW >= 256 && ((p0.test >> 16) & 1) && (((p0.test >> 17) & 3) > 1 || !((p0.zbuf >> 32) & 1)));
-            if (wideNow && NativeNow())
+            // At 1x, classify the scene by its dimensions on both geometry
+            // paths. A VU1 frame has no shape command to identify it by.
+            const bool fixedScene = original && needH > 288 &&
+                fbp != uint32_t(f.displayFb & 0x1FF) * 32;
+            if (wideNow && (fixedScene || NativeNow()))
                 g_makeGrid = needH > 288 ? GridsNow().scene : GridsNow().wide;
             Target& t = TargetFor(fbp, list, needW, needH);
             g_makeGrid = {};
@@ -9480,7 +5747,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 if (needH > 288 && p0.type == native::kPrimShape && fbp != uint32_t(f.displayFb & 0x1FF) * 32)
                     t.tallAt = g_r.number;
                 if (wideNow)
-                    (needH > 288 && g_native.h ? t.tallAt : t.wideAt) = g_r.number;
+                    (fixedScene || (needH > 288 && g_native.h) ? t.tallAt : t.wideAt) = g_r.number;
                 if (((p0.prim >> 4) & 1) && p0.Mem() && (p0.memIdxFbp >= 0 || p0.memClutFbp >= 0))
                     t.wholeAt = g_r.number;
                 if (const Grid want = GridFor(t); Grid{ t.sx, t.sy } != want)
@@ -9488,10 +5755,10 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             }
             if (g_depthFirst.open) // (does this run end what the depths went first for?)
             {
-                const bool tex = (p0.prim >> 4) & 1, z = (p0.test >> 16) & 1, zw = z && !((p0.zbuf >> 32) & 1);
+                const bool z = (p0.test >> 16) & 1, zw = z && !((p0.zbuf >> 32) & 1);
                 const uint32_t zt = z ? uint32_t(p0.test >> 17) & 3 : 1, zb = uint32_t(p0.zbuf & 0x1FF);
                 const int w = int(g_depthFirst.fbp), zf = int(g_depthFirst.zbp * 32);
-                if ((tex && (p0.fbTex == w || p0.fbTex == zf || (p0.Mem() && (p0.memIdxFbp == w || p0.memClutFbp == w)))) || (fbp == uint32_t(w) && p0.memIdx < -1) ||
+                if (p0.ReadsTarget(w) || p0.ReadsTarget(zf) || (fbp == uint32_t(w) && p0.darken) ||
                     (zb == g_depthFirst.zbp && ((zw && zt <= 1) || (fbp != uint32_t(w) && z && (zw || zt > 1)))) || fbp == uint32_t(zf))
                     g_depthFirst.Close();
             }
@@ -9537,7 +5804,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // TEST.DATE reads the target's alpha bit 7 from a copy too (GT4's car thumbnails: the
             // pixels of alpha 0x80 and up set to 0x80; without the test the whole picture was)
             const bool date = (p0.test >> 14) & 1, selfTex = textured && p0.fbTex >= 0 && uint32_t(p0.fbTex) == fbp;
-            const bool darkens = p0.memIdx < -1; // (FoldDarken)
+            const bool darkens = p0.darken; // (FoldDarken)
             // BlendFromCs: the shader blends on its own (no copy of the target), keeping As and FIX above 0x80
             const bool fromCs = blend && !darkens && BlendFromCs(0x100 | unsigned(p0.alpha & 0xFF));
             const bool shaderBlend = blend && ((p0.type == 6 && (darkens || BlendFloors(0x100 | unsigned(p0.alpha & 0xFF)))) || fromCs);
@@ -9546,14 +5813,14 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // the box its primitives cover, made once the run is known: whole-target copies were most of
             // the showroom's GPU time. One reading it as a texture (selfTex) can read anywhere: all of it.
             static const bool fullCopies = getenv("GT4_SELFCOPY_FULL") != nullptr; // GT4_SELFCOPY_FULL=1: whole copies (to compare)
-            const bool ontoDisplay = darkens && p0.memIdxFbw; // (FoldScene: reads the scene where it draws, writes the display buffer)
+            const bool ontoDisplay = darkens && p0.composite.scene >= 0; // (FoldScene: reads the scene where it draws, writes the display buffer)
             const bool dcBox = (date || needDst) && !selfTex && !fullCopies && !ontoDisplay;
             // (no colour written, only depth by the alpha test: GT4 marks its sky's pixels far away so. The target
             // itself can be read then, with no render target bound: no copy)
             static const int inPlaceMode = getenv("GT4_SELF_INPLACE") ? atoi(getenv("GT4_SELF_INPLACE")) : 1; // (2: every other second)
             const bool inPlace = inPlaceMode != 0;
             const bool readsItself = inPlace && (inPlaceMode != 2 || (int(hal::GameSeconds()) & 1)) && selfTex && !date && !shaderBlend && uint32_t(p0.frame >> 32) == 0xFFFFFFFFu;
-            Target* dc = readsItself ? &t : selfTex || ((date || needDst) && fullCopies) ? &SelfCopy(t, list, nullptr, selfTex) : ontoDisplay ? &TargetFor((p0.memIdxFbw - 1) * 32, list) : nullptr;
+            Target* dc = readsItself ? &t : selfTex || ((date || needDst) && fullCopies) ? &SelfCopy(t, list, nullptr, selfTex) : ontoDisplay ? &TargetFor(uint32_t(p0.composite.scene), list) : nullptr;
             Target* fb = textured && p0.fbTex >= 0 ? (selfTex ? dc : &TargetFor(uint32_t(p0.fbTex), list)) : nullptr;
             // another view's last picture read as this one's: this view's own copy of it (ViewHistory)
             if (fb && !selfTex && g_drawView >= 0 && fb->writeNum != g_r.number && fb->writeView >= 0 && fb->writeView != g_drawView)
@@ -9725,17 +5992,18 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                     Log("primlog: sprite run %u follows", 999 + n);
             }
             const uint32_t run = uint32_t(g_vertexRuns.size());
-            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : kLayerNear; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
+            static const float layerNear = getenv("GT4_LAYER_NEAR") ? float(atof(getenv("GT4_LAYER_NEAR"))) : GetSettings().profile == Profile::Enhanced ? kLayerNear : 0.0f; // GT4_LAYER_NEAR=n: that many units (0: as the game has it)
             const bool layer = p0.batch && p0.type >= 3 && p0.type <= 5 && ztst == 2 && !zwrite && zpsm == 1;
             g_vertexRuns.push_back({ fb ? float(fb->w) : 0.0f, fb ? float(fb->h) : 0.0f, zmax, float(s), float(sy), textured, memAligned, hudRoom, layer ? layerNear : 0.0f });
             // the last 6 vertices are the present quad's (a merged frame filled the buffer to the end and
             // the quad was written past it)
             // native shapes: runs of their own, each an indexed draw (no vertices here)
-            const bool shapes = p0.type == native::kPrimShape;
+            const auto operation = p0.Operation();
+            const bool shapes = operation == hal::GsPrim::Op::Shape;
             for (; j < f.prims.size() && used + 12 <= kMaxVertices; j++)
             {
                 const hal::GsPrim& p = f.prims[j];
-                if ((p.type == native::kPrimShape) != shapes || p.type == kDeadPrim || p.type == kCurvePass)
+                if (p.Operation() != operation || (darkens && p.composite != p0.composite))
                     break;
                 if (p.frame != p0.frame || p.scissor != p0.scissor || ((p.prim >> 4) & 1) != textured || ((p.prim >> 6) & 1) != blend || (blend && p.alpha != p0.alpha) || (textured && (p.tex0 != p0.tex0 || p.tex != p0.tex || p.fbTex != p0.fbTex || p.memIdxFbp != p0.memIdxFbp ||
                                   p.memClutFbp != p0.memClutFbp || p.clamp != p0.clamp || p.tex1 != p0.tex1 || p.memIdx != p0.memIdx || p.memPal != p0.memPal)) ||
@@ -9766,7 +6034,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             {
                 unsigned least = 128;
                 for (size_t k = i; k < j; k++)
-                    least = std::min<unsigned>(least, f.shapes[f.prims[k].v[2].rgba].alphaMin);
+                    least = std::min<unsigned>(least, f.shapes[f.prims[k].shapeIndex].alphaMin);
                 if (textured && ((p0.tex0 >> 34) & 1))
                     least = p0.tex < 0 ? 0 : tfx == 0 ? texLeast * least / 128 : tfx == 1 ? texLeast : 0;
                 else if (textured && tfx > 1)
@@ -10184,8 +6452,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               // m0..m3: MemTexel
                                               mem ? 1.0f : 0.0f, mi ? 1.0f : curved ? 2.0f : 0.0f, mc ? 1.0f : 0.0f, float((p0.tex1 >> 19) & 3), // TEX1.L
                                               float(1u << std::min<uint32_t>(10, uint32_t((p0.tex0 >> 26) & 0xF))), float(1u << std::min<uint32_t>(10, uint32_t((p0.tex0 >> 30) & 0xF))),
-                                              float((p0.tex0 >> 14) & 0x3F), float(p0.memIdxFbw),
-                                              mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : darkens ? float(((-2 - p0.memIdx) >> 8) & 0xFF) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
+                                              float((p0.tex0 >> 14) & 0x3F), float(ontoDisplay ? p0.composite.scene / 32 + 1 : p0.memIdxFbw),
+                                              mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : darkens ? float(p0.composite.alpha) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(ontoDisplay ? p0.composite.rgb : p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
                                               float(s), float(sy), float(p0.clamp & 15), (f.smode2 & 3) == 3 ? (float((p0.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f,
                                               // m4: CLAMP's region (a car's picture: all of it)
                                               car ? 0.0f : float((p0.clamp >> 4) & 0x3FF), car ? (f.textures[p0.tex]->w == 64 ? 63.0f : 95.0f) : float((p0.clamp >> 14) & 0x3FF),
@@ -10199,7 +6467,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               fb ? float(fb->w) : uiScale, float(fb ? fb->h : car ? car->sy : hal::kHudArtScale), fb ? (fbAb ? 2.0f : 1.0f) : pack ? -1.0f : 0.0f,
                                               date ? (alphaSrv ? 3.0f : 1.0f) + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
-                                              GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (darkens ? ((-2 - p0.memIdx) & 0xFF) << 9 | 1 << 17 : int(((p0.alpha >> 32) & 0xFF) << 9))) : FloorBias(eq, p0.alpha) };
+                                              GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (darkens ? int(p0.composite.fix) << 9 | 1 << 17 : int(((p0.alpha >> 32) & 0xFF) << 9))) : FloorBias(eq, p0.alpha) };
                     if (paintCoat != 0.0f && colour)
                         consts[40] = paintCoat, consts[41] = ssl.f.depthK, consts[42] = paintCam[0], consts[43] = paintCam[2], consts[44] = paintCam[1],
                         consts[45] = paintCam[3], consts[46] = float(ssl.f.gsW), consts[47] = float(ssl.f.gsH),
@@ -10213,7 +6481,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         if (g_depthFirst.open && g_depthFirst.fbp == fbp && g_depthFirst.zbp == uint32_t(p0.zbuf & 0x1FF) && g_depthFirst.dsv.ptr == dsv.ptr && !memcmp(&g_depthFirst.rect, &rect, sizeof rect))
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (InsideOf(at) == 1)
                                     continue;
@@ -10236,7 +6504,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             g_cnt.shapeRuns++, g_cnt.shapeDraws += j - i;
                             uint32_t c = ~0u;
                             for (size_t k = i; k < j; k++)
-                                g_cnt.shapeIdx += f.shapes[f.prims[k].v[2].rgba].indices, g_cnt.shapeGroups += f.shapes[f.prims[k].v[2].rgba].cull != c, c = f.shapes[f.prims[k].v[2].rgba].cull;
+                                g_cnt.shapeIdx += f.shapes[f.prims[k].shapeIndex].indices, g_cnt.shapeGroups += f.shapes[f.prims[k].shapeIndex].cull != c, c = f.shapes[f.prims[k].shapeIndex].cull;
                             if (last && lastPic == g_r.number && last->frame == p0.frame && last->test == p0.test && last->zbuf == p0.zbuf && ((last->prim ^ p0.prim) & 0x70) == 0 && (!blend || last->alpha == p0.alpha) &&
                                 last->fbTex < 0 && p0.fbTex < 0 && !p0.Mem() && !last->Mem())
                                 g_cnt.shapeTexOnly++;
@@ -10245,7 +6513,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         UINT64 need = 0;
                         if (mergedMem)
                             for (size_t k = i; k < j; k++)
-                                need += f.shapes[f.prims[k].v[2].rgba].indices;
+                                need += f.shapes[f.prims[k].shapeIndex].indices;
                         if (mergedMem && mergedUsed + need <= mergedCap)
                         {
                             const D3D12_INDEX_BUFFER_VIEW mibv{ mergedGpu, UINT(mergedCap * 4), DXGI_FORMAT_R32_UINT };
@@ -10258,7 +6526,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             };
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (InsideOf(at) == 1)
                                     continue;
@@ -10275,7 +6543,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         {
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (InsideOf(at) == 1)
                                     continue;
@@ -10310,7 +6578,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                 const hal::GsPrim& p = f.prims[k];
                                 if (p.type != native::kPrimShape)
                                     continue;
-                                const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+                                const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
                                 float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
                                 for (uint32_t n = 0; n < sd.verts; n++)
                                 {
@@ -10397,7 +6665,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 const VertexJob& jb = g_vertexJobs[x];
                 const hal::GsPrim& p = f.prims[jb.prim];
                 if (jb.at == kShapeJob)
-                    BakeShape(f, p, f.shapes[p.v[2].rgba], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.v[2].rgba) * kShapeBytes));
+                    BakeShape(f, p, f.shapes[p.shapeIndex], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.shapeIndex) * kShapeBytes));
                 else
                 {
                     PrimVertices(f, p, g_vertexRuns[jb.run], vb + jb.at);
@@ -10429,6 +6697,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
     }
 
     PhaseMark("vertices");
+    if (g_commandReplay)
+        g_commandReplay->Record(list, shadow);
     // this view's copies of the buffers read back as the last picture (g_viewHist), as it left them;
     // a buffer not read that way for 10 s of pictures is let go
     if (have && !shadow && g_drawView >= 0)
@@ -10775,6 +7045,81 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             list->RSSetScissorRects(1, &rect);
             g_replay.meta[slot] = { hal::GameSeconds(), unsigned(g_r.number), shadow, unsigned((dispfb & 0x1FF) | ((dispfb >> 43) & 0x7FF) << 16), unsigned(f.why), unsigned(f.merged) };
             g_replay.count++;
+        }
+        // Live on-demand screenshot RPC (host/automation.h): captures target or window backbuffer
+        // immediately on this presented frame and returns RGBA8 to AutomationFinishShot.
+        if (host::AutoShotReq aReq; !shadow && !triHold && host::AutomationTakeShotReq(aReq))
+        {
+            const bool win = aReq.window;
+            const float sc = shown->sx;
+            const UINT w = win ? ow : UINT(std::lround(UINT(srcW) * sc));
+            const UINT h = win ? oh : UINT(std::lround(UINT(srcH) * shown->sy));
+            const UINT pitch = (w * 4 + 255) & ~255u;
+            D3D12_HEAP_PROPERTIES hp{ D3D12_HEAP_TYPE_READBACK };
+            D3D12_RESOURCE_DESC rd{};
+            rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            rd.Width = UINT64(pitch) * h;
+            rd.Height = rd.DepthOrArraySize = rd.MipLevels = 1;
+            rd.SampleDesc.Count = 1;
+            rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            ComPtr<ID3D12Resource> rb;
+            bool ok = false;
+            std::vector<uint8_t> rgba;
+            if (w > 0 && h > 0 && SUCCEEDED(g_r.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&rb))))
+            {
+                Target* tt = &t;
+                if (!win)
+                    GrowTarget(list, *tt, UINT(x0) + UINT(srcW), UINT(y0) + UINT(srcH));
+                DrawShaderPanel(list);
+                DrawMouseToast(list);
+                DrawChaseOverlay(list);
+                DrawTripleOverlay(list);
+                ID3D12Resource* from = win ? PresenterBackBuffer() : tt->tex.Get();
+                D3D12_RESOURCE_BARRIER bb{};
+                bb.Transition.pResource = from;
+                bb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                bb.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                bb.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                if (win)
+                    NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &bb);
+                else
+                    Transition(list, *tt, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                D3D12_TEXTURE_COPY_LOCATION dst{ rb.Get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT }, src{ from, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                dst.PlacedFootprint.Footprint = { DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, pitch };
+                src.SubresourceIndex = 0;
+                const D3D12_BOX box{ win ? 0 : UINT(x0 * sc), win ? 0 : UINT(y0 * shown->sy), 0, (win ? 0 : UINT(x0 * sc)) + w, (win ? 0 : UINT(y0 * shown->sy)) + h, 1 };
+                g_cnt.worked = true, g_cnt.copies++, Noted(list, __LINE__)->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+                if (win)
+                {
+                    std::swap(bb.Transition.StateBefore, bb.Transition.StateAfter);
+                    NoteBarrier(), Noted(list, __LINE__)->ResourceBarrier(1, &bb);
+                }
+                Transition(list, *tt, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                Transition(list, t, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                PresenterEndFrame();
+                g_slotFence[g_r.frame] = PresenterLastFence();
+                PresenterWaitIdle();
+                SyncReadbacksDone(f);
+                rgba.resize(size_t(w) * h * 4);
+                void* m = nullptr;
+                const D3D12_RANGE range{ 0, SIZE_T(rd.Width) };
+                if (SUCCEEDED(rb->Map(0, &range, &m)))
+                {
+                    for (UINT y = 0; y < h; y++)
+                        memcpy(&rgba[size_t(y) * w * 4], static_cast<uint8_t*>(m) + size_t(y) * pitch, size_t(w) * 4);
+                    rb->Unmap(0, nullptr);
+                    for (size_t i = 3; i < rgba.size(); i += 4)
+                    {
+                        if (aReq.alpha)
+                            rgba[i - 3] = rgba[i - 2] = rgba[i - 1] = rgba[i];
+                        rgba[i] = 255;
+                    }
+                    ok = true;
+                }
+                host::AutomationFinishShot(aReq.id, ok, w, h, rgba, aReq.path);
+                return;
+            }
+            host::AutomationFinishShot(aReq.id, false, 0, 0, rgba, aReq.path);
         }
         // GT4_SHOT=t1,t2,...: at those seconds after the first frame, copy the shown picture to a
         // readback buffer and write it to frame_<t>.png in the working directory (a test aid that

@@ -85,8 +85,11 @@ struct VrSettings
     float hudFov = 50.0f;        // vr_hud_size
 };
 
+enum class Profile { Original, OriginalHD, Enhanced };
+
 struct Settings
 {
+    Profile profile = Profile::Enhanced;
     uint32_t width = 1920;   // windowed client size; fullscreen uses the display's size
     uint32_t height = 1080;
     bool fullscreen = false; // borderless window over the current monitor
@@ -176,6 +179,8 @@ struct Settings
     bool hdr = false;
     float hdrPeak = 0;
     float hdrHighlights = 4.0f;
+    // hdr_paper_white: HDR only, the picture's white (GT4's full white before highlights) in nits
+    float hdrPaperWhite = 250.0f;
     float tonemapHighlights = 1.0f;
     float tonemapExposure = 2.5f;
     // Colour, with tone mapping or HDR on (defaults: the GT7 look): vibrance, muted colours made richer
