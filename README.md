@@ -83,9 +83,6 @@ their order. Use the launcher to replace the preset's values together in a fully
 - **Resolution:** any window or screen size, drawn at the screen's own resolution (native, the default) or from 1x to 6x the PS2's.
 - **Ultrawide races:** on 21:9 and 32:9 screens, races fill the screen with a wider view. The HUD, mirror and
   race menus stay in the middle at 16:9. Menus and movies are 16:9 with bars.
-- **Uncapped races:** as many pictures a second as your PC and screen allow, each drawn at its own moment
-  between the game's 60 steps a second. With VSync on, the screen's refresh rate is the limit. Menus get
-  in-between pictures too, and the game still runs at its own speed.
 - **Car detail:** GT4 swaps rival cars for simpler models from about 8 metres away. High keeps the detailed ones three
   times as far, Ultra ten times (it costs speed with a big grid). GT4's own distances are the default. Change them on the in-game ReGPU
   Graphics screen or in the launcher. Not in Spec II yet.
@@ -230,25 +227,20 @@ Arcade races work, and in GT Mode the dealers, GT Auto, Home, licence tests, rac
 
 ## Known issues
 
-- **Crashes at high internal resolutions:** on some NVIDIA cards (reported on GTX 1660 Ti, RTX 2060, 3050, 3070 and
-  4070) the graphics driver resets, usually above 2x as a race starts
-  ([#3](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/3)). Most logs are from NVIDIA drivers older
-  than 621.01, and there is now one from an AMD card, so update yours first if you can; a lower internal resolution
-  may help too. If it still crashes, play
-  until it happens a second time and send a report from the Report tab: that log names the command the card stopped at.
 - **Deep Forest Raceway reversed:** the picture turns white for a moment (reported on AMD graphics).
-- **Spec II** stays a 32-bit game with the older renderer.
 - **Split screen:** reported not to work, with the cars missing
   ([#2](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/2)).
 - **The game closes straight after Play** ([#1](https://github.com/zer0ducksgiven/Gran-Turismo-4-ReGPU/issues/1)):
   0.5.2 works around memory that Kaspersky reserves inside the game. Not yet confirmed on a PC with Kaspersky. If
   yours still closes, please send a report from the Report tab.
 - **Extended Grid:**
-  - You hear the engines of the six cars nearest you.
+  - You hear the engines of the eight loudest cars around you.
   - Saved replays keep the first eight cars; pit crews and B-spec show the first six.
   - Saving partway through a championship and continuing later hasn't been tested with more than six cars.
-- **Spec II:** only version 1.10 (Full) runs. Championships, endurance races and the online-only pages are not yet
-  tested.
+- **Spec II:** only version 1.10 (Full) runs, as a 32-bit game with the older renderer. Championships, endurance
+  races and the online-only pages are not yet tested.
+- **Triple screens and VR** haven't been tried on real triple-screen or headset hardware yet.
+- **Linux** has only run under Wine in WSL2 on a software Vulkan driver, not yet on a real Linux graphics driver.
 - **GT Mode:** long championships and endurance races haven't been played through yet.
 - **Wheels:** not every brand has been tried. If yours pulls the wrong way, turn on **Invert force feedback** in the
   Wheel tab; if a pedal, button or shifter is wrong, please send a report and say which devices you have.
