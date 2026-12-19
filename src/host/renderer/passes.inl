@@ -1,7 +1,7 @@
 // A race picture's last two passes over the whole scene come one after the other: the sun's glare (a small target
 // stretched over it, added times the scene's own alpha) and a level taken off everything (Cd * 0x7F >> 7). Both
 // read the target and write all of it: done by one draw here, the second's arithmetic after the first's in the
-// shader (OWN_BLEND). The first's primitives carry it in memIdx: -2 - (FIX | alpha << 8). GT4_DARKEN=0: never, 2: every other second.
+// shader (OWN_BLEND). The first's primitives carry it in composite. GT4_DARKEN=0: never, 2: every other second.
 void FoldDarken(hal::GsFrame& f)
 {
     static const int mode = getenv("GT4_DARKEN") ? atoi(getenv("GT4_DARKEN")) : 1;
@@ -36,9 +36,12 @@ void FoldDarken(hal::GsFrame& f)
             }
             if (!memcmp(a[0], a[1], sizeof a[0]))
             {
-                const int carry = -2 - int(uint32_t((d.alpha >> 32) & 0xFF) | (d.v[1].rgba >> 24) << 8);
                 for (size_t k = from; k < i; k++)
-                    v[k].memIdx = carry;
+                {
+                    v[k].darken = true;
+                    v[k].composite.fix = uint8_t(d.alpha >> 32);
+                    v[k].composite.alpha = uint8_t(d.v[1].rgba >> 24);
+                }
                 v.erase(v.begin() + ptrdiff_t(i), v.begin() + ptrdiff_t(end));
                 static bool told = false;
                 if (!told)
@@ -164,8 +167,8 @@ void DropDead(hal::GsFrame& f)
 // The glare and the darkening (FoldDarken) are the last thing done to the scene; then it is copied into the display buffer,
 // through the colour curves (FoldCurves). With the window's own lines a pixel of the one is a pixel of the other, so one
 // pass does all of it: the glare's draw, into the display buffer, reading the scene. The scene itself stays without its
-// glare, which nothing sees: the next picture starts it afresh. The glare's primitives carry the scene (memIdxFbw: its FBP / 32 +
-// 1) and the copy's colour (memClutFbw). GT4_FOLD_SCENE=0: never, 2: every other second.
+// glare, which nothing sees: the next picture starts it afresh. The glare's primitives carry the scene
+// and the copy's colour in composite. GT4_FOLD_SCENE=0: never, 2: every other second.
 bool SameGrids(uint32_t scene, uint32_t display);
 void FoldScene(hal::GsFrame& f)
 {
@@ -177,13 +180,13 @@ void FoldScene(hal::GsFrame& f)
     const auto fbpOf = [](const hal::GsPrim& p) { return uint32_t(p.frame & 0x1FF) * 32; };
     const auto dyOf = [&](const hal::GsPrim& p) { return (f.smode2 & 3) == 3 ? (float((p.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f; }; // (PrimVertices)
     size_t g = 0;
-    while (g < v.size() && !(v[g].type == 6 && v[g].memIdx < -1 && !v[g].memIdxFbw))
+    while (g < v.size() && !(v[g].type == 6 && v[g].darken && v[g].composite.scene < 0))
         g++;
     if (g == v.size())
         return;
     const uint32_t scene = fbpOf(v[g]);
     size_t gEnd = g;
-    while (gEnd < v.size() && v[gEnd].type == 6 && v[gEnd].memIdx == v[g].memIdx && v[gEnd].frame == v[g].frame)
+    while (gEnd < v.size() && v[gEnd].type == 6 && v[gEnd].darken && v[gEnd].composite == v[g].composite && v[gEnd].frame == v[g].frame)
         gEnd++;
     size_t c = gEnd;
     const auto reads = [](const hal::GsPrim& p, uint32_t b) { return (((p.prim >> 4) & 1) && uint32_t(p.fbTex) == b && ((p.tex0 >> 20) & 0x30) != 0x30) || uint32_t(p.memIdxFbp) == b || uint32_t(p.memClutFbp) == b; };
@@ -241,7 +244,7 @@ void FoldScene(hal::GsFrame& f)
         for (int n = 0; n < 2; n++)
             p.v[n].y = line(p.v[n].y + dy) - dt;
         p.frame = to.frame, p.zbuf = to.zbuf, p.xyoffset = to.xyoffset, p.scissor = to.scissor, p.test = to.test, p.memPal = to.memPal;
-        p.memIdxFbw = scene / 32 + 1, p.memClutFbw = to.v[1].rgba & 0xFFFFFF;
+        p.composite.scene = int16_t(scene), p.composite.rgb = to.v[1].rgba & 0xFFFFFF;
     }
     // the copy's place taken by the glare's draw, the glare's own left out
     for (size_t k = g; k < gEnd; k++)
@@ -385,7 +388,7 @@ size_t FoldCurves(hal::GsFrame& f, size_t at, size_t tiles, size_t nIn, size_t n
 // starts and each strip a draw of its own: 770 draws and 140 waits, a third of the picture's GPU time.
 // A tile reads and writes its own page of the picture only, so here each gets a page of the buffer to itself and
 // the halves go together: all tiles' first run, the second, ... (eleven draws, two waits), the same texels read
-// and written. Which tile a sprite is of goes with it as a page number (regBits' upper half; the shader's g_page).
+// and written. Which tile a sprite is of goes with it as a page number (tilePage; the shader's g_page).
 // The last tile takes the buffer's first page, where the game's own order leaves it.
 void BatchTiles(hal::GsFrame& f);
 // The sets of tiles a picture came with (hal::GsTileSet): one seen for the first time is kept, and once its picture has
@@ -529,7 +532,7 @@ void BatchTiles(hal::GsFrame& f)
                     const hal::GsPrim &a = v[i + k], &b = v[at + k];
                     const uint32_t test = uint32_t(b.test);
                     // (nothing that depends on depth or on the target as it was)
-                    ok = ((b.zbuf >> 32) & 1) && (!((test >> 16) & 1) || ((test >> 17) & 3) == 1) && !((test >> 14) & 1) && (b.regBits >> 16) == 0;
+                    ok = ((b.zbuf >> 32) & 1) && (!((test >> 16) & 1) || ((test >> 17) & 3) == 1) && !((test >> 14) & 1) && b.tilePage == 0;
                     if (!ok)
                         break;
                     if (k < nIn)
@@ -573,12 +576,12 @@ void BatchTiles(hal::GsFrame& f)
                     if (k < nIn)
                     {
                         p.tex0 = (p.tex0 & ~kTbp) | picture;
-                        p.regBits |= pages[t] << 16;
+                        p.tilePage = uint16_t(pages[t]);
                         for (int c = 0; c < 2; c++)
                             p.v[c].x += float(place % bufferW * 64), p.v[c].y += float(place / bufferW * 32);
                     }
                     else
-                        p.regBits |= place << 16;
+                        p.tilePage = uint16_t(place);
                     out.push_back(p);
                 }
             }

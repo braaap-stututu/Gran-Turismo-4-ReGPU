@@ -23,7 +23,7 @@ Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhance
 
 ## 4. Rendering commands
 
-- [ ] Make draw, shape, copy and combined pass metadata explicit and preserve order across merging and remapping.
+- [x] Make draw, shape, copy and combined pass metadata explicit and preserve order across merging and remapping.
 - [ ] Track resource dependencies and validate transformations against them.
 - [ ] Capture and replay rendering commands independently of live gameplay, with a round-trip test.
 
@@ -45,3 +45,4 @@ Use ignored build directories for tests. The user's third_party/gt4-decomp check
 - Mesh pressure tested with GT4_MESH_MB=1. The tiny ring wrapped repeatedly (over 60 MB uploaded), fell back under pressure and resumed native drawing. GT4_TEST_NO_MESH=1 kept the VU route alive. Both Tsukuba runs reached timed exit with identical 360-frame physics. Host tests cover a pinned page spanning a boundary, a second use, retirement, and wrap. Ordered GPU copies follow recorded draws. Frame-slot fences protect staging memory.
 - Live resize stress used a temporary hidden-window test hook in PresenterPump (excluded from the build) and automated hot race switches from Tsukuba through Autumn Ring Mini and back. Captured 12 window images across 640×480, 800×600, 1280×960 and 1920×1058. No rejected whole copies or GPU faults. Automation returned the prior course_code after switching, so checked course loading events, two-car count and track lengths 1338 m and 2115 m. Coverage tests include GS page wrap and incompatible copies.
 - The generated shader matched the original embedded bytes. The renderer keeps private D3D state in one translation unit, with separate sources for descriptors, geometry, texture uploads and packs, HUD upscaling, multiview and pass folding. Rebuilt and compared to aeaa370 native Tsukuba. RGB and camera matched at all three steps and physics matched across 360 frames. Display alpha varied as in the control.
+- Shape and local copy commands now have distinct kinds. Frame remapping, typed composites and tile pages passed host tests. The native reference comparison again matched all RGB checkpoints, cameras and 360 physics frames.

@@ -1996,12 +1996,12 @@ void RunBack(const uint8_t* p, const uint8_t* end)
             BackPrim(g);
             break;
         }
-        case kBkShape: // a primitive whose v[2].rgba is its place in the frame's shapes
+        case kBkShape: // a primitive whose shapeIndex is its place in the frame's shapes
         {
             BackTimed timed(2);
             GsPrim q;
             CopyFixed<sizeof q>(&q, d);
-            q.v[2].rgba = uint32_t(g_building.shapes.size());
+            q.shapeIndex = uint32_t(g_building.shapes.size());
             memcpy(&g_building.shapes.emplace_back(), d + sizeof q, sizeof(native::ShapeDraw));
             BackPrim(q);
             break;
@@ -2296,16 +2296,7 @@ void FinishBuilding(std::unique_lock<std::mutex>& lock)
         // every GsFrame::textures index moves, the GS-addressed reads' raw indices and CLUT too
         // (missing those painted the colour-LUT tile pass from another frame's textures: black)
         for (hal::GsPrim& q : g_building.prims)
-        {
-            if (q.tex >= 0)
-                q.tex += base;
-            if (q.memIdx >= 0)
-                q.memIdx += base;
-            if (q.memPal >= 0)
-                q.memPal += base;
-            if (q.type == native::kPrimShape)
-                q.v[2].rgba += uint32_t(g_done.shapes.size());
-        }
+            q.Remap(base, uint32_t(g_done.shapes.size()));
         g_done.shapes.insert(g_done.shapes.end(), g_building.shapes.begin(), g_building.shapes.end());
         g_building.shapes = std::move(g_done.shapes);
         g_done.textures.insert(g_done.textures.end(), std::make_move_iterator(g_building.textures.begin()),

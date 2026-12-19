@@ -11,7 +11,7 @@
 
 namespace native
 {
-constexpr int kPrimShape = 7;            // GsPrim::type (7 is no GS primitive); v[0], v[1] its box, v[2].rgba GsFrame::shapes' index
+constexpr int kPrimShape = 7;            // GsPrim::type (7 is no GS primitive); v[0], v[1] its box, shapeIndex GsFrame::shapes' index
 constexpr uint32_t kMeshRing = 64u << 20; // bytes of GPU memory for meshes
 void RetireMeshes(uint64_t ticket); // render thread, after final use of a frame
 

@@ -1249,8 +1249,8 @@ void PrecompilePsos();
 size_t PsoKeyCount();
 UINT ScaleY();
 struct Grid { float x = 0, y = 0; bool operator==(const Grid&) const = default; }; // samples a GS pixel
-constexpr int kCurvePass = -3; // and: a whole target through the colour curves (CurvePass)
-constexpr int kDeadPrim = -1; // GsPrim::type: left out (taking it out of the list moves everything after it: some 300 bytes each)
+constexpr int kCurvePass = hal::GsPrim::kCurvePass; // and: a whole target through the colour curves (CurvePass)
+constexpr int kDeadPrim = hal::GsPrim::kDeadPrim; // GsPrim::type: left out (taking it out of the list moves everything after it: some 300 bytes each)
 struct PixelSize { UINT w = 0, h = 0; };
 struct PictureGrids { uint64_t at = ~0ull; Grid whole, scene, wide; };
 void AbSinkHolds(const PictureGrids& g);
@@ -4225,7 +4225,7 @@ void PrimVertices(const hal::GsFrame& f, const hal::GsPrim& p, const VertexRun& 
             o.u *= su, o.v *= sv;
             o.z = U32ToFloat(b.z) * iz; // a sprite is flat, at its second corner's depth
             if (textured)
-                o.textured = 1.0f + float(p.regBits >> 16); // (a tile's page: BatchTiles)
+                o.textured = 1.0f + float(p.tilePage); // (a tile's page: BatchTiles)
             o.fog = fge ? float(b.fog) / 255.0f : -1.0f;
         }
         if (r.room > 0 && ab[0].u != ab[1].u && ab[0].v != ab[1].v)
@@ -5091,7 +5091,7 @@ SsLightPlan PlanSsLight(const hal::GsFrame& f)
                 continue;
             counts[used++] = { key, 0, 0 };
         }
-        counts[c].n += p.type == native::kPrimShape ? f.shapes[p.v[2].rgba].indices / 3 : 1, counts[c].last = k;
+        counts[c].n += p.type == native::kPrimShape ? f.shapes[p.shapeIndex].indices / 3 : 1, counts[c].last = k;
     }
     int best = -1;
     for (int c = 0; c < used; c++)
@@ -5438,7 +5438,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 if (p.type == native::kPrimShape && g_meshMirror)
                 {
                     // a native shape: its vertices through its matrix, in view space as below (w is the distance)
-                    const native::ShapeDraw& sd = f.shapes[p.v[2].rgba];
+                    const native::ShapeDraw& sd = f.shapes[p.shapeIndex];
                     const float ox = float(int32_t(p.xyoffset & 0xFFFF)) / 16.0f, oy = float(int32_t((p.xyoffset >> 32) & 0xFFFF)) / 16.0f;
                     float view[128][3];
                     bool front[128];
@@ -5532,7 +5532,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                     uint32_t cull = ~0u;
                                     for (size_t k = gr.from; k < gr.to; k++)
                                     {
-                                        const uint32_t at = f.prims[k].v[2].rgba;
+                                        const uint32_t at = f.prims[k].shapeIndex;
                                         const native::ShapeDraw& sd = f.shapes[at];
                                         if (sd.cull != cull)
                                             cull = sd.cull, list->SetPipelineState(PsoFor(0, gr.ztst, true, 0, NativeKey(cull)));
@@ -5641,7 +5641,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 const bool tex = (p0.prim >> 4) & 1, z = (p0.test >> 16) & 1, zw = z && !((p0.zbuf >> 32) & 1);
                 const uint32_t zt = z ? uint32_t(p0.test >> 17) & 3 : 1, zb = uint32_t(p0.zbuf & 0x1FF);
                 const int w = int(g_depthFirst.fbp), zf = int(g_depthFirst.zbp * 32);
-                if ((tex && (p0.fbTex == w || p0.fbTex == zf || (p0.Mem() && (p0.memIdxFbp == w || p0.memClutFbp == w)))) || (fbp == uint32_t(w) && p0.memIdx < -1) ||
+                if ((tex && (p0.fbTex == w || p0.fbTex == zf || (p0.Mem() && (p0.memIdxFbp == w || p0.memClutFbp == w)))) || (fbp == uint32_t(w) && p0.darken) ||
                     (zb == g_depthFirst.zbp && ((zw && zt <= 1) || (fbp != uint32_t(w) && z && (zw || zt > 1)))) || fbp == uint32_t(zf))
                     g_depthFirst.Close();
             }
@@ -5687,7 +5687,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // TEST.DATE reads the target's alpha bit 7 from a copy too (GT4's car thumbnails: the
             // pixels of alpha 0x80 and up set to 0x80; without the test the whole picture was)
             const bool date = (p0.test >> 14) & 1, selfTex = textured && p0.fbTex >= 0 && uint32_t(p0.fbTex) == fbp;
-            const bool darkens = p0.memIdx < -1; // (FoldDarken)
+            const bool darkens = p0.darken; // (FoldDarken)
             // BlendFromCs: the shader blends on its own (no copy of the target), keeping As and FIX above 0x80
             const bool fromCs = blend && !darkens && BlendFromCs(0x100 | unsigned(p0.alpha & 0xFF));
             const bool shaderBlend = blend && ((p0.type == 6 && (darkens || BlendFloors(0x100 | unsigned(p0.alpha & 0xFF)))) || fromCs);
@@ -5696,14 +5696,14 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             // the box its primitives cover, made once the run is known: whole-target copies were most of
             // the showroom's GPU time. One reading it as a texture (selfTex) can read anywhere: all of it.
             static const bool fullCopies = getenv("GT4_SELFCOPY_FULL") != nullptr; // GT4_SELFCOPY_FULL=1: whole copies (to compare)
-            const bool ontoDisplay = darkens && p0.memIdxFbw; // (FoldScene: reads the scene where it draws, writes the display buffer)
+            const bool ontoDisplay = darkens && p0.composite.scene >= 0; // (FoldScene: reads the scene where it draws, writes the display buffer)
             const bool dcBox = (date || needDst) && !selfTex && !fullCopies && !ontoDisplay;
             // (no colour written, only depth by the alpha test: GT4 marks its sky's pixels far away so. The target
             // itself can be read then, with no render target bound: no copy)
             static const int inPlaceMode = getenv("GT4_SELF_INPLACE") ? atoi(getenv("GT4_SELF_INPLACE")) : 1; // (2: every other second)
             const bool inPlace = inPlaceMode != 0;
             const bool readsItself = inPlace && (inPlaceMode != 2 || (int(hal::GameSeconds()) & 1)) && selfTex && !date && !shaderBlend && uint32_t(p0.frame >> 32) == 0xFFFFFFFFu;
-            Target* dc = readsItself ? &t : selfTex || ((date || needDst) && fullCopies) ? &SelfCopy(t, list, nullptr, selfTex) : ontoDisplay ? &TargetFor((p0.memIdxFbw - 1) * 32, list) : nullptr;
+            Target* dc = readsItself ? &t : selfTex || ((date || needDst) && fullCopies) ? &SelfCopy(t, list, nullptr, selfTex) : ontoDisplay ? &TargetFor(uint32_t(p0.composite.scene), list) : nullptr;
             Target* fb = textured && p0.fbTex >= 0 ? (selfTex ? dc : &TargetFor(uint32_t(p0.fbTex), list)) : nullptr;
             // another view's last picture read as this one's: this view's own copy of it (ViewHistory)
             if (fb && !selfTex && g_drawView >= 0 && fb->writeNum != g_r.number && fb->writeView >= 0 && fb->writeView != g_drawView)
@@ -5885,7 +5885,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             for (; j < f.prims.size() && used + 12 <= kMaxVertices; j++)
             {
                 const hal::GsPrim& p = f.prims[j];
-                if ((p.type == native::kPrimShape) != shapes || p.type == kDeadPrim || p.type == kCurvePass)
+                if (p.Operation() != p0.Operation() || (darkens && p.composite != p0.composite))
                     break;
                 if (p.frame != p0.frame || p.scissor != p0.scissor || ((p.prim >> 4) & 1) != textured || ((p.prim >> 6) & 1) != blend || (blend && p.alpha != p0.alpha) || (textured && (p.tex0 != p0.tex0 || p.tex != p0.tex || p.fbTex != p0.fbTex || p.memIdxFbp != p0.memIdxFbp ||
                                   p.memClutFbp != p0.memClutFbp || p.clamp != p0.clamp || p.tex1 != p0.tex1 || p.memIdx != p0.memIdx || p.memPal != p0.memPal)) ||
@@ -5916,7 +5916,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
             {
                 unsigned least = 128;
                 for (size_t k = i; k < j; k++)
-                    least = std::min<unsigned>(least, f.shapes[f.prims[k].v[2].rgba].alphaMin);
+                    least = std::min<unsigned>(least, f.shapes[f.prims[k].shapeIndex].alphaMin);
                 if (textured && ((p0.tex0 >> 34) & 1))
                     least = p0.tex < 0 ? 0 : tfx == 0 ? texLeast * least / 128 : tfx == 1 ? texLeast : 0;
                 else if (textured && tfx > 1)
@@ -6334,8 +6334,8 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               // m0..m3: MemTexel
                                               mem ? 1.0f : 0.0f, mi ? 1.0f : curved ? 2.0f : 0.0f, mc ? 1.0f : 0.0f, float((p0.tex1 >> 19) & 3), // TEX1.L
                                               float(1u << std::min<uint32_t>(10, uint32_t((p0.tex0 >> 26) & 0xF))), float(1u << std::min<uint32_t>(10, uint32_t((p0.tex0 >> 30) & 0xF))),
-                                              float((p0.tex0 >> 14) & 0x3F), float(p0.memIdxFbw),
-                                              mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : darkens ? float(((-2 - p0.memIdx) >> 8) & 0xFF) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
+                                              float((p0.tex0 >> 14) & 0x3F), float(ontoDisplay ? p0.composite.scene / 32 + 1 : p0.memIdxFbw),
+                                              mi ? float((tbp - uint32_t(p0.memIdxFbp)) * 64) : darkens ? float(p0.composite.alpha) : 0.0f, mc ? float((cbp - uint32_t(p0.memClutFbp)) * 64) : 0.0f, float(ontoDisplay ? p0.composite.rgb : p0.memClutFbw), idxAlpha ? 1.0f : 0.0f,
                                               float(s), float(sy), float(p0.clamp & 15), (f.smode2 & 3) == 3 ? (float((p0.xyoffset >> 32) & 0xF) - 8.0f) / 16.0f : 0.0f,
                                               // m4: CLAMP's region (a car's picture: all of it)
                                               car ? 0.0f : float((p0.clamp >> 4) & 0x3FF), car ? (f.textures[p0.tex]->w == 64 ? 63.0f : 95.0f) : float((p0.clamp >> 14) & 0x3FF),
@@ -6349,7 +6349,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                                               fb ? float(fb->w) : uiScale, float(fb ? fb->h : car ? car->sy : hal::kHudArtScale), fb ? (fbAb ? 2.0f : 1.0f) : pack ? -1.0f : 0.0f,
                                               date ? (alphaSrv ? 3.0f : 1.0f) + float((p0.test >> 15) & 1) : 0.0f,
                                               // m7: clarity, the sprites cover whole target pixels (memAligned), FOGCOL
-                                              GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (darkens ? ((-2 - p0.memIdx) & 0xFF) << 9 | 1 << 17 : int(((p0.alpha >> 32) & 0xFF) << 9))) : FloorBias(eq, p0.alpha) };
+                                              GetSettings().clarity ? 1.0f : 0.0f, memAligned ? 1.0f : 0.0f, float(uint32_t(p0.fogcol) & 0xFFFFFF), (eq & 0x400) ? float(1 + (eq & 0xFF) + ((eq & 0x200) ? 256 : 0) + (darkens ? int(p0.composite.fix) << 9 | 1 << 17 : int(((p0.alpha >> 32) & 0xFF) << 9))) : FloorBias(eq, p0.alpha) };
                     if (paintCoat != 0.0f && colour)
                         consts[40] = paintCoat, consts[41] = ssl.f.depthK, consts[42] = paintCam[0], consts[43] = paintCam[2], consts[44] = paintCam[1],
                         consts[45] = paintCam[3], consts[46] = float(ssl.f.gsW), consts[47] = float(ssl.f.gsH),
@@ -6363,7 +6363,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         if (g_depthFirst.open && g_depthFirst.fbp == fbp && g_depthFirst.zbp == uint32_t(p0.zbuf & 0x1FF) && g_depthFirst.dsv.ptr == dsv.ptr && !memcmp(&g_depthFirst.rect, &rect, sizeof rect))
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (!g_depthFirst.merged)
                                     g_depthFirst.Add(sd.cull, shapeGpu + UINT64(at) * kShapeBytes, sd.indices, sd.index);
@@ -6384,7 +6384,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             g_cnt.shapeRuns++, g_cnt.shapeDraws += j - i;
                             uint32_t c = ~0u;
                             for (size_t k = i; k < j; k++)
-                                g_cnt.shapeIdx += f.shapes[f.prims[k].v[2].rgba].indices, g_cnt.shapeGroups += f.shapes[f.prims[k].v[2].rgba].cull != c, c = f.shapes[f.prims[k].v[2].rgba].cull;
+                                g_cnt.shapeIdx += f.shapes[f.prims[k].shapeIndex].indices, g_cnt.shapeGroups += f.shapes[f.prims[k].shapeIndex].cull != c, c = f.shapes[f.prims[k].shapeIndex].cull;
                             if (last && lastPic == g_r.number && last->frame == p0.frame && last->test == p0.test && last->zbuf == p0.zbuf && ((last->prim ^ p0.prim) & 0x70) == 0 && (!blend || last->alpha == p0.alpha) &&
                                 last->fbTex < 0 && p0.fbTex < 0 && !p0.Mem() && !last->Mem())
                                 g_cnt.shapeTexOnly++;
@@ -6393,7 +6393,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         UINT64 need = 0;
                         if (mergedMem)
                             for (size_t k = i; k < j; k++)
-                                need += f.shapes[f.prims[k].v[2].rgba].indices;
+                                need += f.shapes[f.prims[k].shapeIndex].indices;
                         if (mergedMem && mergedUsed + need <= mergedCap)
                         {
                             const D3D12_INDEX_BUFFER_VIEW mibv{ mergedGpu, UINT(mergedCap * 4), DXGI_FORMAT_R32_UINT };
@@ -6406,7 +6406,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             };
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (sd.cull != cull)
                                     flush(), cull = sd.cull, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(cull) | kMergedBit | msBit | noTest | (sharp ? kSharpBit : 0)));
@@ -6421,7 +6421,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         {
                             for (size_t k = i; k < j; k++)
                             {
-                                const uint32_t at = f.prims[k].v[2].rgba;
+                                const uint32_t at = f.prims[k].shapeIndex;
                                 const native::ShapeDraw& sd = f.shapes[at];
                                 if (sd.cull != cull)
                                     cull = sd.cull, g_bound.Pso(list, PsoFast(eq, ztst, zw, mask, psoKinds, NativeKey(cull) | msBit | noTest | (sharp ? kSharpBit : 0)));
@@ -6504,7 +6504,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                 const VertexJob& jb = g_vertexJobs[x];
                 const hal::GsPrim& p = f.prims[jb.prim];
                 if (jb.at == kShapeJob)
-                    BakeShape(f, p, f.shapes[p.v[2].rgba], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.v[2].rgba) * kShapeBytes));
+                    BakeShape(f, p, f.shapes[p.shapeIndex], g_vertexRuns[jb.run], reinterpret_cast<float*>(shapeMem + size_t(p.shapeIndex) * kShapeBytes));
                 else
                     PrimVertices(f, p, g_vertexRuns[jb.run], vb + jb.at);
             }

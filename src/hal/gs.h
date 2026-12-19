@@ -57,7 +57,9 @@ struct GsPrim
     int count;         // vertices used: 1 point, 2 line/sprite, 3 triangle
     // for GT4_PRIMLOG, bit 0 of each: COLCLAMP (0x46) in bit 0, PABE (0x49) bit 1, FBA (0x4A+ctx) bit 2,
     // DTHE (0x45) bit 3 (whole registers made every primitive 32 bytes bigger, and it is copied twice)
-    uint32_t regBits = 0;
+    uint8_t regBits = 0;
+    bool darken = false;
+    uint16_t tilePage = 0; // BatchTiles, in GS pages
     // the VU1 batch that drew it (hal::GsBatch, 0: not VU1: PATH2/3) and the index of its completing
     // vertex within the batch: the same object's primitive in the next frame has the same pair
     uint64_t batch = 0;
@@ -73,11 +75,38 @@ struct GsPrim
     int memIdx = -1, memPal = -1;
     int pack = -1; // a texture pack's picture drawn in the texture's place (texpack.h): its number * 4 + the axes CLAMP cuts; -1 none
     bool Mem() const { return memIdxFbp >= 0 || memClutFbp >= 0; }
-    // A GS local -> local transfer out of a frame buffer the renderer drew (gs.cpp LocalCopy): type
-    // kLocalCopy (PRIM's reserved 7), no vertices, BITBLTBUF in tex0, TRXPOS in clamp, TRXREG in
-    // texa, FRAME the destination with kLocalCopyMark in its unused bits 9-15 and every bit masked
-    enum : uint32_t { kLocalCopy = 7, kLocalCopyMark = 0x7F };
-    bool IsLocalCopy() const { return type == int(kLocalCopy) && count == 0 && ((frame >> 9) & 0x7F) == kLocalCopyMark; }
+    uint32_t shapeIndex = 0; // only for native::kPrimShape
+    struct Composite
+    {
+        int16_t scene = -1; // source FBP in blocks, or the destination itself
+        uint8_t fix = 0, alpha = 0;
+        uint32_t rgb = 0;
+        bool operator==(const Composite&) const = default;
+    } composite; // FoldDarken and FoldScene
+
+    // A local copy holds BITBLTBUF, TRXPOS and TRXREG in tex0, clamp and texa.
+    // FRAME identifies the destination. Keep the marker to break ordinary runs.
+    enum : int { kLocalCopy = 8, kLocalCopyMark = 0x7F, kCurvePass = -3, kDeadPrim = -1 };
+    enum class Op { Draw, Shape, Copy, Curves, Composite, Discard };
+    bool IsLocalCopy() const { return type == kLocalCopy; }
+    Op Operation() const
+    {
+        switch (type)
+        {
+        case kDeadPrim: return Op::Discard;
+        case kCurvePass: return Op::Curves;
+        case kLocalCopy: return Op::Copy;
+        case native::kPrimShape: return Op::Shape;
+        default: return darken ? Op::Composite : Op::Draw;
+        }
+    }
+    void Remap(int textureBase, uint32_t shapeBase)
+    {
+        if (tex >= 0) tex += textureBase;
+        if (memIdx >= 0) memIdx += textureBase;
+        if (memPal >= 0) memPal += textureBase;
+        if (type == native::kPrimShape) shapeIndex += shapeBase;
+    }
     // Kick sets every field: Fill skips the zeroing value-initialisation does first
     struct Fill {};
     GsPrim() = default;
