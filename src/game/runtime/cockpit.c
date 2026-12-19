@@ -28,6 +28,22 @@ extern void gt4_seat_car(const float *seat, const float *wheel, const float *eye
 #define kEyeUp 0.62f
 #define kEyeBack 0.10f
 
+/* Cars whose roll cage crosses the road from there: the eye lower. Known by their seat and steering wheel (height, along) */
+static const struct { float seatY, seatZ, wheelY, wheelZ, up; } kOwnEyes[] = {
+    { 0.291f, 0.648f, 0.537f, 0.262f, -0.08f }, /* Caterham Seven Fire Blade */
+};
+static float OwnEye(Geo *g, const float *s)
+{
+    const float wy = CarGeometry__GetSteeringWheelCenter_Y(g, 0), wz = CarGeometry__GetSteeringWheelCenter_Z(g, 0);
+    int i;
+#define NEAR(a, b) ((a) - (b) < 0.001f && (b) - (a) < 0.001f)
+    for (i = 0; i < (int)(sizeof kOwnEyes / sizeof kOwnEyes[0]); i++)
+        if (NEAR(s[1], kOwnEyes[i].seatY) && NEAR(s[2], kOwnEyes[i].seatZ) && NEAR(wy, kOwnEyes[i].wheelY) && NEAR(wz, kOwnEyes[i].wheelZ))
+            return kOwnEyes[i].up;
+#undef NEAR
+    return 0;
+}
+
 int gt4_cockpit_eye(void *automobile, float eye[3])
 {
     Geo g;
@@ -46,7 +62,7 @@ int gt4_cockpit_eye(void *automobile, float eye[3])
     }
     if (!(s[1] > -1.0f && s[1] < 3.0f && s[0] > -2.0f && s[0] < 2.0f && s[2] > -4.0f && s[2] < 4.0f)) /* (nor a NaN) */
         return 0;
-    eye[0] = s[0], eye[1] = s[1] + kEyeUp, eye[2] = s[2] + kEyeBack;
+    eye[0] = s[0], eye[1] = s[1] + kEyeUp + OwnEye(&g, s), eye[2] = s[2] + kEyeBack;
     return 1;
 }
 

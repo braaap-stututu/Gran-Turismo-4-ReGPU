@@ -5,7 +5,7 @@ in every car, left- or right-hand drive. `GT4_COCKPIT=0` (environment) leaves GT
 
 ## Where the eye is
 
-Nothing is placed by hand. GT4 knows, for each car, where its seat is (to sit the driver's figure in it:
+One car is set by hand (the Caterham: 8 cm lower, its roll cage crossed the road). Otherwise GT4 knows, for each car, where its seat is (to sit the driver's figure in it:
 `CarGeometry`). The eye is 0.62 m over the hip point and 0.10 m behind it, looking level ahead. That camera goes into
 an empty place (21) of the car's own table of cameras as the view is chosen (`src/game/runtime/cockpit.c`), so GT4's
 camera code, the high frame rate's in-between pictures, triple screens, the look stick and VR take it as they do the
