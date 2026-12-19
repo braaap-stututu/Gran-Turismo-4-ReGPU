@@ -14,12 +14,12 @@ Base is main at aeaa370. Preserve GT4's gameplay and visual intent. Keep enhance
 
 - [x] Protect texture construction and descriptor retirement under pressure. Test restricted capacity.
 - [x] Give queued native meshes explicit lifetime protection through upload and drawing. Exercise wrap, stale references and allocation failures.
-- [ ] Check target reuse, copies, resolution changes and race transitions under GPU load.
+- [x] Check target reuse, copies, resolution changes and race transitions under GPU load.
 
 ## 3. Modularization
 
-- [ ] Separate shader sources, resource management and native geometry from frame orchestration.
-- [ ] Isolate pass optimization and optional presentation effects. Verify the refactor against captured output.
+- [x] Separate shader sources, resource management and native geometry from frame orchestration.
+- [x] Isolate pass optimization and optional presentation effects. Verify the refactor against captured output.
 
 ## 4. Rendering commands
 
@@ -43,3 +43,5 @@ Use ignored build directories for tests. The user's third_party/gt4-decomp check
 - `python tools/render_race.py build/pair --disc PATH` uses isolated saves, the automation gate, fixed clock and a skipped countdown to align cameras. A native/native control (add `--baseline EXE`) matched all RGB pixels on Tsukuba at steps 180, 181, 360. Display alpha can retain boot lettering in the masked channel, so report it separately and opt into gating with `--check-alpha`. CPU/native at the same steps had identical 360-frame physics via phys_trace and matching cameras. Mean absolute RGB errors were 0.748, 0.742, 0.663 levels. Exact RGB comparison correctly failed. No actual PS2/PCSX2 race capture is bundled or implied by this comparison.
 - Descriptor stress on Tsukuba with UI upscale 3 reached the hard 330-slot limit before a single texture could safely retire. Kept the hard test cap, added a soft trim budget and reserved burst space. Re-tested with GT4_SRV_TRIM=330 GT4_SRV_LIMIT=1024 GT4_UI_UPSCALE=3 GT4_TEX_MB=48. Peak logged pressure was 689 views and the race reached its timed exit. tests/renderer/run.sh exercises slot eligibility.
 - Mesh pressure tested with GT4_MESH_MB=1. The tiny ring wrapped repeatedly (over 60 MB uploaded), fell back under pressure and resumed native drawing. GT4_TEST_NO_MESH=1 kept the VU route alive. Both Tsukuba runs reached timed exit with identical 360-frame physics. Host tests cover a pinned page spanning a boundary, a second use, retirement, and wrap. Ordered GPU copies follow recorded draws. Frame-slot fences protect staging memory.
+- Live resize stress used a temporary hidden-window test hook in PresenterPump (excluded from the build) and automated hot race switches from Tsukuba through Autumn Ring Mini and back. Captured 12 window images across 640×480, 800×600, 1280×960 and 1920×1058. No rejected whole copies or GPU faults. Automation returned the prior course_code after switching, so checked course loading events, two-car count and track lengths 1338 m and 2115 m. Coverage tests include GS page wrap and incompatible copies.
+- The generated shader matched the original embedded bytes. The renderer keeps private D3D state in one translation unit, with separate sources for descriptors, geometry, texture uploads and packs, HUD upscaling, multiview and pass folding. Rebuilt and compared to aeaa370 native Tsukuba. RGB and camera matched at all three steps and physics matched across 360 frames. Display alpha varied as in the control.
