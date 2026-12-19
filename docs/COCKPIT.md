@@ -13,12 +13,29 @@ bonnet view. It has no shake or lean of its own, which in VR would be felt.
 
 GT4 Spec II has such a view as well. Only its idea is used: none of its code, data or camera positions is here.
 
+## Moving the seat
+
+In the cockpit view, pause the race and press Tab / View (Select): the seat's page opens (in the other views that opens the
+chase camera's). Height, forward / back, left / right, tilt and field of view, seen at once; kept in `gt4.ini` when the page
+shuts. All count from the car's own seat, so one setting fits every car; "This car" adds to it for the car being driven.
+
+| `gt4.ini` | Range | |
+|---|---|---|
+| `cockpit_height`, `cockpit_forward`, `cockpit_right` | -0.3 to 0.3, -0.25 to 0.4, -0.3 to 0.3 | metres |
+| `cockpit_tilt` | -20 to 20 | degrees, up + |
+| `cockpit_fov` | -30 to 30 | degrees wider |
+| `cockpit_car_<name>` | | one car's own, the five numbers in that order |
+
+In VR the tilt and the field of view are the headset's. On triple screens the field of view is the screens' where their page
+(F7) sets it. The race's view is moved as each picture is drawn (`src/hal/cockpit_seat.cpp`), GT4's own camera stays put.
+
 ## What is drawn differently (`InsideCar`, gs_renderer.cpp)
 
 The car the eye is in is known by its shapes' own matrices: the eye, taken back into the car's space, lies in it.
 
-- **The driver.** A closed car's driver is a flat dark figure, an open one's helmet a model of its own. What is small
-  and at the eye is left out. An open car's arms and hands on the wheel stay.
+- **The driver.** A closed car's driver is a flat dark figure, an open one's head or helmet a piece of its
+  own, left out wherever the eye is (leaning back in VR). What else is small and at the eye is left out too. An open car's
+  arms and hands on the wheel stay.
 - **The windows.** Their frames, the mirrors and some steering wheels are cut out of small pictures (64 to 256 points
   across) whose points are either solid or clear, so from the seat they had steps as large as a finger. The picture is
   read a little out of focus and cut where it is half solid: a smooth edge. Frames drawn with tinted glass are

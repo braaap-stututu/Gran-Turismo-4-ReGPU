@@ -797,7 +797,7 @@ void BootScreenPreview(const char* dir)
     Log("boot screen preview written to %s", dir);
 }
 
-void ChaseChipCompose(float scale, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+static void ChipCompose(const char* title, float scale, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
 {
     const float s = scale;
     w = uint32_t(std::lround(300 * s)), h = uint32_t(std::lround(52 * s));
@@ -805,9 +805,12 @@ void ChaseChipCompose(float scale, uint32_t& w, uint32_t& h, std::vector<uint8_t
     Canvas c{ w, h, rgba };
     PanelFrame(c, w, h, s);
     CameraIcon(c, 16 * s, 12 * s, 36 * s, kWhite, 1.0f);
-    c.Text("CHASE CAMERA", 64 * s, 7 * s, 16 * s, FW_SEMIBOLD, 0, kWhite, 1.0f, 1.5f * s);
+    c.Text(title, 64 * s, 7 * s, 16 * s, FW_SEMIBOLD, 0, kWhite, 1.0f, 1.5f * s);
     c.Text("Settings: Tab / View (Select)", 64 * s, 28 * s, 12 * s, FW_NORMAL, 0, kGrey);
 }
+
+void ChaseChipCompose(float scale, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba) { ChipCompose("CHASE CAMERA", scale, w, h, rgba); }
+void SeatChipCompose(float scale, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba) { ChipCompose("COCKPIT SEAT", scale, w, h, rgba); }
 
 // A settings page (the chase camera's, the triple screen layout's): its title, status at the right,
 // line under the title, the rows, and two lines of help under them
@@ -894,6 +897,14 @@ void ChasePageCompose(float scale, const ChasePageRow* rows, int n, int selected
     const PageText pt{ "CHASE CAMERA", active ? "IN VIEW" : "NOT THE VIEW NOW", "Forza-style third-person view, after GT4's chase view",
                        "Up/Down choose   Left/Right change   F / Square default   Esc / Circle back",
                        "Pick the view while driving: V / Tab / View, one press after GT4's chase view", active, false };
+    SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
+}
+
+void SeatPageCompose(float scale, const ChasePageRow* rows, int n, int selected, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba)
+{
+    const PageText pt{ "COCKPIT SEAT", "LIVE", "Counted from each car's own driver's seat",
+                       "Up/Down choose   Left/Right change   F / Square undo row   Esc / Circle back",
+                       "\"This car\" goes on top of \"All cars\". Saved when you close this", true, false };
     SettingsPageCompose(scale, pt, rows, n, selected, w, h, rgba);
 }
 

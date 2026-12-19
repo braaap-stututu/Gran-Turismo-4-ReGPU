@@ -21,6 +21,7 @@
 // gt4.ini chase_* (host/settings.h ChaseCamSettings), set live on the page; GT4_CHASELOG=1 traces it.
 #include "hal/game_abi.h"
 #include "chase_camera.h"
+#include "cockpit_seat.h"
 
 #include <windows.h>
 
@@ -830,4 +831,4 @@ int ChasePageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
     return n;
 }
 
-bool ChaseChipShown() { return !g_open.load() && PresenterRaceMenuUp(); }
+bool ChaseChipShown() { return !g_open.load() && !SeatPageOpen() && PresenterRaceMenuUp(); }

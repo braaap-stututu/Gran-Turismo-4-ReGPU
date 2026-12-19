@@ -41,8 +41,14 @@ extern "C" void func_003B12E8(char *self,char *matrices) {
  func_004A7988(*(float *)(self+0x7d0)*180.0f*0x1.45f306p-2f);
  func_004A79D8(*(float *)(self+0x7d8)*180.0f*0x1.45f306p-2f);
  }
- func_004567E0(0);ModelSet2__begin(*(void **)self,0);func_003B1070(self,matrices);
+ func_004567E0(0);ModelSet2__begin(*(void **)self,0);
  headless=gt4_cockpit_headless();
+ /* port: func_003B1070 draws each bone's own pieces ({first, count} at +0x710): the 15th's is the head or
+    helmet (the 18th's and 19th's the hands) */
+ short *head=(short *)(self+0x710+14*4+2),pieces=*head;
+ if(headless) *head=0;
+ func_003B1070(self,matrices);
+ *head=pieces;
  int *index=(int *)(self+0x6c4);
  if(*(int *)(self+0x6b4)&&!headless) {
  if(((Header *)index)[-1].state>=0) func_003B0898(self+0x6c0,(float *)(matrices+(*index<<6)));

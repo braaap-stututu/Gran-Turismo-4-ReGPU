@@ -38,6 +38,7 @@
 // The pictures (PNG, JPG, BMP; their alpha used) are packed into one 2048 x 2048 atlas. The files are read again
 // within a second of being saved. The editor (F4 in a race) writes them. GT4_LIVERY=0: off.
 #pragma once
+#include <string>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -100,6 +101,7 @@ unsigned EditorPickClasses();
 
 // The player's car's name (the game's, while a race runs: discord.cpp's hook)
 void SetPlayerCar(const char* name);
+std::string PlayerCar();
 // The riding car's name (the game's, as each menu page starts: telemetry.c): the player's car on the menus' screens
 void SetRidingCar(const char* name);
 bool WantsCarName();

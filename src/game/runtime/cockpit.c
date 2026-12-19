@@ -73,5 +73,5 @@ void gt4_cockpit_car(void *entry, int mount)
     else if (g_cockpitCar == entry)
         g_cockpitCar = 0;
 }
-void gt4_cockpit_figure(char *model) { g_ownFigure = model && g_cockpitCar && model == (char *)g_cockpitCar + 0x2880; }
+void gt4_cockpit_figure(char *model) { g_ownFigure = model && g_cockpitCar && model == *(char **)((char *)g_cockpitCar + 0x2880); }
 int gt4_cockpit_headless(void) { return g_ownFigure; }

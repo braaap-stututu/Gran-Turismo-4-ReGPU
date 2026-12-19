@@ -41,6 +41,7 @@
 #include "log.h"
 #include "boot_screen.h"
 #include "hal/chase_camera.h"
+#include "hal/cockpit_seat.h"
 #include "hal/hud_art.h"
 #include "host/livery.h"
 #include "hal/texpack.h"
@@ -3753,19 +3754,36 @@ void DrawMouseToast(ID3D12GraphicsCommandList* list)
 
 // The chase camera's page (over the game at the left, middle height, while open) and the chip that
 // offers it beside the race pause menu (hal/chase_camera.cpp; pictures from boot_screen.cpp)
-OverlayPicture g_chasePage, g_chaseChip;
-uint32_t g_chasePageVersion = 0;
+OverlayPicture g_chasePage, g_chaseChip, g_seatPage, g_seatChip; // (the cockpit view's seat's likewise: hal/cockpit_seat.h)
+uint32_t g_chasePageVersion = 0, g_seatPageVersion = 0;
 bool g_chasePageActive = false;
 void DrawChaseOverlay(ID3D12GraphicsCommandList* list)
 {
-    const bool page = ChasePageOpen(), chip = !page && ChaseChipShown();
+    const bool seatPage = SeatPageOpen(), page = seatPage || ChasePageOpen(), chip = !page && ChaseChipShown(), seat = seatPage || (chip && SeatViewShown());
+    if (seatPage && MultiviewVr()) // (drawn into the headset's eyes)
+        return;
     if (!page && !chip)
         return;
     ID3D12Resource* bb = PresenterBackBuffer();
     const D3D12_RESOURCE_DESC bd = bb->GetDesc();
     const float scale = std::clamp(float(bd.Height) / 1080.0f, 0.75f, 2.0f);
-    OverlayPicture& o = page ? g_chasePage : g_chaseChip;
-    if (page)
+    OverlayPicture& o = seat ? (page ? g_seatPage : g_seatChip) : page ? g_chasePage : g_chaseChip;
+    if (seatPage)
+    {
+        ChasePageRow rows[16];
+        int selected = 0;
+        uint32_t version = 0;
+        const int n = SeatPageRows(rows, 16, selected, version);
+        if (!o.have || scale != o.scale || version != g_seatPageVersion)
+        {
+            uint32_t w, h;
+            SeatPageCompose(scale, rows, n, selected, w, h, o.px);
+            if (!UploadOverlay(list, o, w, h))
+                return;
+            o.scale = scale, o.have = true, g_seatPageVersion = version;
+        }
+    }
+    else if (page)
     {
         ChasePageRow rows[16];
         int selected = 0;
@@ -3784,7 +3802,7 @@ void DrawChaseOverlay(ID3D12GraphicsCommandList* list)
     else if (!o.have || scale != o.scale)
     {
         uint32_t w, h;
-        ChaseChipCompose(scale, w, h, o.px);
+        seat ? SeatChipCompose(scale, w, h, o.px) : ChaseChipCompose(scale, w, h, o.px);
         if (!UploadOverlay(list, o, w, h))
             return;
         o.scale = scale, o.have = true;
@@ -3794,11 +3812,13 @@ void DrawChaseOverlay(ID3D12GraphicsCommandList* list)
     // 60 % down)
     uint32_t px, py, pw, ph;
     GetSettings().PictureRect(uint32_t(bd.Width), bd.Height, px, py, pw, ph);
+    if (seatPage && UINT(bd.Width) * 9 > UINT(bd.Height) * 40) // (three screens wide: on the middle one)
+        px = uint32_t(bd.Width / 3), pw = px;
     const UINT margin = UINT(40 * scale);
     if (o.w + margin > pw || o.h + margin > ph)
         return;
     if (!o.told)
-        o.told = true, Log("gs renderer: chase camera %s shown", page ? "page" : "chip");
+        o.told = true, Log("gs renderer: %s %s shown", seat ? "cockpit seat" : "chase camera", page ? "page" : "chip");
     const UINT x = page ? UINT(px) + margin : UINT(px + (pw - o.w) / 2);
     const UINT y = page ? UINT(py + (ph - o.h) / 2) : UINT(py + std::min<uint32_t>(ph * 69 / 100, ph - o.h - margin / 2));
     CopyOverlay(list, o, bb, x, y);
@@ -7865,6 +7885,8 @@ VrImage g_vrPair[kVrRing], g_vrFlat[kVrRing];
 int g_vrPairCur = 0, g_vrFlatCur = 0;
 OverlayPicture g_vrHudPage; // VR's F7 HUD adjust mode's panel (VrHudAdjustOpen), drawn into each eye
 float g_vrHudPageKey = 0;
+OverlayPicture g_vrSeatPage; // the cockpit seat's page likewise (hal/cockpit_seat.h)
+uint32_t g_vrSeatPageVersion = 0;
 bool g_vrPairBad = false; // an eye of the pair being drawn was left out (a split frame)
 int64_t TriNow() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 // the window shows the views' wide picture: from the first view's frame until the game draws something
@@ -10555,14 +10577,31 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                         drawFull(Rtv(im.rtv), float(ew * unsigned(g_tri.view)), 0, float(ew), float(eh));
                         // F7's HUD adjust mode: its panel in the eye, where the HUD's middle is (at the HUD's depth)
                         XrEyePoses ps;
-                        if (VrHudAdjustOpen() && XrPoses(f.pose, ps))
+                        const bool seat = SeatPageOpen() && !VrHudAdjustOpen(); // (the cockpit seat's page, a little to the left)
+                        if ((VrHudAdjustOpen() || seat) && XrPoses(f.pose, ps))
                         {
                             const VrSettings& vs = GetSettings().vr;
                             const float s = std::clamp(float(ew) * 0.32f / 560.0f, 0.75f, 3.0f);
                             const float key = s * 7919.0f + vs.hudDistance * 101.0f + vs.hudFov;
-                            OverlayPicture& o = g_vrHudPage;
+                            OverlayPicture& o = seat ? g_vrSeatPage : g_vrHudPage;
                             bool ok = o.have && key == g_vrHudPageKey;
-                            if (!ok)
+                            if (seat)
+                            {
+                                ChasePageRow rows[16];
+                                int selected = 0;
+                                uint32_t version = 0;
+                                const int n = SeatPageRows(rows, 16, selected, version);
+                                ok = o.have && o.scale == s && version == g_vrSeatPageVersion;
+                                if (!ok)
+                                {
+                                    uint32_t pw, ph;
+                                    SeatPageCompose(s, rows, n, selected, pw, ph, o.px);
+                                    ok = UploadOverlay(list, o, pw, ph);
+                                    if (ok)
+                                        o.have = true, o.scale = s, g_vrSeatPageVersion = version;
+                                }
+                            }
+                            else if (!ok)
                             {
                                 ChasePageRow rows[2] = {};
                                 strncpy_s(rows[0].label, "HUD distance", _TRUNCATE);
@@ -10585,7 +10624,7 @@ void DrawPicture(const hal::GsFrame& f, bool have, bool shadow, uint64_t display
                             if (ok && tr > tl && tu > td && o.w < ew && o.h < eh)
                             {
                                 const float nx = (2 * (-ex / vs.hudDistance) - (tr + tl)) / (tr - tl), ny = -(tu + td) / (tu - td);
-                                const float cxp = (nx + 1) * 0.5f * float(ew), cyp = (1 - ny) * 0.5f * float(eh);
+                                const float cxp = (nx + 1) * 0.5f * float(ew) - (seat ? 0.15f * float(ew) : 0.0f), cyp = (1 - ny) * 0.5f * float(eh);
                                 const UINT px = UINT(std::clamp(cxp - float(o.w) * 0.5f, 0.0f, float(ew - o.w)));
                                 const UINT py = UINT(std::clamp(cyp - float(o.h) * 0.5f, 0.0f, float(eh - o.h)));
                                 CopyOverlay(list, o, im.tex.Get(), ew * unsigned(e) + px, py);

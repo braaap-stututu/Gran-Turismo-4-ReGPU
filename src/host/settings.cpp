@@ -13,6 +13,7 @@
 
 #include <windows.h>
 
+#include "hal/cockpit_seat.h"
 #include "log.h"
 
 namespace
@@ -215,6 +216,11 @@ void LoadSettings(const std::filesystem::path& ini)
                 if (key == k.name)
                     s.chase.*k.field = ParseFloat(value, k.lo, k.hi, s.chase.*k.field), known = true;
             if (!known)
+                Log("settings: unknown key '%s'", key.c_str());
+        }
+        else if (key.rfind("cockpit_", 0) == 0)
+        {
+            if (!SeatKey(key, value))
                 Log("settings: unknown key '%s'", key.c_str());
         }
         else if (key.rfind("hud_", 0) == 0)

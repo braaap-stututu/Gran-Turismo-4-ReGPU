@@ -1,0 +1,26 @@
+// The cockpit view's seat (docs/COCKPIT.md): the eye moved from where the car's driver has theirs, the view tilted and its
+// field of view changed, for every car and on top of that for one car; set on a page of its own in the race pause menu
+// (drawn by the renderer as the chase camera's is). gt4.ini cockpit_*.
+#pragma once
+#include <cstdint>
+#include <string>
+
+// All from the car's own seat (0: GT4's data as it is)
+struct SeatSettings
+{
+    float up = 0, ahead = 0, right = 0; // metres
+    float tilt = 0;                     // degrees, up +
+    float fov = 0;                      // degrees wider, vertically
+};
+struct ChasePageRow;
+
+// Whether the cockpit is the view on screen (paused too)
+bool SeatViewShown();
+// The page: opened from the race pause menu (Select / Tab) while the cockpit is the view
+bool SeatPageOpen();
+void SeatPageShow();
+void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly); // as ChasePageInput
+int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version);
+
+// gt4.ini: a key's value taken (false: not one of these); the keys written (host/settings.cpp)
+bool SeatKey(const std::string& key, const std::string& value);

@@ -1228,6 +1228,12 @@ void SetPlayerCar(const char* name)
     g_playerCar = name;
 }
 
+std::string PlayerCar()
+{
+    std::lock_guard lock(g_m);
+    return g_playerCar;
+}
+
 bool WantsCarName() { return !Off(); }
 
 namespace

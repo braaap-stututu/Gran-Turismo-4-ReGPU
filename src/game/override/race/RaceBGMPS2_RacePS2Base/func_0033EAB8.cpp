@@ -297,6 +297,11 @@ extern "C" void gt4_chase_view(f32 *m, s32 kind, const f32 *pivot0, const f32 *p
 extern "C" void gt4_chase_projection(f32 *p);
 /* port: the chase views moved along their view to make up for a changed field of view (chase_camera.cpp) */
 extern "C" void gt4_fov_distance(f32 *m, s32 kind, const f32 *pivot);
+/* port: the cockpit view's seat moved, tilted, its field of view (src/hal/cockpit_seat.cpp); mount: the camera's place in
+   the car's table (the RaceCamera's +0x180) */
+extern "C" void gt4_seat_move(f32 *m, s32 mount, const f32 *ang);
+extern "C" void gt4_seat_tilt(f32 *m, s32 mount);
+extern "C" void gt4_seat_projection(f32 *p, s32 mount);
 extern "C" f32 func_00344858(char *, f32);
 extern "C" f32 func_00344888(char *, f32);
 extern "C" f32 func_003448B8(char *, f32);
@@ -323,7 +328,10 @@ static void look_view(char *cam, f32 t) {
     f32 m[16];
     func_004A7550(m);
     gt4_chase_view(m, kind, kind ? pivot0 : 0, kind ? pivot : 0, ang0, ang, gt4port_hfr_serial, gt4port_hfr_t);
+    const s32 mount = a ? I(hfr_peer(cam), 0x180) : -1;
+    gt4_seat_move(m, mount, ang);
     gt4_look_view(m, kind, kind ? pivot : 0, gt4port_hfr_serial, gt4port_hfr_t);
+    gt4_seat_tilt(m, mount);
     gt4_fov_distance(m, kind, kind ? pivot : 0);
     if (gt4port_view >= 0)
         gt4_view_adjust(m, gt4port_view);
@@ -356,6 +364,7 @@ static void chase_projection(char *cam) {
     f32 p[16];
     func_004A7550(p);
     gt4_chase_projection(p);
+    gt4_seat_projection(p, I(hfr_peer(cam), 0x180));
     func_004A74B4(p);
 }
 

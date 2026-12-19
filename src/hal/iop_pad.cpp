@@ -24,6 +24,7 @@
 #include "hal/kernel.h"
 #include "hal/memory.h"
 #include "chase_camera.h"
+#include "cockpit_seat.h"
 #include "triple.h"
 #include "host/livery.h"
 #include "host/log.h"
@@ -773,6 +774,11 @@ bool ChaseInput(uint16_t& pressed, uint8_t sticks[4])
         ChasePageInput(pressed, sticks[2], sticks[3]);
         swallowAll = true, empty = true;
     }
+    else if (SeatPageOpen()) // (the cockpit view's: cockpit_seat.h)
+    {
+        SeatPageInput(pressed, sticks[2], sticks[3]);
+        swallowAll = true, empty = true;
+    }
     else if (swallowAll)
     {
         if (pressed)
@@ -787,7 +793,7 @@ bool ChaseInput(uint16_t& pressed, uint8_t sticks[4])
             if (Driving())
                 swallowSelect = ChaseSelectPressed();
             else if (PresenterRaceMenuUp())
-                ChasePageShow(), swallowAll = true, empty = true;
+                SeatViewShown() ? SeatPageShow() : ChasePageShow(), swallowAll = true, empty = true;
         }
         if (swallowSelect)
             pressed &= uint16_t(~1u);

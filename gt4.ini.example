@@ -73,6 +73,12 @@ chase_speed_distance = 0.9
 chase_shake = 65
 # the camera moved as chase_fov is changed, so the car keeps its size (%; 0: off)
 chase_fov_distance = 100
+# the cockpit view's seat, from each car's own (its page: the race pause menu in that view, Tab / View): metres and degrees
+cockpit_height = 0
+cockpit_forward = 0
+cockpit_right = 0
+cockpit_tilt = 0
+cockpit_fov = 0
 # a steering wheel, any make, seen by the game as a Logitech Driving Force Pro (the launcher's Wheel tab)
 wheel = auto
 # the rotation the wheel's own driver is set to (degrees)
