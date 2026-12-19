@@ -46,7 +46,7 @@ const Field kFields[] = {
 };
 constexpr int kFieldCount = int(sizeof kFields / sizeof kFields[0]);
 // the page's rows: which cars, (triple screens) where they stand, the fields, reset
-enum { kRowWho, kRowField, kRowReset = kRowField + kFieldCount, kRowScreens, kMaxRows };
+enum { kRowWho, kRowField, kRowReset = kRowField + kFieldCount, kRowScreens, kRowDash, kMaxRows };
 constexpr char kCarKey[] = "cockpit_car_"; // + the car's name: its five numbers, in kFields' order
 
 std::mutex g_lock; // the settings
@@ -147,6 +147,7 @@ int RowList(int* rows)
         rows[n++] = kRowScreens;
     for (int k = 0; k < kFieldCount; k++)
         rows[n++] = kRowField + k;
+    rows[n++] = kRowDash;
     rows[n++] = kRowReset;
     return n;
 }
@@ -167,6 +168,14 @@ void Adjust(int row, int dir)
         const int to = std::clamp(g_screens.load() + dir, 0, 2);
         if (RealScreens() && to != g_screens.load())
             g_screens = to, g_changed = true, g_version++;
+        return;
+    }
+    if (row == kRowDash)
+    {
+        // (the page has them the other way round: all of it first)
+        const int to = std::clamp(dash::Mode() - dir, 0, 2);
+        if (to != dash::Mode())
+            dash::SetMode(to), g_changed = true, g_version++;
         return;
     }
     if (row == kRowWho)
@@ -200,6 +209,7 @@ void Save()
         for (const Field& f : kFields)
             want.emplace_back(f.key, Number(g_all.*f.at));
         want.emplace_back("cockpit_screens", kScreens[g_screens.load()]);
+        want.emplace_back("cockpit_dash", dash::kModes[dash::Mode()]);
         for (const auto& [car, s] : g_cars)
         {
             std::string v;
@@ -297,11 +307,13 @@ void SeatPageInput(uint16_t held, uint8_t lx, uint8_t ly)
         g_repeatDir = 0;
     else if (dir != g_repeatDir)
         g_repeatDir = dir, g_repeatAt = now + 350, Adjust(row, dir);
-    else if (now >= g_repeatAt && row != kRowWho && row != kRowScreens)
+    else if (now >= g_repeatAt && row != kRowWho && row != kRowScreens && row != kRowDash)
         g_repeatAt = now + 60, Adjust(row, dir);
     // Cross: the other choice, or the reset; Square: this row back to none
     if (down(14) && row == kRowScreens)
         Adjust(row, g_screens.load() == 2 ? -2 : 1);
+    if (down(14) && row == kRowDash)
+        Adjust(row, dash::Mode() == dash::kOff ? -2 : 1);
     if (down(14) && row == kRowWho)
         Adjust(0, g_thisCar.load() ? -1 : 1);
     if (down(14) && row == kRowReset)
@@ -354,7 +366,7 @@ int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
         else
             strncpy_s(rows[1].value, "Set their sizes first (F7)", _TRUNCATE);
     }
-    const int fields = n - 1 - kFieldCount;
+    const int fields = n - 2 - kFieldCount;
     const TripleSettings& t = GetSettings().triple;
     const bool vr = MultiviewVr(), screens = !vr && TripleOn() && (t.physical || t.fov > 1.0f);
     for (int k = 0; k < kFieldCount; k++)
@@ -382,6 +394,11 @@ int SeatPageRows(ChasePageRow* rows, int max, int& selected, uint32_t& version)
             snprintf(r.value, sizeof r.value, v == 0 ? "0 cm" : "%+.0f cm", double(v) * 100);
         r.fill = (v - f.lo) / (f.hi - f.lo);
     }
+    strncpy_s(rows[n - 2].label, "Wheel and dials", _TRUNCATE);
+    rows[n - 2].choices = 3, rows[n - 2].choice = 2 - dash::Mode();
+    strncpy_s(rows[n - 2].names[0], "Both", _TRUNCATE);
+    strncpy_s(rows[n - 2].names[1], "Dials", _TRUNCATE);
+    strncpy_s(rows[n - 2].names[2], "None", _TRUNCATE);
     strncpy_s(rows[n - 1].label, thisCar ? "Reset this car" : "Reset all cars' setting", _TRUNCATE);
     rows[n - 1].button = true;
     return n;

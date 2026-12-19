@@ -5,11 +5,18 @@ in every car, left- or right-hand drive. `GT4_COCKPIT=0` (environment) leaves GT
 
 ## Where the eye is
 
-One car is set by hand (the Caterham: 8 cm lower, its roll cage crossed the road). Otherwise GT4 knows, for each car, where its seat is (to sit the driver's figure in it:
+GT4 knows, for each car, where its seat is (to sit the driver's figure in it:
 `CarGeometry`). The eye is 0.62 m over the hip point and 0.10 m behind it, looking level ahead. That camera goes into
 an empty place (21) of the car's own table of cameras as the view is chosen (`src/game/runtime/cockpit.c`), so GT4's
 camera code, the high frame rate's in-between pictures, triple screens, the look stick and VR take it as they do the
 bonnet view. It has no shake or lean of its own, which in VR would be felt.
+
+### The table
+
+From some seats the road lay behind the dashboard, from others behind the roof's edge or a roll cage: `cockpit_cars.inl` has
+how much higher or lower the eye goes in those (170 kinds of seat, -8 to +10 cm), and where every car's windscreen is (below).
+`tools/cockpit_table.py` makes it from a picture and a log of each car; its head says how. A car is known by where its seat
+and steering wheel are, so those with the same cabin share a line.
 
 GT4 Spec II has such a view as well. Only its idea is used: none of its code, data or camera positions is here.
 
@@ -25,6 +32,7 @@ shuts. All count from the car's own seat, so one setting fits every car; "This c
 | `cockpit_tilt` | -20 to 20 | degrees, up + |
 | `cockpit_fov` | -30 to 30 | degrees wider |
 | `cockpit_screens` | `seat`, `wheel`, `windscreen` | triple screens, below |
+| `cockpit_dash` | `full`, `dials`, `off` | the wheel and dials, below |
 | `cockpit_car_<name>` | | one car's own, the five numbers in that order |
 
 In VR the tilt and the field of view are the headset's. On triple screens the field of view is the screens' where their page
@@ -37,12 +45,30 @@ seat's page (`cockpit_screens`) picks where in the car that puts them, the seat 
 
 - **Own seat** (`seat`): the driver's own place; the screens are wherever their distance has them.
 - **Wheel** (`wheel`): 8 cm past the car's steering wheel (GT4's data say where that is). Little changes at 55 to 65 cm.
-- **Windscreen** (`windscreen`): at the foot of the windscreen, so that they are the car's windows and the blank dashboard is
-  behind you. The renderer measures it once a car (`FindWindscreen`): the glass straight ahead of the driver's eye, followed
-  down to the dashboard. The eye stays 30 cm from it. A car with no glass at eye level (the Caterham, the Formula car)
-  keeps its own seat.
+- **Windscreen** (`windscreen`): at the foot of the windscreen, so that they are the car's windows and the dashboard is
+  behind you. Where it is comes from the table; for a car that is not in it the renderer measures it as the race starts
+  (`FindWindscreen`): the glass straight ahead of the driver's eye, followed down to the dashboard. The eye stays 30 cm from
+  it. With no glass at eye level (the Caterham, the Formula car) the screens go 25 cm past the steering wheel.
 
 The page's own forward / back comes on top.
+
+## The wheel and the dials
+
+GT4's closed cars are a blank shell inside. `src/host/cockpit_dash.cpp` gives them a steering wheel and, behind it, a rev
+counter, a speedometer and the gear, all live. The wheel's place, size and tilt are GT4's own data for the car
+(`CarGeometry`, what the open cars' drivers hold on to); the dials go to the revs, the red line and the speed the race's own
+panel uses for the car (`func_0036CDF8`), in mph or km/h as the game is set. Open cars keep the dashboard, wheel and driver
+they have. `renderer/dash.inl` puts the parts among the picture's shapes as native shapes of their own, with the car's
+matrix, so triple screens, VR and MSAA need nothing more; their depths are put before the car's own shell, which would hide
+them. With them the cabin gets a little light, a fifth of what `GT4_CABIN_LIGHT=1` gives.
+
+"Wheel and dials" on the seat's page (`cockpit_dash`): both, the dials alone (with a real wheel before the screen), or none:
+then the cabin is black, as GT4 draws it.
+
+## Looking back
+
+L1 / C turns the view round, as in the bumper view, and likewise without the car: from the seat there would be little but
+its own back to see. (GT4 does this for the bumper view's camera alone: `func_0037B580`.)
 
 ## What is drawn differently (`InsideCar`, gs_renderer.cpp)
 
@@ -53,19 +79,21 @@ The car the eye is in is known by its shapes' own matrices: the eye, taken back 
   arms and hands on the wheel stay.
 - **The windows.** Their frames, the mirrors and some steering wheels are cut out of small pictures (64 to 256 points
   across) whose points are either solid or clear, so from the seat they had steps as large as a finger. The picture is
-  read a little out of focus and cut where it is half solid: a smooth edge. Frames drawn with tinted glass are
+  read a little out of focus and cut where it is half solid, then evened out along the edge's own direction (a nearly level edge is steps
+  ten points long): a smooth edge. Frames drawn with tinted glass are
   blended, and are softened only; the tint, there against looking in, is a quarter as
   strong from inside.
 - **The cabin.** Black, as GT4 draws it. `GT4_CABIN_LIGHT=1` gives what has no colour of its own a little daylight by the
-  way it faces, less at night; on a plain dashboard that shows as a grey block, so it is off.
+  way it faces, less at night; on a plain dashboard that shows as a grey block, so it is a fifth of that, and only with the
+  wheel and dials. `=0` to `=1`: that much.
 
 `GT4_INSIDE_PLAIN=1` draws it as GT4 does; `GT4_INSIDE_LOG=1` logs the shapes; `GT4_MOUNT=21` starts a race in it.
 
 ## Limits
 
-- GT4 has no real interiors: the dashboard is a plain black surface without dials, and most mirrors do not show what is
+- The wheel and dials are the same for every closed car but for their place, size and scales. Most mirrors do not show what is
   behind. A few cars (the Mitsubishi i concept) have a very coarse steering wheel picture.
 - The mirrors' and wheel's pictures keep their own low resolution; only their outlines are smoothed.
 - VR was tried with made-up head poses, not with a headset on.
-- Tried: one picture of every car (722) at Deep Forest, about 40 again after the last changes, a night course and triple
-  screens. Not seen: the two 1886 three-wheelers, whose rolling start took too long to hand over the car.
+- An open car's seat goes back 8 cm at most: further, the eye is inside its driver.
+- Tried: one picture of every car (722) at Deep Forest; a few again at New York, on triple screens and in VR.

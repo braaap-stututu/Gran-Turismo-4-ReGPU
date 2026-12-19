@@ -47,7 +47,8 @@ struct Scale // as the race's own panel marks the car's dials
 float g_rpm = 0, g_speed = 0, g_steer = 0;
 int g_gear = 0;
 std::atomic<ULONGLONG> g_ownAt{ 0 }, g_valuesAt{ 0 }, g_carAt{ 0 };
-std::atomic<bool> g_on{ true }, g_shown{ false };
+std::atomic<int> g_mode{ dash::kFull };
+std::atomic<bool> g_shown{ false };
 
 // --- the meshes. A part's own space: x right, y up, z towards the driver
 enum { kRim, kSpokes, kHub, kColumn, kFace, kHood, kNeedle, kCap, kGear, kMeshes = kGear + 16 };
@@ -325,11 +326,14 @@ void MakePictures(const Scale& s)
 
 namespace dash
 {
+const char* const kModes[3] = { "off", "dials", "full" };
+int Mode() { return g_mode.load(); }
+void SetMode(int mode) { g_mode = std::clamp(mode, 0, 2); }
 bool SettingsKey(const std::string& key, const std::string& value)
 {
     if (key != "cockpit_dash")
         return false;
-    g_on = !(value == "false" || value == "0" || value == "off" || value == "no");
+    g_mode = value == "dials" ? kDials : value == "off" || value == "false" || value == "0" || value == "no" ? kOff : kFull;
     return true;
 }
 
@@ -356,9 +360,9 @@ void Parts(std::vector<Part>& out, const float eyeNow[3], float light, bool& tur
     const ULONGLONG now = GetTickCount64();
     static const bool trace = std::getenv("GT4_DASH_LOG") != nullptr;
     if (static ULONGLONG at = 0; trace && now - at > 2000)
-        at = now, Log("cockpit dashboard: on %d, values %lld ms ago, own figure %lld ms ago, car %lld ms ago, known %d, revs %d speed %d, light %.2f, eye %.3f %.3f %.3f, rpm %.0f speed %.1f gear %d steer %.2f", int(g_on.load()), now - g_valuesAt.load(),
+        at = now, Log("cockpit dashboard: on %d, values %lld ms ago, own figure %lld ms ago, car %lld ms ago, known %d, revs %d speed %d, light %.2f, eye %.3f %.3f %.3f, rpm %.0f speed %.1f gear %d steer %.2f", g_mode.load(), now - g_valuesAt.load(),
                       now - g_ownAt.load(), now - g_carAt.load(), int(g_car.known), g_scale.revs, g_scale.speed, light, eyeNow[0], eyeNow[1], eyeNow[2], g_rpm, g_speed, g_gear, g_steer);
-    if (!g_on.load() || now - g_valuesAt.load() > 2000 || now - g_ownAt.load() < 1000 || now - g_carAt.load() < 300)
+    if (g_mode.load() == kOff || !g_valuesAt.load() || now - g_ownAt.load() < 1000 || now - g_carAt.load() < 300)
         return;
     std::lock_guard lock(g_lock);
     if (!g_car.known || g_scale.revs < 1000 || g_scale.speed < 20)
@@ -428,6 +432,8 @@ void Parts(std::vector<Part>& out, const float eyeNow[3], float light, bool& tur
         Part& g = part(kGear + g_gear, fx, fy, fz, face + fy * (0.31f * high) + fz * (0.004f * high), 0.24f * high);
         g.picture = 1, g.own = glow;
     }
+    if (g_mode.load() != kFull)
+        return;
     // the wheel, turned with the steering (to the right: clockwise as the driver sees it)
     const float turn = -g_steer * 2.1f, c = std::cos(turn), d = std::sin(turn);
     const V3 wx = x * c + up * d, wy = up * c - x * d;
@@ -446,7 +452,7 @@ extern "C" void GT4_GAME_ABI gt4_dash_car(const float* wheel, const float* norma
     g_car.radius = radius;
     const float ahead = eye[2] - wheel[2], under = eye[1] - wheel[1];
     g_car.known = ahead > 0.2f && ahead < 1.0f && under > 0.0f && under < 0.7f && std::fabs(eye[0] - wheel[0]) < 0.15f;
-    g_carAt = GetTickCount64();
+    g_carAt = GetTickCount64(), g_valuesAt = 0; // (paused, the race says nothing new: the last stays; but not another car's)
     Log("cockpit dashboard: wheel %.3f %.3f %.3f normal %.2f %.2f %.2f radius %.3f, eye %.3f %.3f %.3f%s", wheel[0], wheel[1], wheel[2], normal[0], normal[1], normal[2], radius, eye[0], eye[1], eye[2],
         g_car.known ? "" : ": none");
 }

@@ -2,7 +2,7 @@
 // put the car's, as large and as tilted, turning with the steering, and behind it a rev counter and a speedometer marked as
 // the race's own panel marks them for the car, their needles live. Meshes and pictures are made here once a car; the
 // renderer (src/host/renderer/dash.inl) draws them among GT4's own shapes, so triple screens, VR and anti-aliasing take
-// them as they do the car. gt4.ini cockpit_dash = false leaves it out.
+// them as they do the car. gt4.ini cockpit_dash = dials leaves the wheel out, off all of it.
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -33,5 +33,10 @@ std::shared_ptr<const hal::GsTexture> Picture(int n);
 void Parts(std::vector<Part>& out, const float eye[3], float light, bool& turned);
 bool OwnFigure(); // the car the cockpit view is in is open, its driver modelled
 bool Shown(); // it was, the last time it was asked for
+// What of it is drawn (cockpit_dash = full, dials, off)
+enum { kOff, kDials, kFull };
+extern const char* const kModes[3];
+int Mode();
+void SetMode(int mode);
 bool SettingsKey(const std::string& key, const std::string& value); // gt4.ini: true when it is ours
 }
